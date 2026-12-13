@@ -20,6 +20,12 @@ default_xray_grpc_addr: "127.0.0.1:10085"
 # 仅限 127.0.0.1 的 /internal/resync 钩子密钥（强烈建议配置随机字符串）
 internal_resync_secret: "replace-with-random-secret"
 
+# 订阅接口 /sub/{token} 允许的 User-Agent 前缀（不区分大小写；设为空或 ["*"] 可放宽）
+# 请求还必须同时携带对应设备的 Authorization: Bearer smk_... 请求头，否则一律返回空 404
+sub_allowed_ua_prefixes:
+  - "mihomo"
+  - "clash"
+
 max_public_keys_per_user: 10
 uuid_reset_cooldown: "60s"
 xray_sync_interval: "15s"

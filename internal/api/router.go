@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/me/uuid/reset", s.requireUser(s.handleResetMyUUID))
 	mux.Handle("POST /api/me/sub-token/reset", s.requireUser(s.handleResetMySubToken))
 	mux.Handle("POST /api/me/keys", s.requireUser(s.handleAddMyKey))
+	mux.Handle("POST /api/me/keys/{id}/rotate-token", s.requireUser(s.handleRotateMyKeyToken))
 	mux.Handle("DELETE /api/me/keys/{id}", s.requireUser(s.handleDeleteMyKey))
 
 	// Admin API.

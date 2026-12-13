@@ -151,7 +151,14 @@ export DB_PATH="./data/dev.db"
 3. **Access Application #2（放行 Mihomo 加密订阅拉取）**：
    - Domain：`panel.example.com`，Path：`sub/*`
    - Policy Action：`Bypass` → Include：`Everyone`
-   - 说明：`/sub/{token}` 已由 256-bit 高熵随机 Token 与用户后量子 `age1pq1...` 公钥双重保护，且未绑公钥或错误 Token 均返回空 404。
+   - 说明：`/sub/{token}` 采用**双重鉴权 + 单设备定向加密**——必须同时满足合法 URL Token、允许的 `User-Agent` 前缀（默认 `mihomo` / `clash`）以及该设备专属 `Authorization: Bearer smk_...` 凭据（数据库仅存 SHA-256 哈希），仅用匹配到的那 1 把 `age1pq1...` 公钥加密下发，任意不匹配一律返回空 `404`。
+4. **Cloudflare WAF Custom Rule（强烈推荐 · 边缘直接拦截无效订阅请求）**：
+   - 在 Cloudflare Dashboard → **Security → WAF → Custom rules** 新增 1 条免费规则，将缺少设备凭据或非预期 UA 的 `/sub/*` 请求在边缘直接丢弃，不触达源站 VPS：
+   - **Expression**：
+     ```text
+     (starts_with(http.request.uri.path, "/sub/") and (not any(lower(http.request.headers["authorization"][*]) starts_with "bearer smk_") or (not starts_with(lower(http.user_agent), "mihomo") and not starts_with(lower(http.user_agent), "clash"))))
+     ```
+   - **Action**：`Block`（付费计划可选 Custom Response `404` 空响应体）
 
 ## 3. systemd 部署（源码手工安装）
 

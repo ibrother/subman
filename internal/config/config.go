@@ -24,6 +24,7 @@ type Config struct {
 	DefaultXrayGRPCAddr    string        `yaml:"default_xray_grpc_addr"`
 	XrayBinPath            string        `yaml:"xray_bin_path"`
 	InternalResyncSecret   string        `yaml:"internal_resync_secret"`
+	SubAllowedUAPrefixes   []string      `yaml:"sub_allowed_ua_prefixes"`
 	MaxPublicKeysPerUser   int           `yaml:"max_public_keys_per_user"`
 	UUIDResetCooldown      time.Duration `yaml:"uuid_reset_cooldown"`
 	XraySyncInterval       time.Duration `yaml:"xray_sync_interval"`
@@ -35,6 +36,7 @@ func Default() Config {
 		ListenAddr:           "127.0.0.1:8080",
 		DBPath:               "./data/subman.db",
 		DefaultXrayGRPCAddr:  "127.0.0.1:10085",
+		SubAllowedUAPrefixes: []string{"mihomo", "clash"},
 		MaxPublicKeysPerUser: 10,
 		UUIDResetCooldown:    60 * time.Second,
 		XraySyncInterval:     15 * time.Second,
@@ -69,6 +71,12 @@ func Load() (Config, error) {
 		cfg.AdminEmails = splitEmails(raw)
 	} else {
 		cfg.AdminEmails = normalizeEmails(cfg.AdminEmails)
+	}
+
+	if raw, ok := os.LookupEnv("SUB_ALLOWED_UA_PREFIXES"); ok {
+		cfg.SubAllowedUAPrefixes = normalizeStringList(strings.Split(raw, ","))
+	} else {
+		cfg.SubAllowedUAPrefixes = normalizeStringList(cfg.SubAllowedUAPrefixes)
 	}
 
 	if v := strings.TrimSpace(os.Getenv("ALLOW_INSECURE_DEV_LISTEN")); v != "" {
@@ -154,6 +162,38 @@ func (c Config) DevAuthEnabled() bool {
 	return c.DevAuthEmail != "" && c.CFAccessTeamDomain == ""
 }
 
+// IsAllowedSubUA checks whether a subscription request User-Agent matches at least
+// one configured prefix (case-insensitive). Empty list or "*" allows any User-Agent.
+func (c Config) IsAllowedSubUA(ua string) bool {
+	if len(c.SubAllowedUAPrefixes) == 0 {
+		return true
+	}
+	uaLower := strings.ToLower(strings.TrimSpace(ua))
+	for _, p := range c.SubAllowedUAPrefixes {
+		if p == "*" {
+			return true
+		}
+		if uaLower != "" && strings.HasPrefix(uaLower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// RecommendedSubUA returns the User-Agent string emitted in Mihomo YAML snippets.
+func (c Config) RecommendedSubUA() string {
+	for _, p := range c.SubAllowedUAPrefixes {
+		if p == "*" || p == "" {
+			continue
+		}
+		if p == "mihomo" {
+			return "mihomo/subman"
+		}
+		return p
+	}
+	return "mihomo/subman"
+}
+
 func applyEnvString(dst *string, key string) {
 	if v, ok := os.LookupEnv(key); ok {
 		*dst = strings.TrimSpace(v)
@@ -199,6 +239,23 @@ func normalizeEmails(in []string) []string {
 		}
 		seen[e] = struct{}{}
 		out = append(out, e)
+	}
+	return out
+}
+
+func normalizeStringList(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, item := range in {
+		s := strings.ToLower(strings.TrimSpace(item))
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
 	}
 	return out
 }

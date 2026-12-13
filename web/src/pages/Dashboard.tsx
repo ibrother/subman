@@ -199,7 +199,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              URL 走 CF Access Bypass，由 256-bit 随机 Token 保护
+              拉取需同时携带设备 <code>Authorization</code> 凭据与 <code>User-Agent</code>，否则返回空 404
             </span>
             <button
               type="button"
@@ -220,7 +220,8 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
           <div className="min-w-0">
             <h3 className="text-sm font-semibold">Mihomo proxy-providers 配置片段</h3>
             <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              复制到你的 Mihomo 配置中，并将 <code style={{ color: 'var(--accent-text)' }}>age-secret-key</code> 替换为你本机保存的{' '}
+              请前往「密钥与引导」绑定或轮换设备以获取含真实 <code style={{ color: 'var(--accent-text)' }}>Authorization</code> 凭据的片段，并将{' '}
+              <code style={{ color: 'var(--accent-text)' }}>age-secret-key</code> 替换为本机保存的{' '}
               <code style={{ color: 'var(--accent-text)' }}>AGE-SECRET-KEY-PQ-1...</code> 私钥
             </p>
           </div>

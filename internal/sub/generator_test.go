@@ -84,23 +84,34 @@ client-fingerprint: chrome`
 
 func TestProxyProviderSnippet(t *testing.T) {
 	subURL := "https://sub.example.com/sub/test-token"
-	snippet := ProxyProviderSnippet(subURL)
+	deviceTok := "smk_exampledevicetoken123456"
+	snippet := ProxyProviderSnippet(subURL, deviceTok, "mihomo/subman")
 
 	if !strings.Contains(snippet, "    interval: 3600\n    proxy: DIRECT\n") {
 		t.Fatalf("expected proxy: DIRECT immediately after interval: 3600, got:\n%s", snippet)
 	}
 
 	var parsed struct {
-		ProxyProviders map[string]map[string]any `yaml:"proxy-providers"`
+		ProxyProviders map[string]struct {
+			URL    string              `yaml:"url"`
+			Proxy  string              `yaml:"proxy"`
+			Header map[string][]string `yaml:"header"`
+		} `yaml:"proxy-providers"`
 	}
 	if err := yaml.Unmarshal([]byte(snippet), &parsed); err != nil {
 		t.Fatalf("snippet is not valid YAML: %v", err)
 	}
 	provider := parsed.ProxyProviders["my-nodes"]
-	if provider["url"] != subURL {
-		t.Fatalf("expected url %q, got %v", subURL, provider["url"])
+	if provider.URL != subURL {
+		t.Fatalf("expected url %q, got %v", subURL, provider.URL)
 	}
-	if provider["proxy"] != "DIRECT" {
-		t.Fatalf("expected proxy DIRECT, got %v", provider["proxy"])
+	if provider.Proxy != "DIRECT" {
+		t.Fatalf("expected proxy DIRECT, got %v", provider.Proxy)
+	}
+	if len(provider.Header["User-Agent"]) != 1 || provider.Header["User-Agent"][0] != "mihomo/subman" {
+		t.Fatalf("unexpected User-Agent header: %+v", provider.Header["User-Agent"])
+	}
+	if len(provider.Header["Authorization"]) != 1 || provider.Header["Authorization"][0] != "Bearer "+deviceTok {
+		t.Fatalf("unexpected Authorization header: %+v", provider.Header["Authorization"])
 	}
 }

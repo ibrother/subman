@@ -82,7 +82,8 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			"is_seed_admin": s.cfg.IsSeedAdmin(user.Email),
 		},
 		"sub_url":                          subURL,
-		"provider_snippet":                 sub.ProxyProviderSnippet(subURL),
+		"sub_user_agent":                   s.cfg.RecommendedSubUA(),
+		"provider_snippet":                 sub.ProxyProviderSnippet(subURL, "", s.cfg.RecommendedSubUA()),
 		"public_keys":                      keys,
 		"max_public_keys":                  s.cfg.MaxPublicKeysPerUser,
 		"uuid_reset_cooldown_remaining_sec": cooldownRem,
@@ -146,7 +147,8 @@ func (s *Server) handleResetMySubToken(w http.ResponseWriter, r *http.Request) {
 	subURL := s.publicBaseURL(r) + "/sub/" + updated.SubToken
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sub_url":          subURL,
-		"provider_snippet": sub.ProxyProviderSnippet(subURL),
+		"sub_user_agent":   s.cfg.RecommendedSubUA(),
+		"provider_snippet": sub.ProxyProviderSnippet(subURL, "", s.cfg.RecommendedSubUA()),
 	})
 }
 
@@ -179,7 +181,15 @@ func (s *Server) handleAddMyKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key, err := s.store.AddUserPublicKey(r.Context(), user.ID, label, canonical, s.cfg.MaxPublicKeysPerUser)
+	deviceToken, err := crypto.GenerateDeviceToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "生成设备拉取凭据失败")
+		return
+	}
+	tokenHash := crypto.HashToken(deviceToken)
+	tokenPrefix := crypto.TokenDisplayPrefix(deviceToken)
+
+	key, err := s.store.AddUserPublicKey(r.Context(), user.ID, label, canonical, tokenHash, tokenPrefix, s.cfg.MaxPublicKeysPerUser)
 	if err != nil {
 		if errors.Is(err, db.ErrDuplicate) {
 			writeError(w, http.StatusConflict, "该公钥已绑定，无需重复添加")
@@ -189,7 +199,48 @@ func (s *Server) handleAddMyKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_add", user.Email, "label="+label)
-	writeJSON(w, http.StatusCreated, key)
+	subURL := s.publicBaseURL(r) + "/sub/" + user.SubToken
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"key":              key,
+		"device_token":     deviceToken,
+		"provider_snippet": sub.ProxyProviderSnippet(subURL, deviceToken, s.cfg.RecommendedSubUA()),
+	})
+}
+
+func (s *Server) handleRotateMyKeyToken(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	keyID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的公钥 ID")
+		return
+	}
+	deviceToken, err := crypto.GenerateDeviceToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "生成新设备拉取凭据失败")
+		return
+	}
+	key, err := s.store.RotateUserPublicKeyToken(
+		r.Context(),
+		user.ID,
+		keyID,
+		crypto.HashToken(deviceToken),
+		crypto.TokenDisplayPrefix(deviceToken),
+	)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "公钥不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "轮换设备拉取凭据失败")
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_token_rotate", user.Email, fmt.Sprintf("key_id=%d", keyID))
+	subURL := s.publicBaseURL(r) + "/sub/" + user.SubToken
+	writeJSON(w, http.StatusOK, map[string]any{
+		"key":              key,
+		"device_token":     deviceToken,
+		"provider_snippet": sub.ProxyProviderSnippet(subURL, deviceToken, s.cfg.RecommendedSubUA()),
+	})
 }
 
 func (s *Server) handleDeleteMyKey(w http.ResponseWriter, r *http.Request) {

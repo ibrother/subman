@@ -40,3 +40,25 @@ jobs:
         run: |
           go vet ./internal/...
           go test -v ./internal/...
+
+  pq-cross-verify:
+    name: PQ Keygen Cross-Verify (Go ↔ TS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install frontend crypto dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Cross-verify browser age mlkem768-x25519 keygen against filippo.io/age
+        env:
+          REQUIRE_FRONTEND_CROSS_TEST: '1'
+        run: go test -v -run TestFrontendAgePQCrossVerify ./internal/crypto/...

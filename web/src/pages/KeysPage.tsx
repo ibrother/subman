@@ -1,7 +1,26 @@
 import { FormEvent, useState } from 'react'
-import { AlertOctagon, BookOpen, KeyRound, Plus, ShieldAlert, Trash2 } from 'lucide-react'
+import {
+  AlertOctagon,
+  BookOpen,
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Plus,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { api, formatDateTime, MeResponse } from '../api/client'
 import { CopyButton } from '../components/CopyButton'
+import {
+  AgePQKeyPair,
+  formatAgeKeyFile,
+  generateAgePQKeyPair,
+  guessDeviceLabel,
+} from '../crypto/agePq'
 
 interface Props {
   me: MeResponse
@@ -10,9 +29,17 @@ interface Props {
 }
 
 export function KeysPage({ me, onRefresh, onNotice }: Props) {
+  // Manual public key binding form
   const [label, setLabel] = useState('')
   const [pubKey, setPubKey] = useState('')
   const [submitting, setSubmitting] = useState(false)
+
+  // Local in-browser PQ keygen state (secretKey never leaves browser memory)
+  const [generated, setGenerated] = useState<AgePQKeyPair | null>(null)
+  const [genLabel, setGenLabel] = useState('')
+  const [showSecret, setShowSecret] = useState(false)
+  const [bindingGen, setBindingGen] = useState(false)
+  const [boundGen, setBoundGen] = useState(false)
 
   const trimmed = pubKey.trim()
   const looksLikeSecret = /AGE-SECRET-KEY-/i.test(trimmed)
@@ -20,6 +47,57 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
   const formatMismatch = trimmed.length > 0 && !looksLikeSecret && !looksLikeClassical && !trimmed.startsWith('age1pq1')
 
   const canSubmit = !submitting && trimmed.length > 0 && !looksLikeSecret && !looksLikeClassical && !formatMismatch
+  const keyLimitReached = me.public_keys.length >= me.max_public_keys
+
+  const handleGenerateLocal = () => {
+    try {
+      const kp = generateAgePQKeyPair()
+      setGenerated(kp)
+      setGenLabel(guessDeviceLabel())
+      setShowSecret(false)
+      setBoundGen(false)
+      onNotice('已在浏览器本地生成后量子密钥对，请妥善保存私钥（私钥不会上传服务端）', 'ok')
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '浏览器本地生成密钥失败', 'err')
+    }
+  }
+
+  const handleDownloadKeyFile = () => {
+    if (!generated) return
+    const content = formatAgeKeyFile(generated, genLabel)
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    const safeName = (genLabel.trim() || 'subman-pq').replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()
+    a.href = url
+    a.download = `${safeName}-age-pq.key.txt`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleBindGeneratedPublicKey = async () => {
+    if (!generated || bindingGen || boundGen) return
+    setBindingGen(true)
+    try {
+      // ONLY the public key (age1pq1...) is sent to the server.
+      await api.addMyKey(genLabel.trim() || guessDeviceLabel(), generated.publicKey)
+      setBoundGen(true)
+      onNotice('公钥已绑定！请确认你已复制或下载私钥后再清除本页私钥显示', 'ok')
+      await onRefresh()
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '绑定公钥失败', 'err')
+    } finally {
+      setBindingGen(false)
+    }
+  }
+
+  const handleClearGenerated = () => {
+    setGenerated(null)
+    setShowSecret(false)
+    setBoundGen(false)
+  }
 
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault()
@@ -51,19 +129,159 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
     }
   }
 
+  const filledProviderSnippet = generated
+    ? me.provider_snippet.replace('AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>', generated.secretKey)
+    : ''
+
   const keygenCmd = `mihomo age keygen-pq\n# 或使用官方 age v1.3+ / v1.4+ CLI：\nage-keygen -pq -o my-device-pq.key`
   const verifyCmd = `curl -fsSL "${me.sub_url}" | mihomo age decrypt "AGE-SECRET-KEY-PQ-1..." - -`
 
   return (
     <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
-      {/* Left: Key Management */}
+      {/* Left: Key Generation & Management */}
       <div className="min-w-0 space-y-4 sm:space-y-6 lg:col-span-3">
+        {/* In-Browser Local PQ Key Generator */}
+        <div className="panel-card p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+                <h2 className="text-sm font-semibold sm:text-base">浏览器本地一键生成后量子密钥</h2>
+              </div>
+              <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                使用 Web Crypto + ML-KEM-768 + X25519 在本机浏览器内存生成，<strong>私钥绝不发往服务端</strong>；适合手机端或无 CLI 环境。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleGenerateLocal}
+              className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:w-auto"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {generated ? '重新生成密钥对' : '本地生成密钥对'}
+            </button>
+          </div>
+
+          {generated && (
+            <div
+              className="panel-subtle mt-4 space-y-3.5 p-3.5 sm:p-4"
+              style={{ borderColor: 'var(--accent-border)' }}
+            >
+              {/* Secret key box */}
+              <div
+                className="rounded-lg p-3"
+                style={{ backgroundColor: 'var(--warn-soft)', border: '1px solid var(--warn-border)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold" style={{ color: 'var(--warn)' }}>
+                    本机私钥（仅此一次显示，切勿泄露，服务端不保存）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowSecret((v) => !v)}
+                    className="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                  >
+                    {showSecret ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                    {showSecret ? '隐藏' : '显示明文'}
+                  </button>
+                </div>
+
+                <div className="panel-subtle mt-2 px-2.5 py-2">
+                  <code className="block break-all text-[11px]" style={{ color: 'var(--text)' }}>
+                    {showSecret
+                      ? generated.secretKey
+                      : `${generated.secretKey.slice(0, 22)}${'•'.repeat(28)}${generated.secretKey.slice(-6)}`}
+                  </code>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <CopyButton text={generated.secretKey} label="复制私钥" className="flex-1 justify-center sm:flex-none" />
+                  <button
+                    type="button"
+                    onClick={handleDownloadKeyFile}
+                    className="btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-1.5 text-xs sm:flex-none"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下载 .key.txt
+                  </button>
+                  <CopyButton
+                    text={filledProviderSnippet}
+                    label="复制已填私钥的 Mihomo 片段"
+                    className="w-full justify-center sm:w-auto"
+                  />
+                </div>
+              </div>
+
+              {/* Public key preview + 1-click bind */}
+              <div className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                    生成的后量子公钥（仅此公钥会提交给服务端）
+                  </label>
+                  <div className="panel-subtle flex items-center justify-between gap-2 px-2.5 py-2">
+                    <code className="min-w-0 flex-1 truncate text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                      {generated.publicKey}
+                    </code>
+                    <CopyButton text={generated.publicKey} label="复制公钥" className="shrink-0" />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                  <div className="min-w-0 flex-1">
+                    <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      设备备注
+                    </label>
+                    <input
+                      type="text"
+                      value={genLabel}
+                      onChange={(e) => setGenLabel(e.target.value)}
+                      maxLength={48}
+                      placeholder="例如：iPhone / MacBook"
+                      className="panel-input w-full px-3 py-2 text-base sm:text-xs"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={bindingGen || boundGen || keyLimitReached}
+                      onClick={handleBindGeneratedPublicKey}
+                      className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:flex-none"
+                    >
+                      {boundGen ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          公钥已绑定
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5" />
+                          {bindingGen ? '绑定中...' : '仅提交公钥并绑定'}
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearGenerated}
+                      title="清除页面内存中的私钥"
+                      className="btn-secondary inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      清除
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Manual Public Key Paste Form */}
         <div className="panel-card p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
               <h2 className="text-sm font-semibold sm:text-base">
-                绑定后量子设备公钥（{me.public_keys.length} / {me.max_public_keys}）
+                手动粘贴公钥（{me.public_keys.length} / {me.max_public_keys}）
               </h2>
             </div>
             <span
@@ -130,7 +348,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                 >
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
-                    这是经典 X25519 公钥（<code>age1...</code>）。本面板强制要求后量子混合公钥（<code>age1pq1...</code>），请使用 <code>mihomo age keygen-pq</code> 或 <code>age-keygen -pq</code> 生成。
+                    这是经典 X25519 公钥（<code>age1...</code>）。本面板强制要求后量子混合公钥（<code>age1pq1...</code>），请使用上方一键生成或 <code>mihomo age keygen-pq</code>。
                   </span>
                 </div>
               )}
@@ -145,7 +363,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
             <div className="flex justify-end">
               <button
                 type="submit"
-                disabled={!canSubmit || me.public_keys.length >= me.max_public_keys}
+                disabled={!canSubmit || keyLimitReached}
                 className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:w-auto sm:py-2"
               >
                 <Plus className="h-4 w-4" />
@@ -163,7 +381,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
               className="rounded-lg border border-dashed py-8 text-center text-xs"
               style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
             >
-              还没有绑定任何设备公钥。请按引导在本地生成密钥后粘贴公钥。
+              还没有绑定任何设备公钥。可直接点击上方「本地生成密钥对」或使用 CLI 生成后粘贴公钥。
             </p>
           ) : (
             <div className="space-y-3">
@@ -201,21 +419,30 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
         </div>
       </div>
 
-      {/* Right: Guide */}
+      {/* Right: CLI Guide */}
       <div className="min-w-0 space-y-4 lg:col-span-2">
         <div className="panel-card p-4 sm:p-5">
           <div className="mb-3 flex items-center gap-2">
             <BookOpen className="h-4 w-4" style={{ color: 'var(--accent-text)' }} />
-            <h3 className="text-sm font-semibold">后量子密钥生成与 Mihomo 使用引导</h3>
+            <h3 className="text-sm font-semibold">CLI 生成与 Mihomo 使用引导</h3>
           </div>
 
           <ol className="space-y-4 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
             <li>
               <p className="font-semibold" style={{ color: 'var(--text)' }}>
-                1. 在每台设备本地生成独立密钥对
+                1. 方式 A：直接用左侧「浏览器本地生成」（推荐手机端）
               </p>
               <p className="mt-1" style={{ color: 'var(--text-muted)' }}>
-                私钥永不离开本机，也不要跨设备拷贝私钥；每台设备独立生成后把各自的公钥都绑到左侧即可（age 原生支持多接收者同时加密）。
+                点击「本地生成密钥对」后，先复制/下载私钥（或直接复制已填入私钥的 Mihomo 片段），再点「仅提交公钥并绑定」，最后点击「清除」即可。
+              </p>
+            </li>
+
+            <li>
+              <p className="font-semibold" style={{ color: 'var(--text)' }}>
+                2. 方式 B：命令行本地生成（最高隔离度）
+              </p>
+              <p className="mt-1" style={{ color: 'var(--text-muted)' }}>
+                私钥完全脱离浏览器，在每台设备本地生成后将公钥 <code>age1pq1...</code> 粘贴绑定：
               </p>
               <div className="panel-subtle mt-2 p-3">
                 <div className="mb-1.5 flex justify-end">
@@ -225,28 +452,21 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                   {keygenCmd}
                 </pre>
               </div>
-              <p className="mt-1.5" style={{ color: 'var(--text-muted)' }}>
-                输出包含两行：以 <code style={{ color: 'var(--ok)' }}>age1pq1...</code> 开头的是<strong>公钥</strong>（贴到左侧），以{' '}
-                <code style={{ color: 'var(--danger)' }}>AGE-SECRET-KEY-PQ-1...</code> 开头的是<strong>私钥</strong>（留在客户端）。
-              </p>
             </li>
 
             <li>
               <p className="font-semibold" style={{ color: 'var(--text)' }}>
-                2. 在 Mihomo 客户端配置 proxy-providers
+                3. 在 Mihomo 客户端配置 proxy-providers
               </p>
               <p className="mt-1" style={{ color: 'var(--text-muted)' }}>
-                将「我的面板」里的 <code>proxy-providers</code> 片段加入你的 Mihomo 配置，填入本机私钥 <code>age-secret-key</code>，然后在代理组中用{' '}
+                将配置片段加入你的 Mihomo 配置，填入本机私钥 <code>age-secret-key</code>，然后在代理组中用{' '}
                 <code>use: [my-nodes]</code> 引用即可。也可通过环境变量 <code>CLASH_AGE_SECRET_KEY</code> 全局提供私钥。
               </p>
             </li>
 
             <li>
               <p className="font-semibold" style={{ color: 'var(--text)' }}>
-                3. 本地命令行快速验真（可选）
-              </p>
-              <p className="mt-1" style={{ color: 'var(--text-muted)' }}>
-                拉取密文并用本机私钥解密到终端，确认能看到完整的 <code>proxies:</code> 节点列表：
+                4. 本地命令行快速验真（可选）
               </p>
               <div className="panel-subtle mt-2 p-3">
                 <pre className="overflow-x-auto text-[11px]">{verifyCmd}</pre>

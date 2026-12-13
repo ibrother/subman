@@ -127,7 +127,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           GPG_KEY_FILE: ${{ steps.gpg.outputs.key_file }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          NFPM_RPM_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           mkdir -p dist/release
 

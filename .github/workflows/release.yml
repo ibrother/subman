@@ -49,7 +49,7 @@ jobs:
       - name: Install packaging and repository tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg gettext-base
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
@@ -152,10 +152,12 @@ jobs:
               NFPM_ARCH="${arch}" \
               PKG_RELEASE="1+${distro}" \
               BIN_PATH="dist/bin/linux_${arch}/subman" \
-                nfpm package \
-                  --config packaging/nfpm.yaml.tmpl \
-                  --packager deb \
-                  --target "dist/release/subman_${VERSION}-1+${distro}_${arch}.deb"
+                envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
+                < packaging/nfpm.yaml.tmpl > "${RUNNER_TEMP}/nfpm.yaml"
+              nfpm package \
+                --config "${RUNNER_TEMP}/nfpm.yaml" \
+                --packager deb \
+                --target "dist/release/subman_${VERSION}-1+${distro}_${arch}.deb"
             done
           done
 
@@ -166,10 +168,12 @@ jobs:
             NFPM_ARCH="${go_arch}" \
             PKG_RELEASE="1.fc${FEDORA_VER}" \
             BIN_PATH="dist/bin/linux_${go_arch}/subman" \
-              nfpm package \
-                --config packaging/nfpm.yaml.tmpl \
-                --packager rpm \
-                --target "dist/release/subman-${VERSION}-1.fc${FEDORA_VER}.${rpm_arch}.rpm"
+              envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
+              < packaging/nfpm.yaml.tmpl > "${RUNNER_TEMP}/nfpm.yaml"
+            nfpm package \
+              --config "${RUNNER_TEMP}/nfpm.yaml" \
+              --packager rpm \
+              --target "dist/release/subman-${VERSION}-1.fc${FEDORA_VER}.${rpm_arch}.rpm"
           done
 
           # 4. Export GPG public key, rendered install.sh, and SHA256SUMS for GitHub Release

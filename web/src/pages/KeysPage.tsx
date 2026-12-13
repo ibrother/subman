@@ -36,6 +36,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
 
   // Local in-browser PQ keygen state (secretKey never leaves browser memory)
   const [generated, setGenerated] = useState<AgePQKeyPair | null>(null)
+  const [generating, setGenerating] = useState(false)
   const [genLabel, setGenLabel] = useState('')
   const [showSecret, setShowSecret] = useState(false)
   const [bindingGen, setBindingGen] = useState(false)
@@ -49,9 +50,11 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
   const canSubmit = !submitting && trimmed.length > 0 && !looksLikeSecret && !looksLikeClassical && !formatMismatch
   const keyLimitReached = me.public_keys.length >= me.max_public_keys
 
-  const handleGenerateLocal = () => {
+  const handleGenerateLocal = async () => {
+    if (generating) return
+    setGenerating(true)
     try {
-      const kp = generateAgePQKeyPair()
+      const kp = await generateAgePQKeyPair()
       setGenerated(kp)
       setGenLabel(guessDeviceLabel())
       setShowSecret(false)
@@ -59,6 +62,8 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
       onNotice('已在浏览器本地生成后量子密钥对，请妥善保存私钥（私钥不会上传服务端）', 'ok')
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '浏览器本地生成密钥失败', 'err')
+    } finally {
+      setGenerating(false)
     }
   }
 
@@ -149,16 +154,17 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                 <h2 className="text-sm font-semibold sm:text-base">浏览器本地一键生成后量子密钥</h2>
               </div>
               <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                使用 Web Crypto + ML-KEM-768 + X25519 在本机浏览器内存生成，<strong>私钥绝不发往服务端</strong>；适合手机端或无 CLI 环境。
+                基于官方 <code>age-encryption (typage)</code> 在本机浏览器内存生成 ML-KEM-768 + X25519 密钥对，<strong>私钥绝不发往服务端</strong>；适合手机端或无 CLI 环境。
               </p>
             </div>
             <button
               type="button"
               onClick={handleGenerateLocal}
-              className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:w-auto"
+              disabled={generating}
+              className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-50 sm:w-auto"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {generated ? '重新生成密钥对' : '本地生成密钥对'}
+              {generating ? '生成中...' : generated ? '重新生成密钥对' : '本地生成密钥对'}
             </button>
           </div>
 

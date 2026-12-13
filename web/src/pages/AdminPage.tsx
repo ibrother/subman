@@ -20,6 +20,7 @@ import {
   formatBytes,
   formatDateTime,
   formatUptime,
+  getBrowserTimezone,
   NodePreset,
   OnlineSnapshot,
   OnlineUser,
@@ -467,7 +468,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
             )}
           </div>
 
-          <TrafficChart points={data.global_traffic_daily} title="近 30 天全站流量趋势（UTC）" />
+          <TrafficChart
+            points={data.global_traffic_daily}
+            title="近 30 天全站流量趋势"
+            tzLabel={getBrowserTimezone().displayLabel}
+          />
 
           <div className="panel-card overflow-hidden">
             <div className="border-b px-4 py-3.5 sm:px-5" style={{ borderColor: 'var(--border)' }}>

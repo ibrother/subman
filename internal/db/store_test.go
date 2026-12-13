@@ -70,15 +70,17 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("unexpected inbound settings: %+v err=%v", flows, err)
 	}
 
-	// Traffic deltas accumulation.
-	err = st.AddTrafficDeltas(ctx, servers[0].ID, "2026-12-12",
+	// Traffic deltas accumulation (hourly UTC buckets + timezone-aware rollups).
+	// 2026-12-12T10 UTC -> 2026-12-12 in both UTC and UTC+8.
+	err = st.AddTrafficDeltas(ctx, servers[0].ID, "2026-12-12T10",
 		map[int64][2]int64{user.ID: {1000, 5000}},
 		map[string][2]int64{"vless-reality": {1000, 5000}},
 	)
 	if err != nil {
 		t.Fatalf("add traffic 1: %v", err)
 	}
-	err = st.AddTrafficDeltas(ctx, servers[0].ID, "2026-12-12",
+	// 2026-12-12T17 UTC -> 2026-12-12 in UTC, but 2026-12-13 (01:00) in UTC+8 (+480 min)!
+	err = st.AddTrafficDeltas(ctx, servers[0].ID, "2026-12-12T17",
 		map[int64][2]int64{user.ID: {500, 2500}},
 		map[string][2]int64{"vless-reality": {500, 2500}},
 	)
@@ -86,16 +88,30 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("add traffic 2: %v", err)
 	}
 
-	totals, err := st.GetUserTrafficTotals(ctx, user.ID, "2026-12-12", "2026-12")
+	// UTC (offset 0): both buckets fall on 2026-12-12.
+	totalsUTC, err := st.GetUserTrafficTotals(ctx, user.ID, "2026-12-12", "2026-12", 0)
 	if err != nil {
-		t.Fatalf("get user totals: %v", err)
+		t.Fatalf("get user totals UTC: %v", err)
 	}
-	if totals.TodayUplink != 1500 || totals.TodayDownlink != 7500 || totals.TotalDownlink != 7500 {
-		t.Fatalf("unexpected totals: %+v", totals)
+	if totalsUTC.TodayUplink != 1500 || totalsUTC.TodayDownlink != 7500 || totalsUTC.TotalDownlink != 7500 {
+		t.Fatalf("unexpected UTC totals: %+v", totalsUTC)
 	}
 
-	inbounds, err := st.ListInboundTrafficSummary(ctx, "2026-12-12", "2026-12")
-	if err != nil || len(inbounds) != 1 || inbounds[0].TotalDownlink != 7500 {
+	// UTC+8 (+480 min): 2026-12-12T17 UTC rolls into 2026-12-13!
+	totalsCST, err := st.GetUserTrafficTotals(ctx, user.ID, "2026-12-13", "2026-12", 480)
+	if err != nil {
+		t.Fatalf("get user totals UTC+8: %v", err)
+	}
+	if totalsCST.TodayUplink != 500 || totalsCST.TodayDownlink != 2500 || totalsCST.TotalDownlink != 7500 {
+		t.Fatalf("unexpected UTC+8 totals: %+v", totalsCST)
+	}
+	dailyCST, err := st.GetUserDailyTraffic(ctx, user.ID, "2026-12-12", 480)
+	if err != nil || len(dailyCST) != 2 || dailyCST[0].Date != "2026-12-12" || dailyCST[1].Date != "2026-12-13" || dailyCST[1].DownlinkBytes != 2500 {
+		t.Fatalf("unexpected UTC+8 daily series: %+v err=%v", dailyCST, err)
+	}
+
+	inbounds, err := st.ListInboundTrafficSummary(ctx, "2026-12-13", "2026-12", 480)
+	if err != nil || len(inbounds) != 1 || inbounds[0].TodayDownlink != 2500 || inbounds[0].TotalDownlink != 7500 {
 		t.Fatalf("unexpected inbound summary: %+v err=%v", inbounds, err)
 	}
 

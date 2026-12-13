@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AlertTriangle, KeyRound, RefreshCw, Server, ShieldCheck } from 'lucide-react'
-import { api, formatBytes, MeResponse } from '../api/client'
+import { api, formatBytes, getBrowserTimezone, MeResponse } from '../api/client'
 import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
 
@@ -57,6 +57,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
 
   const hasKeys = me.public_keys.length > 0
   const t = me.traffic_totals
+  const tz = getBrowserTimezone()
 
   return (
     <div className="space-y-6">
@@ -95,7 +96,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
         <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-            今日流量（UTC）
+            今日流量（{tz.offsetLabel}）
           </p>
           <p className="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">
             {formatBytes(t.today_uplink_bytes + t.today_downlink_bytes)}
@@ -236,7 +237,11 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
       {/* Traffic trend & available nodes */}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="min-w-0 lg:col-span-2">
-          <TrafficChart points={me.traffic_daily} title="近 30 天个人流量趋势（UTC）" />
+          <TrafficChart
+            points={me.traffic_daily}
+            title="近 30 天个人流量趋势"
+            tzLabel={tz.displayLabel}
+          />
         </div>
 
         <div className="panel-card min-w-0 p-4 sm:p-5">

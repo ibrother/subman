@@ -30,14 +30,14 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		keys = []db.UserPublicKey{}
 	}
 
-	today := db.TodayDateUTC()
-	month := db.MonthPrefixUTC()
-	totals, err := s.store.GetUserTrafficTotals(r.Context(), user.ID, today, month)
+	tzOffset := parseTZOffsetMinutes(r)
+	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
+	totals, err := s.store.GetUserTrafficTotals(r.Context(), user.ID, today, month, tzOffset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取流量汇总失败")
 		return
 	}
-	daily, err := s.store.GetUserDailyTraffic(r.Context(), user.ID, db.DaysAgoUTC(29))
+	daily, err := s.store.GetUserDailyTraffic(r.Context(), user.ID, since30d, tzOffset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取每日流量失败")
 		return
@@ -91,6 +91,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"uuid_reset_cooldown_remaining_sec": cooldownRem,
 		"traffic_totals":                   totals,
 		"traffic_daily":                    daily,
+		"tz_offset_minutes":                tzOffset,
 		"enabled_nodes":                    pubNodes,
 		"dev_auth_enabled":                 s.cfg.DevAuthEnabled(),
 		"app_version":                      s.build.Version,

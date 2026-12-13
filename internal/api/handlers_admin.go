@@ -122,8 +122,8 @@ ws-opts:
 
 func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	today := db.TodayDateUTC()
-	month := db.MonthPrefixUTC()
+	tzOffset := parseTZOffsetMinutes(r)
+	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
 
 	servers, err := s.store.ListServers(ctx)
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		nodes = []db.Node{}
 	}
 
-	users, err := s.store.ListUsersAdminView(ctx, month)
+	users, err := s.store.ListUsersAdminView(ctx, month, tzOffset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取用户列表失败")
 		return
@@ -155,12 +155,12 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		users = []db.UserAdminView{}
 	}
 
-	globalTotals, err := s.store.GetGlobalTrafficTotals(ctx, today, month)
+	globalTotals, err := s.store.GetGlobalTrafficTotals(ctx, today, month, tzOffset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取全局流量失败")
 		return
 	}
-	globalDaily, err := s.store.GetGlobalDailyTraffic(ctx, db.DaysAgoUTC(29))
+	globalDaily, err := s.store.GetGlobalDailyTraffic(ctx, since30d, tzOffset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取全局每日流量失败")
 		return
@@ -169,7 +169,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		globalDaily = []db.DailyTrafficPoint{}
 	}
 
-	inboundTraffic, err := s.store.ListInboundTrafficSummary(ctx, today, month)
+	inboundTraffic, err := s.store.ListInboundTrafficSummary(ctx, today, month, tzOffset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取入站流量失败")
 		return
@@ -213,6 +213,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"users":                      users,
 		"global_traffic_totals":      globalTotals,
 		"global_traffic_daily":       globalDaily,
+		"tz_offset_minutes":          tzOffset,
 		"inbound_traffic":            inboundTraffic,
 		"audit_logs":                 auditLogs,
 		"node_presets":               defaultNodePresets,

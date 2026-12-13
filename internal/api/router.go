@@ -328,6 +328,20 @@ func parsePathID(r *http.Request) (int64, error) {
 	return id, nil
 }
 
+// parseTZOffsetMinutes parses ?tz_offset=<minutes east of UTC> (e.g. 480 for UTC+8, -300 for UTC-5).
+// Missing or out-of-range values fall back to 0 (UTC).
+func parseTZOffsetMinutes(r *http.Request) int {
+	raw := strings.TrimSpace(r.URL.Query().Get("tz_offset"))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0
+	}
+	return db.ClampTZOffsetMinutes(v)
+}
+
 func isLoopbackRemote(remoteAddr string) bool {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {

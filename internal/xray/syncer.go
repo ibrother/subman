@@ -442,7 +442,7 @@ func (m *Manager) CollectStatsAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	today := db.TodayDateUTC()
+	hourBucket := db.CurrentHourUTC()
 	var errs []string
 
 	for _, sv := range servers {
@@ -502,7 +502,7 @@ func (m *Manager) CollectStatsAll(ctx context.Context) error {
 			}
 		}
 
-		if err := m.store.AddTrafficDeltas(ctx, sv.ID, today, userDeltas, inboundDeltas); err != nil {
+		if err := m.store.AddTrafficDeltas(ctx, sv.ID, hourBucket, userDeltas, inboundDeltas); err != nil {
 			errs = append(errs, fmt.Sprintf("persist stats %s: %v", sv.Name, err))
 		}
 	}

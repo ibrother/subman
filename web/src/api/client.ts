@@ -51,6 +51,7 @@ export interface MeResponse {
   uuid_reset_cooldown_remaining_sec: number
   traffic_totals: TrafficTotals
   traffic_daily: DailyTrafficPoint[]
+  tz_offset_minutes?: number
   enabled_nodes: PublicNodeInfo[]
   dev_auth_enabled: boolean
   app_version: string
@@ -205,8 +206,32 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+export interface BrowserTimezone {
+  offsetMinutes: number
+  offsetLabel: string
+  iana: string
+  displayLabel: string
+}
+
+export function getBrowserTimezone(): BrowserTimezone {
+  const offsetMinutes = -new Date().getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? '+' : '-'
+  const abs = Math.abs(offsetMinutes)
+  const h = Math.floor(abs / 60)
+  const m = abs % 60
+  const offsetLabel = m === 0 ? `UTC${sign}${h}` : `UTC${sign}${h}:${String(m).padStart(2, '0')}`
+  let iana = ''
+  try {
+    iana = Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+  } catch {
+    iana = ''
+  }
+  const displayLabel = iana && iana !== 'UTC' ? `${iana} · ${offsetLabel}` : offsetLabel
+  return { offsetMinutes, offsetLabel, iana, displayLabel }
+}
+
 export const api = {
-  getMe: () => request<MeResponse>('/api/me'),
+  getMe: () => request<MeResponse>(`/api/me?tz_offset=${getBrowserTimezone().offsetMinutes}`),
   resetMyUUID: () =>
     request<{ xray_uuid: string; uuid_reset_at: string; sync_warning?: string }>('/api/me/uuid/reset', {
       method: 'POST',
@@ -225,7 +250,8 @@ export const api = {
       method: 'DELETE',
     }),
 
-  getAdminOverview: () => request<AdminOverviewResponse>('/api/admin/overview'),
+  getAdminOverview: () =>
+    request<AdminOverviewResponse>(`/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}`),
   getAdminOnline: () => request<OnlineSnapshot>('/api/admin/online'),
   toggleUser: (id: number, enabled: boolean) =>
     request<{ sync_warning?: string }>(`/api/admin/users/${id}/toggle`, {

@@ -1,0 +1,63 @@
+name: "subman"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${VERSION}"
+release: "${PKG_RELEASE}"
+section: "net"
+priority: "optional"
+maintainer: "subman maintainers <noreply@github.com>"
+description: |
+  Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+  Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+  Mihomo proxy-provider subscriptions behind Cloudflare Access.
+homepage: "https://github.com/ibrother/subman"
+license: "MIT"
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: "/usr/bin/subman"
+    file_info:
+      mode: 0755
+
+  - src: "deploy/systemd/subman.service"
+    dst: "/usr/lib/systemd/system/subman.service"
+    file_info:
+      mode: 0644
+
+  - src: "deploy/config.example.yaml"
+    dst: "/etc/subman/config.yaml"
+    type: "config|noreplace"
+    file_info:
+      mode: 0640
+
+  - src: "deploy/systemd/xray-resync-hook.sh"
+    dst: "/usr/share/subman/xray-resync-hook.sh"
+    file_info:
+      mode: 0755
+
+  - src: "deploy/systemd/xray-resync-dropin.conf"
+    dst: "/usr/share/subman/xray-resync-dropin.conf"
+    file_info:
+      mode: 0644
+
+  - dst: "/etc/subman"
+    type: "dir"
+    file_info:
+      mode: 0750
+
+  - dst: "/var/lib/subman"
+    type: "dir"
+    file_info:
+      mode: 0750
+
+scripts:
+  postinstall: "packaging/scripts/postinstall.sh"
+  preremove: "packaging/scripts/preremove.sh"
+  postremove: "packaging/scripts/postremove.sh"
+
+rpm:
+  group: "Applications/Internet"
+  compression: "zstd"
+  signature:
+    key_file: "${GPG_KEY_FILE}"
+    key_passphrase: "${GPG_PASSPHRASE}"

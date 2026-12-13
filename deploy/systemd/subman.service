@@ -1,0 +1,26 @@
+[Unit]
+Description=subman (Post-Quantum Encrypted Mihomo Subscription Manager)
+After=network-online.target xray.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=subman
+Group=subman
+WorkingDirectory=/var/lib/subman
+Environment=CONFIG_FILE=/etc/subman/config.yaml
+ExecStart=/usr/bin/subman
+Restart=on-failure
+RestartSec=3
+
+# 最小权限加固：不触碰 Xray 配置文件、不需要 root 权限
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/subman
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,263 @@
+name: Release & Publish Package Repos
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-gh-pages
+  cancel-in-progress: false
+
+env:
+  FEDORA_VER: "45"
+  KEEP_VERSIONS: "2"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify GPG secret is configured
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
+            echo "::error::Missing repository secret GPG_PRIVATE_KEY. Add your ASCII-armored GPG private key under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install packaging and repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Compute release metadata
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          COMMIT="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_BASE_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "commit=${COMMIT}"
+            echo "build_date=${BUILD_DATE}"
+            echo "pages_base_url=${PAGES_BASE_URL}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build embedded frontend
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Run Go vet and tests
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Build static Linux binaries (amd64 & arm64)
+        run: |
+          LDFLAGS="-s -w -X main.version=${{ steps.meta.outputs.version }} -X main.commit=${{ steps.meta.outputs.commit }} -X main.date=${{ steps.meta.outputs.build_date }}"
+          for arch in amd64 arm64; do
+            mkdir -p "dist/bin/linux_${arch}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+              go build -trimpath -ldflags="${LDFLAGS}" \
+              -o "dist/bin/linux_${arch}/subman" ./cmd/subman
+          done
+          dist/bin/linux_amd64/subman --version
+
+      - name: Import GPG key for package & repo signing
+        id: gpg
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          mkdir -p "${GNUPGHOME}"
+          chmod 700 "${GNUPGHOME}"
+          echo "GNUPGHOME=${GNUPGHOME}" >> "$GITHUB_ENV"
+
+          KEY_FILE="${RUNNER_TEMP}/gpg-private.asc"
+          printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+          echo "key_file=${KEY_FILE}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "${GPG_PASSPHRASE}" ]]; then
+            printf '%s' "${GPG_PASSPHRASE}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --import "${KEY_FILE}"
+          else
+            gpg --batch --yes --import "${KEY_FILE}"
+          fi
+
+          KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+          if [[ -z "${KEY_ID}" ]]; then
+            echo "::error::Failed to extract GPG fingerprint from GPG_PRIVATE_KEY."
+            exit 1
+          fi
+          echo "key_id=${KEY_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Build tarballs, .deb (Debian 13 / Ubuntu 24.04 / 26.04), and signed .rpm (Fedora 45)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          GPG_KEY_FILE: ${{ steps.gpg.outputs.key_file }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          mkdir -p dist/release
+
+          # 1. Tarballs (amd64 & arm64)
+          for arch in amd64 arm64; do
+            stage="${RUNNER_TEMP}/tar_${arch}"
+            rm -rf "${stage}"
+            mkdir -p "${stage}"
+            install -m 0755 "dist/bin/linux_${arch}/subman" "${stage}/subman"
+            install -m 0644 deploy/config.example.yaml "${stage}/config.example.yaml"
+            install -m 0644 deploy/systemd/subman.service "${stage}/subman.service"
+            install -m 0755 deploy/systemd/xray-resync-hook.sh "${stage}/xray-resync-hook.sh"
+            install -m 0644 deploy/systemd/xray-resync-dropin.conf "${stage}/xray-resync-dropin.conf"
+            install -m 0644 README.md "${stage}/README.md"
+            install -m 0644 LICENSE "${stage}/LICENSE"
+            tar -C "${stage}" -czf "dist/release/subman_${VERSION}_linux_${arch}.tar.gz" .
+          done
+
+          # 2. Debian 13 (trixie), Ubuntu 24.04 (noble), Ubuntu 26.04 (resolute) .deb packages
+          for distro in deb13 ubuntu24.04 ubuntu26.04; do
+            for arch in amd64 arm64; do
+              NFPM_ARCH="${arch}" \
+              PKG_RELEASE="1+${distro}" \
+              BIN_PATH="dist/bin/linux_${arch}/subman" \
+                nfpm package \
+                  --config packaging/nfpm.yaml.tmpl \
+                  --packager deb \
+                  --target "dist/release/subman_${VERSION}-1+${distro}_${arch}.deb"
+            done
+          done
+
+          # 3. Fedora 45 signed .rpm packages
+          for pair in "amd64:x86_64" "arm64:aarch64"; do
+            go_arch="${pair%%:*}"
+            rpm_arch="${pair##*:}"
+            NFPM_ARCH="${go_arch}" \
+            PKG_RELEASE="1.fc${FEDORA_VER}" \
+            BIN_PATH="dist/bin/linux_${go_arch}/subman" \
+              nfpm package \
+                --config packaging/nfpm.yaml.tmpl \
+                --packager rpm \
+                --target "dist/release/subman-${VERSION}-1.fc${FEDORA_VER}.${rpm_arch}.rpm"
+          done
+
+          # 4. Export GPG public key, rendered install.sh, and SHA256SUMS for GitHub Release
+          gpg --batch --yes --armor --export "${{ steps.gpg.outputs.key_id }}" > dist/release/gpg.asc
+          sed \
+            -e "s|__PAGES_BASE_URL__|${{ steps.meta.outputs.pages_base_url }}|g" \
+            -e "s|__REPO_SLUG__|${{ github.repository }}|g" \
+            -e "s|__FEDORA_VER__|${FEDORA_VER}|g" \
+            packaging/install.sh > dist/release/install.sh
+          chmod 0755 dist/release/install.sh
+
+          (
+            cd dist/release
+            sha256sum subman_* subman-* > SHA256SUMS.txt
+          )
+          ls -lh dist/release
+
+      - name: Prepare existing gh-pages content
+        run: |
+          mkdir -p _gh_pages
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git clone --depth 1 --branch gh-pages "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" _gh_pages_clone
+            rm -rf _gh_pages_clone/.git
+            cp -a _gh_pages_clone/. _gh_pages/
+            rm -rf _gh_pages_clone
+          else
+            echo "gh-pages branch does not exist yet; initializing fresh repository."
+          fi
+
+      - name: Update APT/RPM/Tar repositories (retain latest 2 versions)
+        env:
+          GH_PAGES_DIR: _gh_pages
+          DIST_DIR: dist/release
+          VERSION: ${{ steps.meta.outputs.version }}
+          PAGES_BASE_URL: ${{ steps.meta.outputs.pages_base_url }}
+          REPO_SLUG: ${{ github.repository }}
+          GPG_KEY_ID: ${{ steps.gpg.outputs.key_id }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          bash packaging/scripts/publish-repos.sh
+
+      - name: Publish gh-pages branch (orphan commit to avoid binary history bloat)
+        run: |
+          cd _gh_pages
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "release: publish subman ${{ steps.meta.outputs.tag }} (keep latest ${KEEP_VERSIONS} versions)"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages:gh-pages
+
+      - name: Create GitHub Release with all artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PAGES="${{ steps.meta.outputs.pages_base_url }}"
+
+          sed 's/^          //' > "${RUNNER_TEMP}/release_notes.md" <<EOF
+          ## 安装方式
+
+          ### 一键安装脚本（自动识别 Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 / Fedora ${FEDORA_VER} 或 Tar 包）
+          \`\`\`bash
+          curl -fsSL ${PAGES}/install.sh | sudo bash
+          \`\`\`
+
+          ### 强制使用 Tar 包安装
+          \`\`\`bash
+          curl -fsSL ${PAGES}/install.sh | sudo bash -s -- --method tar
+          \`\`\`
+
+          ### 软件源与 GPG 公钥
+          - 在线源首页：${PAGES}/
+          - GPG 公钥（ASCII Armor）：${PAGES}/gpg.asc
+          - APT / DNF / Tar 源自动保留最近 **${KEEP_VERSIONS}** 个版本。
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/release/* --clobber
+            gh release edit "${TAG}" --notes-file "${RUNNER_TEMP}/release_notes.md"
+          else
+            gh release create "${TAG}" dist/release/* \
+              --title "subman ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/release_notes.md" \
+              --generate-notes
+          fi
+
+      - name: Clean sensitive GPG temp files
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/gnupg" "${RUNNER_TEMP}/gpg-private.asc"

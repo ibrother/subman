@@ -1,0 +1,305 @@
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"subman/internal/auth"
+	"subman/internal/config"
+	"subman/internal/crypto"
+	"subman/internal/db"
+	"subman/internal/xray"
+)
+
+type Server struct {
+	cfg      config.Config
+	store    *db.Store
+	xrayMgr  *xray.Manager
+	verifier *auth.Verifier
+	webFS    fs.FS
+	logger   *slog.Logger
+}
+
+func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS fs.FS, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var verifier *auth.Verifier
+	if !cfg.DevAuthEnabled() {
+		verifier = auth.NewCFAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAudience)
+	}
+	return &Server{
+		cfg:      cfg,
+		store:    store,
+		xrayMgr:  xrayMgr,
+		verifier: verifier,
+		webFS:    webFS,
+		logger:   logger,
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	// Subscription endpoint (Cloudflare Access Bypass + high-entropy token + PQ age ciphertext).
+	mux.HandleFunc("GET /sub/{token}", s.handleSubscription)
+
+	// Loopback-only internal hook for systemd ExecStartPost zero-delay replay.
+	mux.HandleFunc("POST /internal/resync", s.handleInternalResync)
+
+	// User self-service API.
+	mux.Handle("GET /api/me", s.requireUser(s.handleGetMe))
+	mux.Handle("POST /api/me/uuid/reset", s.requireUser(s.handleResetMyUUID))
+	mux.Handle("POST /api/me/sub-token/reset", s.requireUser(s.handleResetMySubToken))
+	mux.Handle("POST /api/me/keys", s.requireUser(s.handleAddMyKey))
+	mux.Handle("DELETE /api/me/keys/{id}", s.requireUser(s.handleDeleteMyKey))
+
+	// Admin API.
+	mux.Handle("GET /api/admin/overview", s.requireAdmin(s.handleAdminOverview))
+	mux.Handle("GET /api/admin/online", s.requireAdmin(s.handleAdminOnline))
+	mux.Handle("POST /api/admin/users/{id}/toggle", s.requireAdmin(s.handleAdminToggleUser))
+	mux.Handle("POST /api/admin/users/{id}/role", s.requireAdmin(s.handleAdminSetUserRole))
+	mux.Handle("POST /api/admin/users/{id}/reset-uuid", s.requireAdmin(s.handleAdminResetUserUUID))
+	mux.Handle("POST /api/admin/users/{id}/reset-sub-token", s.requireAdmin(s.handleAdminResetUserSubToken))
+	mux.Handle("POST /api/admin/nodes", s.requireAdmin(s.handleAdminCreateNode))
+	mux.Handle("PUT /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminUpdateNode))
+	mux.Handle("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
+	mux.Handle("POST /api/admin/servers", s.requireAdmin(s.handleAdminCreateServer))
+	mux.Handle("PUT /api/admin/servers/{id}", s.requireAdmin(s.handleAdminUpdateServer))
+	mux.Handle("POST /api/admin/xray/sync", s.requireAdmin(s.handleAdminXraySync))
+
+	// Frontend SPA (embedded web/dist).
+	mux.Handle("/", s.spaHandler())
+
+	return s.securityHeadersMiddleware(s.loggingMiddleware(mux))
+}
+
+type ctxKey string
+
+const ctxUserKey ctxKey = "user"
+
+func userFromContext(ctx context.Context) db.User {
+	u, _ := ctx.Value(ctxUserKey).(db.User)
+	return u
+}
+
+func (s *Server) authenticateEmail(r *http.Request) (string, error) {
+	if s.cfg.DevAuthEnabled() {
+		if override := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Dev-User-Email"))); override != "" {
+			return override, nil
+		}
+		return s.cfg.DevAuthEmail, nil
+	}
+	rawToken := auth.ExtractTokenFromRequest(r)
+	if rawToken == "" {
+		return "", auth.ErrMissingToken
+	}
+	return s.verifier.VerifyToken(r.Context(), rawToken)
+}
+
+func (s *Server) requireUser(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		email, err := s.authenticateEmail(r)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "未通过身份认证（需要有效的 Cloudflare Access JWT）")
+			return
+		}
+
+		isSeedAdmin := s.cfg.IsSeedAdmin(email)
+		newUUID := crypto.GenerateUUID()
+		newTok, err := crypto.GenerateSubToken()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "无法生成订阅凭据")
+			return
+		}
+
+		user, created, err := s.store.GetOrProvisionUser(r.Context(), email, isSeedAdmin, newUUID, newTok)
+		if err != nil {
+			s.logger.Error("provision user failed", "email", email, "err", err)
+			writeError(w, http.StatusInternalServerError, "加载用户账号失败")
+			return
+		}
+
+		if created {
+			s.logger.Info("jit provisioned user", "user_id", user.ID, "email", user.Email, "role", user.Role)
+			_ = s.store.AddAuditLog(r.Context(), &user.ID, "jit_register", user.Email, "role="+user.Role)
+			if s.xrayMgr != nil {
+				if syncErr := s.xrayMgr.SyncUser(r.Context(), user, false); syncErr != nil {
+					s.logger.Warn("jit user immediate xray sync failed (will reconcile)", "user_id", user.ID, "err", syncErr)
+				}
+			}
+		}
+
+		if !user.Enabled {
+			writeError(w, http.StatusForbidden, "账号已被管理员禁用，请联系管理员")
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), ctxUserKey, user)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.Handler {
+	return s.requireUser(func(w http.ResponseWriter, r *http.Request) {
+		user := userFromContext(r.Context())
+		if user.Role != "admin" {
+			writeError(w, http.StatusForbidden, "仅管理员可访问此接口")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRemote(r.RemoteAddr) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if s.cfg.InternalResyncSecret != "" {
+		provided := r.Header.Get("X-Internal-Secret")
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.InternalResyncSecret)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+	}
+	rep := s.xrayMgr.SyncAll(r.Context())
+	_ = s.store.AddAuditLog(r.Context(), nil, "xray_resync", "internal_hook", "triggered via loopback hook")
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) spaHandler() http.Handler {
+	if s.webFS == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		})
+	}
+	fileServer := http.FileServer(http.FS(s.webFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/sub/") || strings.HasPrefix(r.URL.Path, "/internal/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if clean == "" || clean == "." {
+			clean = "index.html"
+		}
+		if f, err := s.webFS.Open(clean); err == nil {
+			_ = f.Close()
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// Fallback to index.html for client-side routes.
+		data, err := fs.ReadFile(s.webFS, "index.html")
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	})
+}
+
+func (s *Server) publicBaseURL(r *http.Request) string {
+	if s.cfg.BaseURL != "" {
+		return s.cfg.BaseURL
+	}
+	scheme := "https"
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		scheme = proto
+	} else if r.TLS == nil && (strings.HasPrefix(r.Host, "127.0.0.1") || strings.HasPrefix(r.Host, "localhost")) {
+		scheme = "http"
+	}
+	return scheme + "://" + r.Host
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+
+		logPath := r.URL.Path
+		if strings.HasPrefix(logPath, "/sub/") {
+			logPath = "/sub/[redacted]"
+		}
+		s.logger.Info("http",
+			"method", r.Method,
+			"path", logPath,
+			"status", rec.status,
+			"dur_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	return nil
+}
+
+func parsePathID(r *http.Request) (int64, error) {
+	raw := r.PathValue("id")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid id")
+	}
+	return id, nil
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}

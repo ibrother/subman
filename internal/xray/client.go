@@ -1,0 +1,165 @@
+package xray
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+)
+
+type Client interface {
+	AddUser(ctx context.Context, inboundTag, email, protocol, uuid, flow string) error
+	RemoveUser(ctx context.Context, inboundTag, email string) error
+	GetInboundUsers(ctx context.Context, inboundTag string) ([]InboundUser, error)
+	QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error)
+	GetStatsOnline(ctx context.Context, name string) (int64, error)
+	GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error)
+	Close() error
+}
+
+type GRPCClient struct {
+	conn *grpc.ClientConn
+}
+
+func DialGRPC(addr string) (Client, error) {
+	conn, err := grpc.NewClient(
+		addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodec(rawProtoCodec{})),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("dial xray grpc %s: %w", addr, err)
+	}
+	return &GRPCClient{conn: conn}, nil
+}
+
+func (c *GRPCClient) Close() error {
+	return c.conn.Close()
+}
+
+func (c *GRPCClient) AddUser(ctx context.Context, inboundTag, email, protocol, uuid, flow string) error {
+	payload, err := encodeAlterInboundAddUser(inboundTag, email, protocol, uuid, flow)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	err = c.conn.Invoke(ctx, MethodAlterInbound, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{}))
+	if err != nil && isAlreadyExistsErr(err) {
+		return nil
+	}
+	return err
+}
+
+func (c *GRPCClient) RemoveUser(ctx context.Context, inboundTag, email string) error {
+	payload := encodeAlterInboundRemoveUser(inboundTag, email)
+	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	err := c.conn.Invoke(ctx, MethodAlterInbound, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{}))
+	if err != nil && isNotFoundErr(err) {
+		return nil
+	}
+	return err
+}
+
+func (c *GRPCClient) GetInboundUsers(ctx context.Context, inboundTag string) ([]InboundUser, error) {
+	payload := encodeGetInboundUserRequest(inboundTag, "")
+	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	if err := c.conn.Invoke(ctx, MethodGetInboundUsers, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{})); err != nil {
+		return nil, err
+	}
+	return decodeGetInboundUserResponse(resp.data)
+}
+
+func (c *GRPCClient) QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error) {
+	payload := encodeQueryStatsRequest(pattern, reset)
+	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	if err := c.conn.Invoke(ctx, MethodQueryStats, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{})); err != nil {
+		return nil, err
+	}
+	return decodeQueryStatsResponse(resp.data)
+}
+
+func (c *GRPCClient) GetStatsOnline(ctx context.Context, name string) (int64, error) {
+	payload := encodeGetStatsRequest(name, false)
+	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	err := c.conn.Invoke(ctx, MethodGetStatsOnline, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{}))
+	if err != nil {
+		if isNotFoundErr(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	st, err := decodeGetStatsResponse(resp.data)
+	if err != nil {
+		return 0, err
+	}
+	return st.Value, nil
+}
+
+func (c *GRPCClient) GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error) {
+	payload := encodeGetStatsRequest(name, false)
+	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	err := c.conn.Invoke(ctx, MethodGetStatsOnlineIPList, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{}))
+	if err != nil {
+		if isNotFoundErr(err) {
+			return map[string]int64{}, nil
+		}
+		return nil, err
+	}
+	return decodeGetStatsOnlineIPListResponse(resp.data)
+}
+
+func isUnimplementedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "unimplemented")
+}
+
+func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func isAlreadyExistsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "already exists")
+}
+
+func isNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "not exist")
+}

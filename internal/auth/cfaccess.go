@@ -1,0 +1,259 @@
+package auth
+
+import (
+	"context"
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrMissingToken = errors.New("missing cloudflare access jwt")
+	ErrInvalidToken = errors.New("invalid cloudflare access jwt")
+)
+
+type Verifier struct {
+	teamDomain string
+	audience   string
+	certsURL   string
+	httpClient *http.Client
+	now        func() time.Time
+
+	mu          sync.RWMutex
+	keys        map[string]*rsa.PublicKey
+	fetchedAt   time.Time
+	lastRefresh time.Time
+}
+
+func NewCFAccessVerifier(teamDomain, audience string) *Verifier {
+	td := strings.TrimPrefix(strings.TrimPrefix(strings.TrimRight(strings.TrimSpace(teamDomain), "/"), "https://"), "http://")
+	return &Verifier{
+		teamDomain: td,
+		audience:   strings.TrimSpace(audience),
+		certsURL:   "https://" + td + "/cdn-cgi/access/certs",
+		httpClient: &http.Client{Timeout: 8 * time.Second},
+		now:        time.Now,
+		keys:       make(map[string]*rsa.PublicKey),
+	}
+}
+
+type jwtHeader struct {
+	Alg string `json:"alg"`
+	Kid string `json:"kid"`
+}
+
+type jwtClaims struct {
+	Iss   string          `json:"iss"`
+	Sub   string          `json:"sub"`
+	Email string          `json:"email"`
+	Aud   json.RawMessage `json:"aud"`
+	Exp   int64           `json:"exp"`
+	Nbf   int64           `json:"nbf"`
+}
+
+type jwksResponse struct {
+	Keys []struct {
+		Kid string `json:"kid"`
+		Kty string `json:"kty"`
+		Alg string `json:"alg"`
+		N   string `json:"n"`
+		E   string `json:"e"`
+	} `json:"keys"`
+}
+
+func ExtractTokenFromRequest(r *http.Request) string {
+	if h := strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion")); h != "" {
+		return h
+	}
+	if c, err := r.Cookie("CF_Authorization"); err == nil && strings.TrimSpace(c.Value) != "" {
+		return strings.TrimSpace(c.Value)
+	}
+	return ""
+}
+
+func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (string, error) {
+	parts := strings.Split(strings.TrimSpace(rawToken), ".")
+	if len(parts) != 3 {
+		return "", ErrInvalidToken
+	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", ErrInvalidToken
+	}
+	var hdr jwtHeader
+	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
+		return "", ErrInvalidToken
+	}
+	if hdr.Alg != "RS256" || hdr.Kid == "" {
+		return "", fmt.Errorf("%w: unsupported alg or missing kid", ErrInvalidToken)
+	}
+
+	pubKey, err := v.getKey(ctx, hdr.Kid)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return "", ErrInvalidToken
+	}
+	signingInput := parts[0] + "." + parts[1]
+	digest := sha256.Sum256([]byte(signingInput))
+	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], sigBytes); err != nil {
+		return "", fmt.Errorf("%w: signature mismatch", ErrInvalidToken)
+	}
+
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", ErrInvalidToken
+	}
+	var claims jwtClaims
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return "", ErrInvalidToken
+	}
+
+	expectedIss := "https://" + v.teamDomain
+	if strings.TrimRight(claims.Iss, "/") != expectedIss {
+		return "", fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
+	}
+	if !audienceMatches(claims.Aud, v.audience) {
+		return "", fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
+	}
+
+	now := v.now().Unix()
+	const clockSkew = 30
+	if claims.Exp <= now-clockSkew {
+		return "", fmt.Errorf("%w: token expired", ErrInvalidToken)
+	}
+	if claims.Nbf != 0 && claims.Nbf > now+clockSkew {
+		return "", fmt.Errorf("%w: token not yet valid", ErrInvalidToken)
+	}
+
+	email := strings.ToLower(strings.TrimSpace(claims.Email))
+	if email == "" || !strings.Contains(email, "@") {
+		return "", fmt.Errorf("%w: missing email claim", ErrInvalidToken)
+	}
+	return email, nil
+}
+
+func audienceMatches(raw json.RawMessage, expected string) bool {
+	if len(raw) == 0 || expected == "" {
+		return false
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		return single == expected
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		for _, a := range list {
+			if a == expected {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (v *Verifier) getKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+	v.mu.RLock()
+	k, ok := v.keys[kid]
+	fresh := time.Since(v.fetchedAt) < 5*time.Minute
+	v.mu.RUnlock()
+	if ok && fresh {
+		return k, nil
+	}
+
+	if err := v.refreshKeys(ctx, !ok); err != nil {
+		if ok {
+			return k, nil
+		}
+		return nil, err
+	}
+
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	k, ok = v.keys[kid]
+	if !ok {
+		return nil, fmt.Errorf("unknown jwk kid %q", kid)
+	}
+	return k, nil
+}
+
+func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if !forceOnMiss && time.Since(v.fetchedAt) < 5*time.Minute {
+		return nil
+	}
+	if forceOnMiss && time.Since(v.lastRefresh) < 10*time.Second && len(v.keys) > 0 {
+		return nil
+	}
+	v.lastRefresh = time.Now()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.certsURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := v.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch cf access certs: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch cf access certs: status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return err
+	}
+
+	var parsed jwksResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return fmt.Errorf("parse cf access certs: %w", err)
+	}
+
+	next := make(map[string]*rsa.PublicKey, len(parsed.Keys))
+	for _, jwk := range parsed.Keys {
+		if jwk.Kty != "RSA" || jwk.Kid == "" || jwk.N == "" || jwk.E == "" {
+			continue
+		}
+		nb, err := base64.RawURLEncoding.DecodeString(jwk.N)
+		if err != nil {
+			continue
+		}
+		eb, err := base64.RawURLEncoding.DecodeString(jwk.E)
+		if err != nil {
+			continue
+		}
+		eInt := 0
+		for _, b := range eb {
+			eInt = (eInt << 8) | int(b)
+		}
+		if eInt <= 0 {
+			continue
+		}
+		next[jwk.Kid] = &rsa.PublicKey{
+			N: new(big.Int).SetBytes(nb),
+			E: eInt,
+		}
+	}
+	if len(next) == 0 {
+		return errors.New("no valid RSA keys in cf access certs")
+	}
+	v.keys = next
+	v.fetchedAt = time.Now()
+	return nil
+}

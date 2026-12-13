@@ -1,0 +1,10 @@
+bin/
+dist/
+_gh_pages/
+data/
+*.db
+*.db-shm
+*.db-wal
+web/node_modules/
+web/dist/
+.env

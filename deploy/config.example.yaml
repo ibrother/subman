@@ -1,0 +1,23 @@
+# 示例配置（可通过 CONFIG_FILE=/etc/subman/config.yaml 加载，环境变量同名大写覆盖）
+listen_addr: "127.0.0.1:8080"
+base_url: "https://panel.example.com"
+db_path: "/var/lib/subman/subman.db"
+
+# 种子超管邮箱（与 Cloudflare Access 登录邮箱一致，逗号分隔或列表）
+admin_emails:
+  - "you@example.com"
+
+# Cloudflare Access JWT 强验签（必填，除非使用本地开发 DEV_AUTH_EMAIL）
+cf_access_team_domain: "your-team.cloudflareaccess.com"
+cf_access_audience: "your-cf-access-application-aud-tag"
+
+# 本机 Xray-core gRPC API 地址（首次启动初始化默认 local 服务器）
+default_xray_grpc_addr: "127.0.0.1:10085"
+
+# 仅限 127.0.0.1 的 /internal/resync 钩子密钥（强烈建议配置随机字符串）
+internal_resync_secret: "replace-with-random-secret"
+
+max_public_keys_per_user: 10
+uuid_reset_cooldown: "60s"
+xray_sync_interval: "15s"
+xray_stats_interval: "60s"

@@ -1,0 +1,284 @@
+export interface UserProfile {
+  id: number
+  email: string
+  role: 'user' | 'admin'
+  enabled: boolean
+  xray_uuid: string
+  uuid_reset_at: string | null
+  created_at: string
+  last_login_at: string | null
+  is_seed_admin: boolean
+}
+
+export interface UserPublicKey {
+  id: number
+  user_id: number
+  label: string
+  public_key: string
+  created_at: string
+}
+
+export interface TrafficTotals {
+  today_uplink_bytes: number
+  today_downlink_bytes: number
+  month_uplink_bytes: number
+  month_downlink_bytes: number
+  total_uplink_bytes: number
+  total_downlink_bytes: number
+}
+
+export interface DailyTrafficPoint {
+  date: string
+  uplink_bytes: number
+  downlink_bytes: number
+}
+
+export interface PublicNodeInfo {
+  id: number
+  name: string
+  protocol: string
+  server_name: string
+}
+
+export interface MeResponse {
+  user: UserProfile
+  sub_url: string
+  provider_snippet: string
+  public_keys: UserPublicKey[]
+  max_public_keys: number
+  uuid_reset_cooldown_remaining_sec: number
+  traffic_totals: TrafficTotals
+  traffic_daily: DailyTrafficPoint[]
+  enabled_nodes: PublicNodeInfo[]
+  dev_auth_enabled: boolean
+}
+
+export interface ServerInfo {
+  id: number
+  name: string
+  grpc_addr: string
+  enabled: boolean
+  last_seen_at: string | null
+  last_error: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminNode {
+  id: number
+  server_id: number
+  server_name: string
+  name: string
+  inbound_tag: string
+  protocol: 'vless' | 'vmess'
+  flow: string
+  mihomo_yaml_template: string
+  sort_order: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface UserAdminView {
+  id: number
+  email: string
+  role: 'user' | 'admin'
+  enabled: boolean
+  xray_uuid: string
+  uuid_reset_at: string | null
+  created_at: string
+  last_login_at: string | null
+  public_key_count: number
+  total_uplink_bytes: number
+  total_downlink_bytes: number
+  month_uplink_bytes: number
+  month_downlink_bytes: number
+  is_seed_admin: boolean
+}
+
+export interface InboundTrafficSummary {
+  server_id: number
+  server_name: string
+  inbound_tag: string
+  today_uplink_bytes: number
+  today_downlink_bytes: number
+  month_uplink_bytes: number
+  month_downlink_bytes: number
+  total_uplink_bytes: number
+  total_downlink_bytes: number
+}
+
+export interface AuditLog {
+  id: number
+  actor_user_id: number | null
+  actor_email: string
+  action: string
+  target: string
+  detail: string
+  created_at: string
+}
+
+export interface NodePreset {
+  id: string
+  label: string
+  protocol: 'vless' | 'vmess'
+  flow: string
+  template: string
+}
+
+export interface AdminOverviewResponse {
+  servers: ServerInfo[]
+  nodes: AdminNode[]
+  users: UserAdminView[]
+  global_traffic_totals: TrafficTotals
+  global_traffic_daily: DailyTrafficPoint[]
+  inbound_traffic: InboundTrafficSummary[]
+  audit_logs: AuditLog[]
+  node_presets: NodePreset[]
+}
+
+export interface OnlineIP {
+  ip: string
+  server_id: number
+  server_name: string
+  last_seen_unix: number
+}
+
+export interface OnlineUser {
+  user_id: number
+  email: string
+  online_count: number
+  ips: OnlineIP[]
+}
+
+export interface OnlineSnapshot {
+  timestamp: string
+  online_users_count: number
+  online_ips_count: number
+  users: OnlineUser[]
+  errors?: string[]
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  })
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : {}
+  if (!res.ok) {
+    throw new Error(data.error || `请求失败 (${res.status})`)
+  }
+  return data as T
+}
+
+export const api = {
+  getMe: () => request<MeResponse>('/api/me'),
+  resetMyUUID: () =>
+    request<{ xray_uuid: string; uuid_reset_at: string; sync_warning?: string }>('/api/me/uuid/reset', {
+      method: 'POST',
+    }),
+  resetMySubToken: () =>
+    request<{ sub_url: string; provider_snippet: string }>('/api/me/sub-token/reset', {
+      method: 'POST',
+    }),
+  addMyKey: (label: string, public_key: string) =>
+    request<UserPublicKey>('/api/me/keys', {
+      method: 'POST',
+      body: JSON.stringify({ label, public_key }),
+    }),
+  deleteMyKey: (id: number) =>
+    request<{ deleted: boolean }>(`/api/me/keys/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getAdminOverview: () => request<AdminOverviewResponse>('/api/admin/overview'),
+  getAdminOnline: () => request<OnlineSnapshot>('/api/admin/online'),
+  toggleUser: (id: number, enabled: boolean) =>
+    request<{ sync_warning?: string }>(`/api/admin/users/${id}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  setUserRole: (id: number, role: 'user' | 'admin') =>
+    request(`/api/admin/users/${id}/role`, {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    }),
+  adminResetUserUUID: (id: number) =>
+    request<{ xray_uuid: string; sync_warning?: string }>(`/api/admin/users/${id}/reset-uuid`, {
+      method: 'POST',
+    }),
+  adminResetUserSubToken: (id: number) =>
+    request(`/api/admin/users/${id}/reset-sub-token`, {
+      method: 'POST',
+    }),
+  createNode: (payload: {
+    server_id: number
+    name: string
+    inbound_tag: string
+    protocol: 'vless' | 'vmess'
+    flow: string
+    mihomo_yaml_template: string
+    sort_order: number
+    enabled: boolean
+  }) =>
+    request<AdminNode>('/api/admin/nodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNode: (
+    id: number,
+    payload: {
+      server_id: number
+      name: string
+      inbound_tag: string
+      protocol: 'vless' | 'vmess'
+      flow: string
+      mihomo_yaml_template: string
+      sort_order: number
+      enabled: boolean
+    },
+  ) =>
+    request<AdminNode>(`/api/admin/nodes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteNode: (id: number) =>
+    request<{ deleted: boolean }>(`/api/admin/nodes/${id}`, {
+      method: 'DELETE',
+    }),
+  createServer: (payload: { name: string; grpc_addr: string; enabled: boolean }) =>
+    request<ServerInfo>('/api/admin/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateServer: (id: number, payload: { name: string; grpc_addr: string; enabled: boolean }) =>
+    request<ServerInfo>(`/api/admin/servers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  triggerXraySync: () =>
+    request<{ sync_report: { results: Array<{ server_name: string; added: number; updated: number; removed: number; error?: string }> }; stats_error?: string }>(
+      '/api/admin/xray/sync',
+      { method: 'POST' },
+    ),
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  const val = bytes / Math.pow(1024, idx)
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`
+}
+
+export function formatDateTime(iso: string | null): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('zh-CN', { hour12: false })
+}

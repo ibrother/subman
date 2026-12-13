@@ -1,0 +1,211 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"subman/internal/crypto"
+	"subman/internal/db"
+	"subman/internal/sub"
+)
+
+type publicNodeInfo struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Protocol   string `json:"protocol"`
+	ServerName string `json:"server_name"`
+}
+
+func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	keys, err := s.store.ListUserPublicKeys(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取公钥列表失败")
+		return
+	}
+	if keys == nil {
+		keys = []db.UserPublicKey{}
+	}
+
+	today := db.TodayDateUTC()
+	month := db.MonthPrefixUTC()
+	totals, err := s.store.GetUserTrafficTotals(r.Context(), user.ID, today, month)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取流量汇总失败")
+		return
+	}
+	daily, err := s.store.GetUserDailyTraffic(r.Context(), user.ID, db.DaysAgoUTC(29))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取每日流量失败")
+		return
+	}
+	if daily == nil {
+		daily = []db.DailyTrafficPoint{}
+	}
+
+	nodes, err := s.store.ListNodes(r.Context(), true)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取可用节点失败")
+		return
+	}
+	pubNodes := make([]publicNodeInfo, 0, len(nodes))
+	for _, n := range nodes {
+		pubNodes = append(pubNodes, publicNodeInfo{
+			ID:         n.ID,
+			Name:       n.Name,
+			Protocol:   n.Protocol,
+			ServerName: n.ServerName,
+		})
+	}
+
+	subURL := s.publicBaseURL(r) + "/sub/" + user.SubToken
+	cooldownRem := 0
+	if user.UUIDResetAt != nil && s.cfg.UUIDResetCooldown > 0 {
+		rem := s.cfg.UUIDResetCooldown - time.Since(*user.UUIDResetAt)
+		if rem > 0 {
+			cooldownRem = int(math.Ceil(rem.Seconds()))
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": map[string]any{
+			"id":            user.ID,
+			"email":         user.Email,
+			"role":          user.Role,
+			"enabled":       user.Enabled,
+			"xray_uuid":     user.XrayUUID,
+			"uuid_reset_at": user.UUIDResetAt,
+			"created_at":    user.CreatedAt,
+			"last_login_at": user.LastLoginAt,
+			"is_seed_admin": s.cfg.IsSeedAdmin(user.Email),
+		},
+		"sub_url":                          subURL,
+		"provider_snippet":                 sub.ProxyProviderSnippet(subURL),
+		"public_keys":                      keys,
+		"max_public_keys":                  s.cfg.MaxPublicKeysPerUser,
+		"uuid_reset_cooldown_remaining_sec": cooldownRem,
+		"traffic_totals":                   totals,
+		"traffic_daily":                    daily,
+		"enabled_nodes":                    pubNodes,
+		"dev_auth_enabled":                 s.cfg.DevAuthEnabled(),
+	})
+}
+
+func (s *Server) handleResetMyUUID(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	if user.UUIDResetAt != nil && s.cfg.UUIDResetCooldown > 0 {
+		rem := s.cfg.UUIDResetCooldown - time.Since(*user.UUIDResetAt)
+		if rem > 0 {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("操作过于频繁，请在 %d 秒后再重置 UUID", int(math.Ceil(rem.Seconds()))))
+			return
+		}
+	}
+
+	newUUID := crypto.GenerateUUID()
+	updated, err := s.store.UpdateUserUUID(r.Context(), user.ID, newUUID, true)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "更新 UUID 失败")
+		return
+	}
+
+	var syncWarning string
+	if s.xrayMgr != nil {
+		if err := s.xrayMgr.SyncUser(r.Context(), updated, true); err != nil {
+			s.logger.Warn("xray sync after user uuid reset failed", "user_id", user.ID, "err", err)
+			syncWarning = "新 UUID 已保存，但部分 Xray 节点暂不可达，后台将在恢复后自动回放生效"
+		}
+	}
+	_ = s.store.AddAuditLog(r.Context(), &user.ID, "uuid_reset", user.Email, "self-service")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"xray_uuid":    updated.XrayUUID,
+		"uuid_reset_at": updated.UUIDResetAt,
+		"sync_warning": syncWarning,
+	})
+}
+
+func (s *Server) handleResetMySubToken(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	newTok, err := crypto.GenerateSubToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "生成新订阅 Token 失败")
+		return
+	}
+	updated, err := s.store.UpdateUserSubToken(r.Context(), user.ID, newTok)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "更新订阅 Token 失败")
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &user.ID, "sub_token_reset", user.Email, "self-service")
+
+	subURL := s.publicBaseURL(r) + "/sub/" + updated.SubToken
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sub_url":          subURL,
+		"provider_snippet": sub.ProxyProviderSnippet(subURL),
+	})
+}
+
+type addKeyRequest struct {
+	Label     string `json:"label"`
+	PublicKey string `json:"public_key"`
+}
+
+func (s *Server) handleAddMyKey(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	var req addKeyRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		label = "默认设备"
+	}
+	if len([]rune(label)) > 48 {
+		writeError(w, http.StatusBadRequest, "设备备注不能超过 48 个字符")
+		return
+	}
+
+	_, canonical, err := crypto.ValidatePQPublicKey(req.PublicKey)
+	if err != nil {
+		// Never log req.PublicKey so accidentally pasted private keys never touch logs.
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	key, err := s.store.AddUserPublicKey(r.Context(), user.ID, label, canonical, s.cfg.MaxPublicKeysPerUser)
+	if err != nil {
+		if errors.Is(err, db.ErrDuplicate) {
+			writeError(w, http.StatusConflict, "该公钥已绑定，无需重复添加")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_add", user.Email, "label="+label)
+	writeJSON(w, http.StatusCreated, key)
+}
+
+func (s *Server) handleDeleteMyKey(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	keyID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的公钥 ID")
+		return
+	}
+	if err := s.store.DeleteUserPublicKey(r.Context(), user.ID, keyID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "公钥不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "删除公钥失败")
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_delete", user.Email, fmt.Sprintf("key_id=%d", keyID))
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}

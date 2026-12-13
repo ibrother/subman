@@ -272,6 +272,25 @@ jobs:
           TAG: ${{ github.ref_name }}
           PAGES: ${{ steps.gpg.outputs.pages_base_url }}
         run: |
+          cat > "${RUNNER_TEMP}/release_notes.md" <<EOF
+          ## 安装方式
+
+          ### 一键安装脚本（自动识别 Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 / Fedora ${FEDORA_VER} 或 Tar 包）
+          \`\`\`bash
+          curl -fsSL ${PAGES}/install.sh | sudo bash
+          \`\`\`
+
+          ### 强制使用 Tar 包安装
+          \`\`\`bash
+          curl -fsSL ${PAGES}/install.sh | sudo bash -s -- --method tar
+          \`\`\`
+
+          ### 软件源与 GPG 公钥
+          - 在线源首页：${PAGES}/
+          - GPG 公钥（ASCII Armor）：${PAGES}/gpg.asc
+          - APT / DNF / Tar 源自动保留最近 **${KEEP_VERSIONS}** 个版本。
+          EOF
+
           # Job A: Push orphan gh-pages commit
           (
             cd _gh_pages
@@ -286,25 +305,6 @@ jobs:
 
           # Job B: Create or update GitHub Release with all artifacts
           (
-            sed 's/^            //' > "${RUNNER_TEMP}/release_notes.md" <<EOF
-            ## 安装方式
-
-            ### 一键安装脚本（自动识别 Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 / Fedora ${FEDORA_VER} 或 Tar 包）
-            \`\`\`bash
-            curl -fsSL ${PAGES}/install.sh | sudo bash
-            \`\`\`
-
-            ### 强制使用 Tar 包安装
-            \`\`\`bash
-            curl -fsSL ${PAGES}/install.sh | sudo bash -s -- --method tar
-            \`\`\`
-
-            ### 软件源与 GPG 公钥
-            - 在线源首页：${PAGES}/
-            - GPG 公钥（ASCII Armor）：${PAGES}/gpg.asc
-            - APT / DNF / Tar 源自动保留最近 **${KEEP_VERSIONS}** 个版本。
-            EOF
-
             if gh release view "${TAG}" >/dev/null 2>&1; then
               gh release upload "${TAG}" dist/release/* --clobber
               gh release edit "${TAG}" --notes-file "${RUNNER_TEMP}/release_notes.md"

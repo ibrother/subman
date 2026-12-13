@@ -15,20 +15,18 @@ import (
 type nodePreset struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
-	Protocol string `json:"protocol"`
-	Flow     string `json:"flow"`
+	Summary  string `json:"summary"`
 	Template string `json:"template"`
 }
 
 var defaultNodePresets = []nodePreset{
 	{
-		ID:       "vless-reality-vision",
-		Label:    "VLESS + REALITY + Vision",
-		Protocol: "vless",
-		Flow:     "xtls-rprx-vision",
-		Template: `name: "Node-Reality"
+		ID:      "vless-reality-vision",
+		Label:   "VLESS + REALITY + Vision",
+		Summary: "TCP 直连 + REALITY 伪装 + Vision 流控",
+		Template: `name: "JP-Reality"
 type: vless
-server: example.com
+server: jp.example.com
 port: 443
 uuid: {{UUID}}
 network: tcp
@@ -42,33 +40,69 @@ reality-opts:
 client-fingerprint: chrome`,
 	},
 	{
-		ID:       "vless-ws-tls",
-		Label:    "VLESS + WebSocket + TLS",
-		Protocol: "vless",
-		Flow:     "",
-		Template: `name: "Node-WS-TLS"
+		ID:      "vless-xhttp-reality",
+		Label:   "VLESS + XHTTP + REALITY",
+		Summary: "XHTTP 传输 + REALITY（无 flow）",
+		Template: `name: "JP-XHTTP-Reality"
 type: vless
-server: example.com
+server: jp.example.com
+port: 443
+uuid: {{UUID}}
+network: xhttp
+tls: true
+udp: true
+servername: www.microsoft.com
+reality-opts:
+  public-key: "<填入 REALITY PublicKey>"
+  short-id: "<填入 ShortID>"
+xhttp-opts:
+  path: "/xhttp"
+  mode: auto
+client-fingerprint: chrome`,
+	},
+	{
+		ID:      "vless-ws-tls",
+		Label:   "VLESS + WebSocket + TLS",
+		Summary: "适合过 CDN / 反向代理",
+		Template: `name: "CF-WS-TLS"
+type: vless
+server: cdn.example.com
 port: 443
 uuid: {{UUID}}
 network: ws
 tls: true
 udp: true
-servername: example.com
+servername: ws.example.com
 ws-opts:
   path: /ws
   headers:
-    Host: example.com
+    Host: ws.example.com
 client-fingerprint: chrome`,
 	},
 	{
-		ID:       "vmess-ws-tls",
-		Label:    "VMess + WebSocket + TLS",
-		Protocol: "vmess",
-		Flow:     "",
-		Template: `name: "Node-VMess-WS"
+		ID:      "vless-grpc-tls",
+		Label:   "VLESS + gRPC + TLS",
+		Summary: "HTTP/2 多路复用 + TLS",
+		Template: `name: "JP-gRPC"
+type: vless
+server: grpc.example.com
+port: 443
+uuid: {{UUID}}
+network: grpc
+tls: true
+udp: true
+servername: grpc.example.com
+grpc-opts:
+  grpc-service-name: "gun"
+client-fingerprint: chrome`,
+	},
+	{
+		ID:      "vmess-ws-tls",
+		Label:   "VMess + WebSocket + TLS",
+		Summary: "VMess 通用兼容模板",
+		Template: `name: "JP-VMess-WS"
 type: vmess
-server: example.com
+server: vmess.example.com
 port: 443
 uuid: {{UUID}}
 alterId: 0
@@ -76,11 +110,11 @@ cipher: auto
 network: ws
 tls: true
 udp: true
-servername: example.com
+servername: vmess.example.com
 ws-opts:
   path: /vmess
   headers:
-    Host: example.com`,
+    Host: vmess.example.com`,
 	},
 }
 
@@ -151,15 +185,26 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		auditLogs = []db.AuditLog{}
 	}
 
+	var discoveredInbounds []xray.DiscoveredInbound
+	var discoveredErrs []string
+	if s.xrayMgr != nil {
+		discoveredInbounds, discoveredErrs = s.xrayMgr.ListDiscoveredInbounds(ctx)
+	}
+	if discoveredInbounds == nil {
+		discoveredInbounds = []xray.DiscoveredInbound{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers":               servers,
-		"nodes":                 nodes,
-		"users":                 users,
-		"global_traffic_totals": globalTotals,
-		"global_traffic_daily":  globalDaily,
-		"inbound_traffic":       inboundTraffic,
-		"audit_logs":            auditLogs,
-		"node_presets":          defaultNodePresets,
+		"servers":                   servers,
+		"nodes":                     nodes,
+		"users":                     users,
+		"global_traffic_totals":     globalTotals,
+		"global_traffic_daily":      globalDaily,
+		"inbound_traffic":           inboundTraffic,
+		"audit_logs":                auditLogs,
+		"node_presets":              defaultNodePresets,
+		"discovered_inbounds":       discoveredInbounds,
+		"discovered_inbounds_errors": discoveredErrs,
 	})
 }
 
@@ -320,31 +365,25 @@ func (s *Server) handleAdminResetUserSubToken(w http.ResponseWriter, r *http.Req
 }
 
 type nodeRequest struct {
-	ServerID           int64  `json:"server_id"`
 	Name               string `json:"name"`
-	InboundTag         string `json:"inbound_tag"`
-	Protocol           string `json:"protocol"`
-	Flow               string `json:"flow"`
 	MihomoYAMLTemplate string `json:"mihomo_yaml_template"`
 	SortOrder          int    `json:"sort_order"`
 	Enabled            bool   `json:"enabled"`
 }
 
-func validateNodeRequest(req nodeRequest) error {
-	if req.ServerID <= 0 {
-		return errors.New("必须选择所属服务器")
+func validateNodeRequest(req nodeRequest) (name, protocol string, err error) {
+	yamlName, yamlProto, err := sub.ParseNodeTemplateMeta(req.MihomoYAMLTemplate)
+	if err != nil {
+		return "", "", err
 	}
-	if strings.TrimSpace(req.Name) == "" {
-		return errors.New("节点名称不能为空")
+	name = strings.TrimSpace(req.Name)
+	if name == "" {
+		name = yamlName
 	}
-	if strings.TrimSpace(req.InboundTag) == "" {
-		return errors.New("Xray inbound_tag 不能为空")
+	if name == "" {
+		return "", "", errors.New("节点名称不能为空（或在 YAML 中填写 name 字段）")
 	}
-	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
-	if proto != "vless" && proto != "vmess" {
-		return errors.New("协议仅支持 vless 或 vmess")
-	}
-	return sub.ValidateNodeTemplate(req.MihomoYAMLTemplate)
+	return name, yamlProto, nil
 }
 
 func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
@@ -354,29 +393,24 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if err := validateNodeRequest(req); err != nil {
+	name, proto, err := validateNodeRequest(req)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	node, err := s.store.CreateNode(r.Context(), db.Node{
-		ServerID:           req.ServerID,
-		Name:               req.Name,
-		InboundTag:         req.InboundTag,
-		Protocol:           req.Protocol,
-		Flow:               req.Flow,
+		Name:               name,
+		Protocol:           proto,
 		MihomoYAMLTemplate: req.MihomoYAMLTemplate,
 		SortOrder:          req.SortOrder,
 		Enabled:            req.Enabled,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "创建节点失败: "+err.Error())
+		writeError(w, http.StatusInternalServerError, "创建节点模板失败: "+err.Error())
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, "inbound="+node.InboundTag)
-	if s.xrayMgr != nil && node.Enabled {
-		s.xrayMgr.SyncAll(r.Context())
-	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, "protocol="+node.Protocol)
 	writeJSON(w, http.StatusCreated, node)
 }
 
@@ -392,34 +426,29 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if err := validateNodeRequest(req); err != nil {
+	name, proto, err := validateNodeRequest(req)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	node, err := s.store.UpdateNode(r.Context(), db.Node{
 		ID:                 nodeID,
-		ServerID:           req.ServerID,
-		Name:               req.Name,
-		InboundTag:         req.InboundTag,
-		Protocol:           req.Protocol,
-		Flow:               req.Flow,
+		Name:               name,
+		Protocol:           proto,
 		MihomoYAMLTemplate: req.MihomoYAMLTemplate,
 		SortOrder:          req.SortOrder,
 		Enabled:            req.Enabled,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "节点不存在")
+			writeError(w, http.StatusNotFound, "节点模板不存在")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "更新节点失败: "+err.Error())
+		writeError(w, http.StatusInternalServerError, "更新节点模板失败: "+err.Error())
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("inbound=%s enabled=%v", node.InboundTag, node.Enabled))
-	if s.xrayMgr != nil {
-		s.xrayMgr.SyncAll(r.Context())
-	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v", node.Enabled))
 	writeJSON(w, http.StatusOK, node)
 }
 
@@ -433,18 +462,45 @@ func (s *Server) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 	existing, err := s.store.GetNode(r.Context(), nodeID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "节点不存在")
+			writeError(w, http.StatusNotFound, "节点模板不存在")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "查询节点失败")
+		writeError(w, http.StatusInternalServerError, "查询节点模板失败")
 		return
 	}
 	if err := s.store.DeleteNode(r.Context(), nodeID); err != nil {
-		writeError(w, http.StatusInternalServerError, "删除节点失败")
+		writeError(w, http.StatusInternalServerError, "删除节点模板失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_delete", existing.Name, "inbound="+existing.InboundTag)
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_delete", existing.Name, "protocol="+existing.Protocol)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleAdminSetInboundFlow(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	var req struct {
+		ServerID   int64  `json:"server_id"`
+		InboundTag string `json:"inbound_tag"`
+		Flow       string `json:"flow"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if req.ServerID <= 0 || strings.TrimSpace(req.InboundTag) == "" {
+		writeError(w, http.StatusBadRequest, "server_id 与 inbound_tag 不能为空")
+		return
+	}
+	if err := s.store.UpsertInboundFlow(r.Context(), req.ServerID, req.InboundTag, req.Flow); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存 Inbound flow 配置失败")
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_flow", req.InboundTag, "flow="+strings.TrimSpace(req.Flow))
+	var rep xray.SyncReport
+	if s.xrayMgr != nil {
+		rep = s.xrayMgr.SyncAll(r.Context())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "sync_report": rep})
 }
 
 type serverRequest struct {

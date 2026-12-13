@@ -51,19 +51,23 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("delete pubkey: %v", err)
 	}
 
-	// Nodes CRUD.
+	// Nodes CRUD (pure Mihomo templates).
 	node, err := st.CreateNode(ctx, Node{
-		ServerID:           servers[0].ID,
 		Name:               "JP-Reality",
-		InboundTag:         "vless-reality",
 		Protocol:           "vless",
-		Flow:               "xtls-rprx-vision",
-		MihomoYAMLTemplate: "name: JP-Reality\ntype: vless\nuuid: {{UUID}}\n",
+		MihomoYAMLTemplate: "name: JP-Reality\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}\n",
 		SortOrder:          1,
 		Enabled:            true,
 	})
 	if err != nil || node.ID == 0 {
 		t.Fatalf("create node: %+v err=%v", node, err)
+	}
+	if err := st.UpsertInboundFlow(ctx, servers[0].ID, "vless-reality", "xtls-rprx-vision"); err != nil {
+		t.Fatalf("upsert inbound flow: %v", err)
+	}
+	flows, err := st.ListInboundSettingsByServer(ctx, servers[0].ID)
+	if err != nil || flows["vless-reality"] != "xtls-rprx-vision" {
+		t.Fatalf("unexpected inbound settings: %+v err=%v", flows, err)
 	}
 
 	// Traffic deltas accumulation.

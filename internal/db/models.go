@@ -18,17 +18,20 @@ type Server struct {
 
 type Node struct {
 	ID                 int64     `json:"id"`
-	ServerID           int64     `json:"server_id"`
-	ServerName         string    `json:"server_name,omitempty"`
 	Name               string    `json:"name"`
-	InboundTag         string    `json:"inbound_tag"`
 	Protocol           string    `json:"protocol"`
-	Flow               string    `json:"flow"`
 	MihomoYAMLTemplate string    `json:"mihomo_yaml_template"`
 	SortOrder          int       `json:"sort_order"`
 	Enabled            bool      `json:"enabled"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+type InboundSetting struct {
+	ServerID   int64     `json:"server_id"`
+	InboundTag string    `json:"inbound_tag"`
+	Flow       string    `json:"flow"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type User struct {

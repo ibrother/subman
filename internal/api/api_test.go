@@ -56,11 +56,7 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	}
 
 	nodeBody := `{
-		"server_id": 1,
 		"name": "JP-Reality",
-		"inbound_tag": "vless-reality",
-		"protocol": "vless",
-		"flow": "xtls-rprx-vision",
 		"mihomo_yaml_template": "name: JP-Reality\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}",
 		"sort_order": 1,
 		"enabled": true

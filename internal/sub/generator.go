@@ -17,28 +17,36 @@ const UUIDPlaceholder = "{{UUID}}"
 // ValidateNodeTemplate checks that a Mihomo proxy YAML template contains {{UUID}}
 // and parses into a valid single proxy mapping with required fields.
 func ValidateNodeTemplate(raw string) error {
+	_, _, err := ParseNodeTemplateMeta(raw)
+	return err
+}
+
+// ParseNodeTemplateMeta validates a Mihomo proxy YAML template and returns its name and type.
+func ParseNodeTemplateMeta(raw string) (string, string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return errors.New("Mihomo YAML 模板不能为空")
+		return "", "", errors.New("Mihomo YAML 模板不能为空")
 	}
 	if !strings.Contains(trimmed, UUIDPlaceholder) {
-		return fmt.Errorf("Mihomo YAML 模板必须包含 %s 占位符", UUIDPlaceholder)
+		return "", "", fmt.Errorf("Mihomo YAML 模板必须包含 %s 占位符", UUIDPlaceholder)
 	}
 
 	rendered := strings.ReplaceAll(trimmed, UUIDPlaceholder, "00000000-0000-4000-8000-000000000000")
 	var obj map[string]any
 	if err := yaml.Unmarshal([]byte(rendered), &obj); err != nil {
-		return fmt.Errorf("YAML 语法错误: %w", err)
+		return "", "", fmt.Errorf("YAML 语法错误: %w", err)
 	}
 	if len(obj) == 0 {
-		return errors.New("模板必须为单个 YAML 节点对象（mapping）")
+		return "", "", errors.New("模板必须为单个 YAML 节点对象（mapping）")
 	}
 	for _, reqField := range []string{"name", "type", "server", "port"} {
 		if _, ok := obj[reqField]; !ok {
-			return fmt.Errorf("模板缺少必填字段 %q", reqField)
+			return "", "", fmt.Errorf("模板缺少必填字段 %q", reqField)
 		}
 	}
-	return nil
+	name, _ := obj["name"].(string)
+	proto, _ := obj["type"].(string)
+	return strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(proto)), nil
 }
 
 // RenderProxiesYAML renders enabled nodes with the user's UUID into a Mihomo

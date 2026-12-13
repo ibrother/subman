@@ -14,10 +14,9 @@ import (
 )
 
 type publicNodeInfo struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Protocol   string `json:"protocol"`
-	ServerName string `json:"server_name"`
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
 }
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
@@ -55,10 +54,9 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	pubNodes := make([]publicNodeInfo, 0, len(nodes))
 	for _, n := range nodes {
 		pubNodes = append(pubNodes, publicNodeInfo{
-			ID:         n.ID,
-			Name:       n.Name,
-			Protocol:   n.Protocol,
-			ServerName: n.ServerName,
+			ID:       n.ID,
+			Name:     n.Name,
+			Protocol: n.Protocol,
 		})
 	}
 

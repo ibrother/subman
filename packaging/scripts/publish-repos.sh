@@ -167,42 +167,222 @@ sed \
   packaging/install.sh > "${GH_PAGES_DIR}/install.sh"
 chmod 0755 "${GH_PAGES_DIR}/install.sh"
 
-# 6. Generate clean gh-pages landing page
+# 6. Generate dual-theme gh-pages landing page (Light: Paper & Indigo / Dark: Obsidian & Emerald)
 kept_tars="$(find "${GH_PAGES_DIR}/tar" -maxdepth 1 -type f -name 'subman_*_linux_*.tar.gz' -printf '%f\n' | sort -V)"
+tar_links=""
+while IFS= read -r fname; do
+  [[ -z "${fname}" ]] && continue
+  tar_links="${tar_links}<li><a href=\"${PAGES_BASE_URL}/tar/${fname}\"><code>${fname}</code></a></li>"
+done <<< "${kept_tars}"
+
 cat > "${GH_PAGES_DIR}/index.html" <<EOF
 <!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>subman Package Repository</title>
+  <title>subman · Package Repository</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('subman-theme');
+        var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.classList.toggle('dark', dark);
+      } catch (e) {}
+    })();
+  </script>
   <style>
-    body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:860px;margin:40px auto;padding:0 20px;background:#0f172a;color:#e2e8f0;line-height:1.6}
-    h1,h2{color:#38bdf8}
-    pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:14px;overflow:auto;color:#a5f3fc}
-    code{font-family:ui-monospace,monospace}
-    a{color:#38bdf8}
-    .badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#1e293b;font-size:12px;margin-left:8px}
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --subtle: #f1f3f7;
+      --border: #e4e7ec;
+      --text: #111827;
+      --muted: #6b7280;
+      --accent: #4f46e5;
+      --accent-soft: rgba(79, 70, 229, 0.1);
+      --accent-border: rgba(79, 70, 229, 0.25);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.1);
+      --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+    }
+    .dark {
+      --bg: #09090b;
+      --surface: #121215;
+      --subtle: #18181c;
+      --border: #27272a;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --accent: #10b981;
+      --accent-soft: rgba(16, 185, 129, 0.13);
+      --accent-border: rgba(16, 185, 129, 0.32);
+      --ok: #34d399;
+      --ok-soft: rgba(16, 185, 129, 0.13);
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 36px 20px 64px; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 28px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 40px; height: 40px; border-radius: 10px;
+      background: var(--accent-soft); border: 1px solid var(--accent-border);
+      color: var(--accent); display: grid; place-items: center; font-weight: 800; font-size: 18px;
+    }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    .subtitle { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: var(--subtle); border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+    .pill.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 500;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      text-decoration: none; cursor: pointer; transition: border-color 120ms ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px; box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 15px; }
+    .card p { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+    .code-wrap { position: relative; }
+    pre {
+      margin: 0; padding: 14px 72px 14px 14px; border-radius: 8px;
+      background: var(--subtle); border: 1px solid var(--border);
+      overflow-x: auto; font-size: 12px; color: var(--text);
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px;
+      padding: 4px 10px; font-size: 11px; border-radius: 6px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    ul { margin: 0; padding-left: 18px; font-size: 13px; }
+    li { margin: 6px 0; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer { margin-top: 28px; font-size: 12px; color: var(--muted); text-align: center; }
   </style>
 </head>
 <body>
-  <h1>subman 软件包与安装源 <span class="badge">Latest: v${VERSION}</span></h1>
-  <p>自动保留最近 <strong>${KEEP_VERSIONS}</strong> 个版本 · 支持 <code>amd64</code> / <code>arm64</code> · 仓库：<a href="https://github.com/${REPO_SLUG}">${REPO_SLUG}</a></p>
+  <div class="wrap">
+    <header>
+      <div>
+        <div class="brand">
+          <div class="logo">S</div>
+          <div>
+            <h1>subman 软件源</h1>
+            <p class="subtitle">Xray-core 后量子 age (mlkem768-x25519) 加密节点管理后台 · 自动保留最近 ${KEEP_VERSIONS} 版</p>
+          </div>
+        </div>
+        <div class="pills">
+          <span class="pill accent">Latest v${VERSION}</span>
+          <span class="pill ok">GPG Signed</span>
+          <span class="pill">Debian 13 (trixie)</span>
+          <span class="pill">Ubuntu 24.04 / 26.04 LTS</span>
+          <span class="pill">Fedora ${FEDORA_VER}</span>
+          <span class="pill">amd64 &amp; arm64</span>
+        </div>
+      </div>
+      <div class="actions">
+        <a class="btn" href="https://github.com/${REPO_SLUG}" target="_blank" rel="noreferrer">GitHub 仓库</a>
+        <a class="btn" href="https://github.com/${REPO_SLUG}/releases" target="_blank" rel="noreferrer">Releases</a>
+        <button class="btn" id="themeBtn" type="button">切换主题</button>
+      </div>
+    </header>
 
-  <h2>一键安装（自动识别 Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 / Fedora ${FEDORA_VER} 或 Tar 包）</h2>
-  <pre><code>curl -fsSL ${PAGES_BASE_URL}/install.sh | sudo bash</code></pre>
+    <div class="card">
+      <h2>一键安装（推荐）</h2>
+      <p>自动识别 Debian 13、Ubuntu 24.04 / 26.04 LTS、Fedora ${FEDORA_VER} 并配置 GPG 签名源，其他 Linux 自动使用 SHA-256 校验的 Tar 包安装。</p>
+      <div class="code-wrap">
+        <pre><code id="cmd-auto">curl -fsSL ${PAGES_BASE_URL}/install.sh | sudo bash</code></pre>
+        <button class="copy-btn" data-copy="cmd-auto" type="button">复制</button>
+      </div>
+    </div>
 
-  <h2>强制使用 Tar 包安装</h2>
-  <pre><code>curl -fsSL ${PAGES_BASE_URL}/install.sh | sudo bash -s -- --method tar</code></pre>
+    <div class="card">
+      <h2>强制使用 Tar 包安装</h2>
+      <p>适用于任意 Linux（amd64 / arm64），自动校验 SHA-256 并配置 systemd 服务，不覆盖已有 <code>/etc/subman/config.yaml</code>。</p>
+      <div class="code-wrap">
+        <pre><code id="cmd-tar">curl -fsSL ${PAGES_BASE_URL}/install.sh | sudo bash -s -- --method tar</code></pre>
+        <button class="copy-btn" data-copy="cmd-tar" type="button">复制</button>
+      </div>
+    </div>
 
-  <h2>GPG 公钥</h2>
-  <ul>
-    <li>ASCII Armor: <a href="${PAGES_BASE_URL}/gpg.asc">${PAGES_BASE_URL}/gpg.asc</a></li>
-    <li>Binary Keyring (APT Signed-By): <a href="${PAGES_BASE_URL}/subman-archive-keyring.gpg">${PAGES_BASE_URL}/subman-archive-keyring.gpg</a></li>
-  </ul>
+    <div class="grid">
+      <div class="card">
+        <h2>GPG 公钥与源配置</h2>
+        <ul>
+          <li>ASCII Armor 公钥：<a href="${PAGES_BASE_URL}/gpg.asc"><code>gpg.asc</code></a></li>
+          <li>APT Binary Keyring：<a href="${PAGES_BASE_URL}/subman-archive-keyring.gpg"><code>subman-archive-keyring.gpg</code></a></li>
+          <li>Fedora ${FEDORA_VER} DNF Repo：<a href="${PAGES_BASE_URL}/subman.repo"><code>subman.repo</code></a></li>
+          <li>安装脚本源码：<a href="${PAGES_BASE_URL}/install.sh"><code>install.sh</code></a></li>
+        </ul>
+      </div>
 
-  <h2>当前源内 Tar 包（最近 ${KEEP_VERSIONS} 版）</h2>
-  <pre><code>${kept_tars}</code></pre>
+      <div class="card">
+        <h2>当前源内 Tar 包（最近 ${KEEP_VERSIONS} 版）</h2>
+        <ul>${tar_links}</ul>
+      </div>
+    </div>
+
+    <footer>subman · Paper &amp; Indigo (Light) / Obsidian &amp; Emerald (Dark)</footer>
+  </div>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('themeBtn');
+      function syncLabel() {
+        btn.textContent = document.documentElement.classList.contains('dark') ? '☀ 浅色主题' : '☾ 暗色主题';
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var dark = !document.documentElement.classList.contains('dark');
+        document.documentElement.classList.toggle('dark', dark);
+        try { localStorage.setItem('subman-theme', dark ? 'dark' : 'light'); } catch (e) {}
+        syncLabel();
+      });
+      document.querySelectorAll('[data-copy]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var target = document.getElementById(el.getAttribute('data-copy'));
+          if (!target) return;
+          navigator.clipboard.writeText(target.textContent || '').then(function () {
+            el.textContent = '已复制';
+            setTimeout(function () { el.textContent = '复制'; }, 1600);
+          });
+        });
+      });
+    })();
+  </script>
 </body>
 </html>
 EOF

@@ -16,6 +16,7 @@ type Client interface {
 	AddUser(ctx context.Context, inboundTag, email, protocol, uuid, flow string) error
 	RemoveUser(ctx context.Context, inboundTag, email string) error
 	GetInboundUsers(ctx context.Context, inboundTag string) ([]InboundUser, error)
+	ListInbounds(ctx context.Context) ([]InboundInfo, error)
 	QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error)
 	GetStatsOnline(ctx context.Context, name string) (int64, error)
 	GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error)
@@ -81,6 +82,18 @@ func (c *GRPCClient) GetInboundUsers(ctx context.Context, inboundTag string) ([]
 		return nil, err
 	}
 	return decodeGetInboundUserResponse(resp.data)
+}
+
+func (c *GRPCClient) ListInbounds(ctx context.Context) ([]InboundInfo, error) {
+	payload := encodeListInboundsRequest(false)
+	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	if err := c.conn.Invoke(ctx, MethodListInbounds, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{})); err != nil {
+		return nil, err
+	}
+	return decodeListInboundsResponse(resp.data)
 }
 
 func (c *GRPCClient) QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error) {

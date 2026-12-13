@@ -42,9 +42,7 @@ client-fingerprint: chrome`
 	nodes := []db.Node{{
 		ID:                 1,
 		Name:               "JP-Reality",
-		InboundTag:         "vless-reality",
 		Protocol:           "vless",
-		Flow:               "xtls-rprx-vision",
 		MihomoYAMLTemplate: tpl,
 		Enabled:            true,
 	}}

@@ -37,7 +37,6 @@ export interface PublicNodeInfo {
   id: number
   name: string
   protocol: string
-  server_name: string
 }
 
 export interface MeResponse {
@@ -66,17 +65,21 @@ export interface ServerInfo {
 
 export interface AdminNode {
   id: number
-  server_id: number
-  server_name: string
   name: string
-  inbound_tag: string
-  protocol: 'vless' | 'vmess'
-  flow: string
+  protocol: string
   mihomo_yaml_template: string
   sort_order: number
   enabled: boolean
   created_at: string
   updated_at: string
+}
+
+export interface DiscoveredInbound {
+  server_id: number
+  server_name: string
+  tag: string
+  protocol: string
+  flow: string
 }
 
 export interface UserAdminView {
@@ -121,8 +124,7 @@ export interface AuditLog {
 export interface NodePreset {
   id: string
   label: string
-  protocol: 'vless' | 'vmess'
-  flow: string
+  summary: string
   template: string
 }
 
@@ -135,6 +137,8 @@ export interface AdminOverviewResponse {
   inbound_traffic: InboundTrafficSummary[]
   audit_logs: AuditLog[]
   node_presets: NodePreset[]
+  discovered_inbounds: DiscoveredInbound[]
+  discovered_inbounds_errors?: string[]
 }
 
 export interface OnlineIP {
@@ -217,11 +221,7 @@ export const api = {
       method: 'POST',
     }),
   createNode: (payload: {
-    server_id: number
     name: string
-    inbound_tag: string
-    protocol: 'vless' | 'vmess'
-    flow: string
     mihomo_yaml_template: string
     sort_order: number
     enabled: boolean
@@ -233,11 +233,7 @@ export const api = {
   updateNode: (
     id: number,
     payload: {
-      server_id: number
       name: string
-      inbound_tag: string
-      protocol: 'vless' | 'vmess'
-      flow: string
       mihomo_yaml_template: string
       sort_order: number
       enabled: boolean
@@ -251,6 +247,11 @@ export const api = {
     request<{ deleted: boolean }>(`/api/admin/nodes/${id}`, {
       method: 'DELETE',
     }),
+  setInboundFlow: (payload: { server_id: number; inbound_tag: string; flow: string }) =>
+    request('/api/admin/inbounds/flow', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   createServer: (payload: { name: string; grpc_addr: string; enabled: boolean }) =>
     request<ServerInfo>('/api/admin/servers', {
       method: 'POST',
@@ -262,10 +263,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   triggerXraySync: () =>
-    request<{ sync_report: { results: Array<{ server_name: string; added: number; updated: number; removed: number; error?: string }> }; stats_error?: string }>(
-      '/api/admin/xray/sync',
-      { method: 'POST' },
-    ),
+    request<{
+      sync_report: {
+        results: Array<{ server_name: string; added: number; updated: number; removed: number; error?: string }>
+      }
+      stats_error?: string
+    }>('/api/admin/xray/sync', { method: 'POST' }),
 }
 
 export function formatBytes(bytes: number): string {

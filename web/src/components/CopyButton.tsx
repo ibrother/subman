@@ -24,9 +24,13 @@ export function CopyButton({ text, label = '复制', className = '' }: Props) {
     <button
       type="button"
       onClick={handleCopy}
-      className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/60 hover:bg-slate-700 ${className}`}
+      className={`btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs ${className}`}
     >
-      {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? (
+        <Check className="h-3.5 w-3.5" style={{ color: 'var(--ok)' }} />
+      ) : (
+        <Copy className="h-3.5 w-3.5" />
+      )}
       {copied ? '已复制' : label}
     </button>
   )

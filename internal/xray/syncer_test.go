@@ -37,6 +37,7 @@ func startFakeXray(t *testing.T) *fakeXrayServer {
 			"vless-reality": {
 				"static-admin@local": {Email: "static-admin@local", UUID: "static-uuid", Flow: "xtls-rprx-vision"},
 			},
+			"vless-xhttp": {},
 		},
 		stats:     map[string]int64{},
 		onlineIPs: map[string]map[string]int64{},
@@ -63,6 +64,7 @@ func (f *fakeXrayServer) simulateRestart() {
 	f.users["vless-reality"] = map[string]InboundUser{
 		"static-admin@local": {Email: "static-admin@local", UUID: "static-uuid", Flow: "xtls-rprx-vision"},
 	}
+	f.users["vless-xhttp"] = map[string]InboundUser{}
 }
 
 func (f *fakeXrayServer) handleUnknown(_ any, stream grpc.ServerStream) error {
@@ -80,6 +82,8 @@ func (f *fakeXrayServer) handleUnknown(_ any, stream grpc.ServerStream) error {
 		return f.handleAlterInbound(stream, req.data)
 	case MethodGetInboundUsers:
 		return f.handleGetInboundUsers(stream, req.data)
+	case MethodListInbounds:
+		return f.handleListInbounds(stream)
 	case MethodQueryStats:
 		return f.handleQueryStats(stream, req.data)
 	case MethodGetStatsOnline:
@@ -229,6 +233,25 @@ func (f *fakeXrayServer) handleGetInboundUsers(stream grpc.ServerStream, data []
 	return stream.SendMsg(&rawMessage{data: resp})
 }
 
+func (f *fakeXrayServer) handleListInbounds(stream grpc.ServerStream) error {
+	items := []struct {
+		tag     string
+		cfgType string
+	}{
+		{"api", "xray.proxy.dokodemo.Config"},
+		{"vless-reality", TypeVLESSInboundConfig},
+		{"vless-xhttp", TypeVLESSInboundConfig},
+	}
+	var resp []byte
+	for _, item := range items {
+		var cfg []byte
+		cfg = appendStringField(cfg, 1, item.tag)
+		cfg = appendBytesField(cfg, 3, encodeTypedMessage(item.cfgType, nil))
+		resp = appendBytesField(resp, 1, cfg)
+	}
+	return stream.SendMsg(&rawMessage{data: resp})
+}
+
 func (f *fakeXrayServer) handleQueryStats(stream grpc.ServerStream, data []byte) error {
 	var reset bool
 	for len(data) > 0 {
@@ -273,16 +296,9 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 		t.Fatalf("ensure server: %v", err)
 	}
 	servers, _ := store.ListServers(ctx)
-	if _, err := store.CreateNode(ctx, db.Node{
-		ServerID:           servers[0].ID,
-		Name:               "JP-1",
-		InboundTag:         "vless-reality",
-		Protocol:           "vless",
-		Flow:               "xtls-rprx-vision",
-		MihomoYAMLTemplate: "name: JP-1\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}",
-		Enabled:            true,
-	}); err != nil {
-		t.Fatalf("create node: %v", err)
+	// Explicit flow setting (never auto-guessed).
+	if err := store.UpsertInboundFlow(ctx, servers[0].ID, "vless-reality", "xtls-rprx-vision"); err != nil {
+		t.Fatalf("set inbound flow: %v", err)
 	}
 
 	alice, _, err := store.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok1")
@@ -293,16 +309,28 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	mgr := NewManager(store, 15*time.Second, 60*time.Second, nil)
 	defer mgr.Close()
 
-	// 1. Initial sync adds Alice and preserves static user.
+	// 0. Discover supported inbounds (api dokodemo skipped, 2 vless inbounds found).
+	discovered, errs := mgr.ListDiscoveredInbounds(ctx)
+	if len(errs) != 0 || len(discovered) != 2 {
+		t.Fatalf("expected 2 discovered inbounds, got %+v errs=%v", discovered, errs)
+	}
+
+	// 1. Initial sync adds Alice to BOTH supported inbounds even with 0 node templates in DB.
 	rep := mgr.SyncAll(ctx)
-	if len(rep.Results) != 1 || rep.Results[0].Error != "" || rep.Results[0].Added != 1 {
+	if len(rep.Results) != 1 || rep.Results[0].Error != "" || rep.Results[0].Added != 2 {
 		t.Fatalf("unexpected initial sync report: %+v", rep)
 	}
 	if _, ok := fake.users["vless-reality"]["static-admin@local"]; !ok {
 		t.Fatalf("static user was unexpectedly removed")
 	}
+	if fake.users["vless-reality"][alice.XrayEmail()].Flow != "xtls-rprx-vision" {
+		t.Fatalf("expected explicit flow on vless-reality")
+	}
+	if fake.users["vless-xhttp"][alice.XrayEmail()].Flow != "" {
+		t.Fatalf("expected empty flow on vless-xhttp without override")
+	}
 
-	// 2. Simulate UUID reset in DB + SyncUser(removeFirst=true).
+	// 2. Simulate UUID reset in DB + SyncUser(removeFirst=true) updates BOTH inbounds.
 	alice, err = store.UpdateUserUUID(ctx, alice.ID, "22222222-2222-4222-8222-222222222222", true)
 	if err != nil {
 		t.Fatalf("update uuid: %v", err)
@@ -311,14 +339,17 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 		t.Fatalf("sync user reset: %v", err)
 	}
 	if got := fake.users["vless-reality"][alice.XrayEmail()].UUID; got != alice.XrayUUID {
-		t.Fatalf("expected updated uuid %s, got %s", alice.XrayUUID, got)
+		t.Fatalf("expected updated uuid %s on vless-reality, got %s", alice.XrayUUID, got)
+	}
+	if got := fake.users["vless-xhttp"][alice.XrayEmail()].UUID; got != alice.XrayUUID {
+		t.Fatalf("expected updated uuid %s on vless-xhttp, got %s", alice.XrayUUID, got)
 	}
 
-	// 3. Simulate Xray restart -> SyncAll replays Alice automatically.
+	// 3. Simulate Xray restart -> SyncAll replays Alice to BOTH inbounds automatically.
 	fake.simulateRestart()
 	rep = mgr.SyncAll(ctx)
-	if rep.Results[0].Added != 1 || rep.Results[0].Error != "" {
-		t.Fatalf("expected replay after restart, got %+v", rep)
+	if rep.Results[0].Added != 2 || rep.Results[0].Error != "" {
+		t.Fatalf("expected replay to 2 inbounds after restart, got %+v", rep)
 	}
 
 	// 4. Stats collection + atomic reset accumulation.

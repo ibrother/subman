@@ -11,9 +11,12 @@ const (
 	TypeRemoveUserOperation = "xray.app.proxyman.command.RemoveUserOperation"
 	TypeVLESSAccount        = "xray.proxy.vless.Account"
 	TypeVMessAccount        = "xray.proxy.vmess.Account"
+	TypeVLESSInboundConfig  = "xray.proxy.vless.inbound.Config"
+	TypeVMessInboundConfig  = "xray.proxy.vmess.inbound.Config"
 
 	MethodAlterInbound         = "/xray.app.proxyman.command.HandlerService/AlterInbound"
 	MethodGetInboundUsers      = "/xray.app.proxyman.command.HandlerService/GetInboundUsers"
+	MethodListInbounds         = "/xray.app.proxyman.command.HandlerService/ListInbounds"
 	MethodQueryStats           = "/xray.app.stats.command.StatsService/QueryStats"
 	MethodGetStatsOnline       = "/xray.app.stats.command.StatsService/GetStatsOnline"
 	MethodGetStatsOnlineIPList = "/xray.app.stats.command.StatsService/GetStatsOnlineIpList"
@@ -51,6 +54,12 @@ type InboundUser struct {
 	AccountType string
 	UUID        string
 	Flow        string
+}
+
+type InboundInfo struct {
+	Tag      string
+	Protocol string // "vless" or "vmess" for supported proxy inbounds; "" otherwise
+	RawType  string
 }
 
 type StatEntry struct {
@@ -291,6 +300,90 @@ func decodeGetInboundUserResponse(b []byte) ([]InboundUser, error) {
 		}
 	}
 	return users, nil
+}
+
+func encodeListInboundsRequest(isOnlyTags bool) []byte {
+	var req []byte
+	if isOnlyTags {
+		req = appendVarintField(req, 1, 1)
+	}
+	return req
+}
+
+func decodeInboundHandlerConfig(b []byte) (InboundInfo, error) {
+	var info InboundInfo
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return info, protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			s, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return info, protowire.ParseError(m)
+			}
+			info.Tag = s
+			b = b[m:]
+		case num == 3 && typ == protowire.BytesType:
+			rawTM, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return info, protowire.ParseError(m)
+			}
+			tName, _, err := decodeTypedMessage(rawTM)
+			if err != nil {
+				return info, err
+			}
+			info.RawType = tName
+			switch tName {
+			case TypeVLESSInboundConfig:
+				info.Protocol = "vless"
+			case TypeVMessInboundConfig:
+				info.Protocol = "vmess"
+			}
+			b = b[m:]
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return info, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return info, nil
+}
+
+func decodeListInboundsResponse(b []byte) ([]InboundInfo, error) {
+	var out []InboundInfo
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.BytesType {
+			rawCfg, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			info, err := decodeInboundHandlerConfig(rawCfg)
+			if err != nil {
+				return nil, err
+			}
+			if info.Tag != "" {
+				out = append(out, info)
+			}
+			b = b[m:]
+		} else {
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return out, nil
 }
 
 func encodeQueryStatsRequest(pattern string, reset bool) []byte {

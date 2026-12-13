@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
 	mux.Handle("POST /api/admin/servers", s.requireAdmin(s.handleAdminCreateServer))
 	mux.Handle("PUT /api/admin/servers/{id}", s.requireAdmin(s.handleAdminUpdateServer))
+	mux.Handle("PUT /api/admin/inbounds/flow", s.requireAdmin(s.handleAdminSetInboundFlow))
 	mux.Handle("POST /api/admin/xray/sync", s.requireAdmin(s.handleAdminXraySync))
 
 	// Frontend SPA (embedded web/dist).

@@ -126,19 +126,17 @@ func (s *Store) UpdateServerHealth(ctx context.Context, id int64, seen bool, las
 	return err
 }
 
-// --- Nodes ---
+// --- Nodes (pure Mihomo node YAML templates) ---
 
 func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error) {
 	q := `
-		SELECT n.id, n.server_id, sv.name, n.name, n.inbound_tag, n.protocol, n.flow,
-		       n.mihomo_yaml_template, n.sort_order, n.enabled, n.created_at, n.updated_at
-		FROM nodes n
-		JOIN servers sv ON sv.id = n.server_id
+		SELECT id, name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at
+		FROM nodes
 	`
 	if enabledOnly {
-		q += ` WHERE n.enabled = 1 AND sv.enabled = 1`
+		q += ` WHERE enabled = 1`
 	}
-	q += ` ORDER BY n.sort_order ASC, n.id ASC`
+	q += ` ORDER BY sort_order ASC, id ASC`
 
 	rows, err := s.db.QueryContext(ctx, q)
 	if err != nil {
@@ -152,41 +150,7 @@ func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error)
 		var enabled int
 		var createdAt, updatedAt string
 		if err := rows.Scan(
-			&n.ID, &n.ServerID, &n.ServerName, &n.Name, &n.InboundTag, &n.Protocol,
-			&n.Flow, &n.MihomoYAMLTemplate, &n.SortOrder, &enabled, &createdAt, &updatedAt,
-		); err != nil {
-			return nil, err
-		}
-		n.Enabled = enabled != 0
-		n.CreatedAt = parseTime(createdAt)
-		n.UpdatedAt = parseTime(updatedAt)
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) ListEnabledNodesByServer(ctx context.Context, serverID int64) ([]Node, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT n.id, n.server_id, sv.name, n.name, n.inbound_tag, n.protocol, n.flow,
-		       n.mihomo_yaml_template, n.sort_order, n.enabled, n.created_at, n.updated_at
-		FROM nodes n
-		JOIN servers sv ON sv.id = n.server_id
-		WHERE n.server_id = ? AND n.enabled = 1 AND sv.enabled = 1
-		ORDER BY n.sort_order ASC, n.id ASC
-	`, serverID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Node
-	for rows.Next() {
-		var n Node
-		var enabled int
-		var createdAt, updatedAt string
-		if err := rows.Scan(
-			&n.ID, &n.ServerID, &n.ServerName, &n.Name, &n.InboundTag, &n.Protocol,
-			&n.Flow, &n.MihomoYAMLTemplate, &n.SortOrder, &enabled, &createdAt, &updatedAt,
+			&n.ID, &n.Name, &n.Protocol, &n.MihomoYAMLTemplate, &n.SortOrder, &enabled, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -203,14 +167,11 @@ func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 	var enabled int
 	var createdAt, updatedAt string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT n.id, n.server_id, sv.name, n.name, n.inbound_tag, n.protocol, n.flow,
-		       n.mihomo_yaml_template, n.sort_order, n.enabled, n.created_at, n.updated_at
-		FROM nodes n
-		JOIN servers sv ON sv.id = n.server_id
-		WHERE n.id = ?
+		SELECT id, name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at
+		FROM nodes
+		WHERE id = ?
 	`, id).Scan(
-		&n.ID, &n.ServerID, &n.ServerName, &n.Name, &n.InboundTag, &n.Protocol,
-		&n.Flow, &n.MihomoYAMLTemplate, &n.SortOrder, &enabled, &createdAt, &updatedAt,
+		&n.ID, &n.Name, &n.Protocol, &n.MihomoYAMLTemplate, &n.SortOrder, &enabled, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, ErrNotFound
@@ -227,10 +188,9 @@ func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 func (s *Store) CreateNode(ctx context.Context, n Node) (Node, error) {
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO nodes (server_id, name, inbound_tag, protocol, flow, mihomo_yaml_template, sort_order, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, n.ServerID, strings.TrimSpace(n.Name), strings.TrimSpace(n.InboundTag),
-		strings.ToLower(strings.TrimSpace(n.Protocol)), strings.TrimSpace(n.Flow),
+		INSERT INTO nodes (name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(n.Name), strings.ToLower(strings.TrimSpace(n.Protocol)),
 		n.MihomoYAMLTemplate, n.SortOrder, boolToInt(n.Enabled), now, now)
 	if err != nil {
 		return Node{}, err
@@ -246,11 +206,9 @@ func (s *Store) UpdateNode(ctx context.Context, n Node) (Node, error) {
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE nodes
-		SET server_id = ?, name = ?, inbound_tag = ?, protocol = ?, flow = ?,
-		    mihomo_yaml_template = ?, sort_order = ?, enabled = ?, updated_at = ?
+		SET name = ?, protocol = ?, mihomo_yaml_template = ?, sort_order = ?, enabled = ?, updated_at = ?
 		WHERE id = ?
-	`, n.ServerID, strings.TrimSpace(n.Name), strings.TrimSpace(n.InboundTag),
-		strings.ToLower(strings.TrimSpace(n.Protocol)), strings.TrimSpace(n.Flow),
+	`, strings.TrimSpace(n.Name), strings.ToLower(strings.TrimSpace(n.Protocol)),
 		n.MihomoYAMLTemplate, n.SortOrder, boolToInt(n.Enabled), now, n.ID)
 	if err != nil {
 		return Node{}, err
@@ -272,6 +230,40 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// --- Optional explicit Inbound flow overrides ---
+
+func (s *Store) ListInboundSettingsByServer(ctx context.Context, serverID int64) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT inbound_tag, flow FROM inbound_settings WHERE server_id = ?
+	`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]string)
+	for rows.Next() {
+		var tag, flow string
+		if err := rows.Scan(&tag, &flow); err != nil {
+			return nil, err
+		}
+		out[tag] = flow
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertInboundFlow(ctx context.Context, serverID int64, inboundTag, flow string) error {
+	now := nowRFC3339()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO inbound_settings (server_id, inbound_tag, flow, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(server_id, inbound_tag) DO UPDATE SET
+			flow = excluded.flow,
+			updated_at = excluded.updated_at
+	`, serverID, strings.TrimSpace(inboundTag), strings.TrimSpace(flow), now)
+	return err
 }
 
 // --- Users ---

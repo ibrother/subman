@@ -1,14 +1,41 @@
+<div align="center">
+
 # subman
+
+**面向 Xray-core 与 Mihomo 的后量子 `age`（`mlkem768-x25519`）加密节点管理后台**
+
+[![CI](https://github.com/ibrother/subman/actions/workflows/ci.yml/badge.svg)](https://github.com/ibrother/subman/actions/workflows/ci.yml)
+[![Release](https://github.com/ibrother/subman/actions/workflows/release.yml/badge.svg)](https://github.com/ibrother/subman/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/ibrother/subman?label=release&color=0ea5e9)](https://github.com/ibrother/subman/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/ibrother/subman?logo=go&logoColor=white&color=00add8)](go.mod)
+[![License](https://img.shields.io/github/license/ibrother/subman?color=64748b)](LICENSE)
+
+[![Debian 13](https://img.shields.io/badge/Debian-13%20(trixie)-A81D33?logo=debian&logoColor=white)](https://ibrother.github.io/subman/)
+[![Ubuntu 24.04](https://img.shields.io/badge/Ubuntu-24.04%20LTS%20(noble)-E95420?logo=ubuntu&logoColor=white)](https://ibrother.github.io/subman/)
+[![Ubuntu 26.04](https://img.shields.io/badge/Ubuntu-26.04%20LTS%20(resolute)-E95420?logo=ubuntu&logoColor=white)](https://ibrother.github.io/subman/)
+[![Fedora 45](https://img.shields.io/badge/Fedora-45%20(fc45)-51A2DA?logo=fedora&logoColor=white)](https://ibrother.github.io/subman/)
+[![Linux Tarball](https://img.shields.io/badge/Linux-tar.gz-334155?logo=linux&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
+
+[![amd64](https://img.shields.io/badge/Arch-amd64%20(x86__64)-0f172a?logo=intel&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
+[![arm64](https://img.shields.io/badge/Arch-arm64%20(aarch64)-0f172a?logo=arm&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
+[![Crypto](https://img.shields.io/badge/age-mlkem768--x25519%20(age1pq1)-059669?logo=letsencrypt&logoColor=white)](#核心特性与安全边界)
+[![Auth](https://img.shields.io/badge/Auth-Cloudflare%20Access%20JWT-F38020?logo=cloudflare&logoColor=white)](#2-cloudflare-tunnel--access-配置清单)
+
+[一键安装](#安装方式支持-amd64--arm64) · [在线软件源](https://ibrother.github.io/subman/) · [Releases](https://github.com/ibrother/subman/releases) · [Xray 配置](#1-xray-core-服务端配置要求) · [CF Access 配置](#2-cloudflare-tunnel--access-配置清单)
+
+</div>
+
+---
 
 将服务端 **Xray-core** 节点按用户动态注入 UUID，并使用用户本地生成的 **后量子 `age`（`mlkem768-x25519`，`age1pq1...`）多设备公钥** 加密为 Mihomo `proxy-providers` 节点列表的轻量单二进制管理后台。
 
 ## 核心特性与安全边界
 
 - **强制后量子加密（`mlkem768-x25519`）**：使用与 Mihomo 同源的 `filippo.io/age` 官方实现，仅接受 `age1pq1...` 公钥；支持单用户绑定多台设备公钥（Multi-Recipient）；前后端双层拦截误粘贴的 `AGE-SECRET-KEY-*` 私钥，不落库不记日志。
-- **零泄露订阅端点 `/sub/{token}`**：仅输出 ASCII Armor 密文 `proxies:` 节点列表，不返回明文 `Subscription-Userinfo` 响应头；Token 无效、用户被禁用或未绑定任何公钥时统一返回空 `404`；访问日志自动脱敏为 `/sub/[redacted]`。
+- **零泄露订阅端点 `/sub/{token}`**：仅输出 ASCII Armor 密文 `proxies:` 节点列表，绝不信任客户端 `X-Age-Public-Key` 请求头，不返回明文 `Subscription-Userinfo` 响应头；Token 无效、用户被禁用或未绑定任何公钥时统一返回空 `404`；访问日志自动脱敏为 `/sub/[redacted]`。
 - **Cloudflare Access + Tunnel 边缘隐身**：面板仅监听 `127.0.0.1:8080`，后端拉取 CF JWKS 强验签 `Cf-Access-Jwt-Assertion` JWT；管理员由 `ADMIN_EMAILS` 种子超管指定（不可被降级或禁用），并支持后台提权协管员；首次通过 CF Access 白名单登录自动 JIT 开号并实时同步进 Xray。
-- **纯 gRPC 同步、不碰 Xray 配置文件**：支持 VLESS（含 `flow`）与 VMess；面板 SQLite (WAL) 为唯一真相源，启动全量回放 + 每 15s 自动对账自愈（保留 `config.json` 中非 `u_*` 静态用户）+ `/internal/resync` 仅回环重启钩子；每 60s 原子拉取 `QueryStats(reset=true)` 累加落盘，优雅退出前自动刷盘。
-- **单二进制部署**：Go + 纯 Go SQLite（无 CGO）+ `embed.FS` 内嵌 React/Tailwind 前端，支持多 VPS `servers` 扩展。
+- **纯 gRPC 同步、不碰 Xray 配置文件**：支持 VLESS（含 `flow`）与 VMess；面板 SQLite (WAL) 为唯一真相源，启动全量回放 + 每 15s 自动对账自愈（保留 `config.json` 中非 `u_*` 静态用户）+ `/internal/resync` 仅回环重启钩子；每 60s 原子拉取 `QueryStats(reset=true)` 累加落盘，优雅退出前自动刷盘；管理员页支持实时查看 Xray 在线用户与活跃 IP（`GetStatsOnlineIpList`）。
+- **单二进制零依赖部署**：Go + 纯 Go SQLite（`CGO_ENABLED=0`）+ `embed.FS` 内嵌 React/Tailwind 前端，支持多 VPS `servers` 扩展。
 
 ---
 
@@ -61,7 +88,7 @@ sudo dnf install -y subman
 
 ### 方式 4：手动下载 Tar 包安装
 
-从 `https://ibrother.github.io/subman/tar/` 或 GitHub Releases 下载对应架构的 `subman_<version>_linux_<amd64|arm64>.tar.gz` 并校验 `SHA256SUMS.txt` 后，将 `subman` 放入 `/usr/bin/subman`、`subman.service` 放入 `/usr/lib/systemd/system/`、`config.example.yaml` 放入 `/etc/subman/config.yaml` 即可。
+从 [在线 Tar 源](https://ibrother.github.io/subman/tar/) 或 [GitHub Releases](https://github.com/ibrother/subman/releases) 下载对应架构的 `subman_<version>_linux_<amd64|arm64>.tar.gz` 并校验 `SHA256SUMS.txt` 后，将 `subman` 放入 `/usr/bin/subman`、`subman.service` 放入 `/usr/lib/systemd/system/`、`config.example.yaml` 放入 `/etc/subman/config.yaml` 即可。
 
 ---
 
@@ -126,7 +153,7 @@ export DB_PATH="./data/dev.db"
    - Policy Action：`Bypass` → Include：`Everyone`
    - 说明：`/sub/{token}` 已由 256-bit 高熵随机 Token 与用户后量子 `age1pq1...` 公钥双重保护，且未绑公钥或错误 Token 均返回空 404。
 
-## 3. systemd 部署（推荐）
+## 3. systemd 部署（源码手工安装）
 
 ```bash
 sudo useradd -r -s /usr/sbin/nologin subman
@@ -142,7 +169,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now subman
 
 # 可选：配置 Xray 重启零延迟回放钩子
-sudo install -m 0755 deploy/systemd/xray-resync-hook.sh /usr/local/bin/xray-resync-hook.sh
+sudo install -m 0755 deploy/systemd/xray-resync-hook.sh /usr/share/subman/xray-resync-hook.sh
 sudo mkdir -p /etc/systemd/system/xray.service.d
 sudo install -m 0644 deploy/systemd/xray-resync-dropin.conf /etc/systemd/system/xray.service.d/resync-panel.conf
 sudo systemctl daemon-reload

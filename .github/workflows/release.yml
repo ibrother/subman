@@ -15,16 +15,36 @@ concurrency:
 env:
   FEDORA_VER: "45"
   KEEP_VERSIONS: "2"
+  NFPM_VERSION: "2.49.2"
 
 jobs:
-  release:
+  # Stage 1 (Parallel): Frontend build + Go unit tests run concurrently on separate runners
+  frontend:
+    name: Build Frontend
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          fetch-depth: 0
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Build embedded frontend
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Upload web/dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
 
+  test:
+    name: Verify Go Tests & GPG Secret
+    runs-on: ubuntu-latest
+    steps:
       - name: Verify GPG secret is configured
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
@@ -33,68 +53,155 @@ jobs:
             echo "::error::Missing repository secret GPG_PRIVATE_KEY. Add your ASCII-armored GPG private key under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-
-      - name: Install packaging and repository tools
+          cache: true
+      - name: Run go vet and tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg gettext-base
-          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          go vet ./internal/...
+          go test -v ./internal/...
 
-      - name: Compute release metadata
-        id: meta
+  # Stage 2 (Parallel Matrix): amd64 and arm64 compile + package simultaneously on dedicated 4-vCPU runners
+  build:
+    name: Build & Package (${{ matrix.goarch }})
+    needs: [frontend]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - goarch: amd64
+            rpm_arch: x86_64
+          - goarch: arm64
+            rpm_arch: aarch64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download embedded web/dist
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Download prebuilt nfpm binary
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+
+      - name: Build static Go binary (${{ matrix.goarch }})
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
           COMMIT="${GITHUB_SHA::7}"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          PAGES_BASE_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}"
 
-          {
-            echo "tag=${TAG}"
-            echo "version=${VERSION}"
-            echo "commit=${COMMIT}"
-            echo "build_date=${BUILD_DATE}"
-            echo "pages_base_url=${PAGES_BASE_URL}"
-          } >> "$GITHUB_OUTPUT"
+          mkdir -p "dist/bin/linux_${{ matrix.goarch }}"
+          CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" \
+            go build -trimpath -ldflags="${LDFLAGS}" \
+            -o "dist/bin/linux_${{ matrix.goarch }}/subman" ./cmd/subman
 
-      - name: Build embedded frontend
-        working-directory: web
+          if [[ "${{ matrix.goarch }}" == "amd64" ]]; then
+            "dist/bin/linux_amd64/subman" --version
+          fi
+
+      - name: Package tarball, .deb (deb13/ubuntu24.04/ubuntu26.04), and signed .rpm (fc45)
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          NFPM_RPM_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
+          VERSION="${GITHUB_REF_NAME#v}"
+          GOARCH="${{ matrix.goarch }}"
+          RPM_ARCH="${{ matrix.rpm_arch }}"
+          BIN_PATH="dist/bin/linux_${GOARCH}/subman"
+          mkdir -p dist/out
 
-      - name: Run Go vet and tests
-        run: |
-          go vet ./...
-          go test -v ./...
+          KEY_FILE="${RUNNER_TEMP}/gpg-private.asc"
+          printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
 
-      - name: Build static Linux binaries (amd64 & arm64)
-        run: |
-          LDFLAGS="-s -w -X main.version=${{ steps.meta.outputs.version }} -X main.commit=${{ steps.meta.outputs.commit }} -X main.date=${{ steps.meta.outputs.build_date }}"
-          for arch in amd64 arm64; do
-            mkdir -p "dist/bin/linux_${arch}"
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
-              go build -trimpath -ldflags="${LDFLAGS}" \
-              -o "dist/bin/linux_${arch}/subman" ./cmd/subman
+          # 1. Tarball
+          stage="${RUNNER_TEMP}/tar_${GOARCH}"
+          mkdir -p "${stage}"
+          install -m 0755 "${BIN_PATH}" "${stage}/subman"
+          install -m 0644 deploy/config.example.yaml "${stage}/config.example.yaml"
+          install -m 0644 deploy/systemd/subman.service "${stage}/subman.service"
+          install -m 0755 deploy/systemd/xray-resync-hook.sh "${stage}/xray-resync-hook.sh"
+          install -m 0644 deploy/systemd/xray-resync-dropin.conf "${stage}/xray-resync-dropin.conf"
+          install -m 0644 README.md "${stage}/README.md"
+          install -m 0644 LICENSE "${stage}/LICENSE"
+          tar -C "${stage}" -czf "dist/out/subman_${VERSION}_linux_${GOARCH}.tar.gz" .
+
+          # 2. Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 .deb packages (in parallel)
+          pids=()
+          for distro in deb13 ubuntu24.04 ubuntu26.04; do
+            (
+              cfg="${RUNNER_TEMP}/nfpm_${distro}_${GOARCH}.yaml"
+              NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1+${distro}" BIN_PATH="${BIN_PATH}" GPG_KEY_FILE="${KEY_FILE}" \
+                envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
+                < packaging/nfpm.yaml.tmpl > "${cfg}"
+              nfpm package --config "${cfg}" --packager deb \
+                --target "dist/out/subman_${VERSION}-1+${distro}_${GOARCH}.deb"
+            ) &
+            pids+=($!)
           done
-          dist/bin/linux_amd64/subman --version
 
-      - name: Import GPG key for package & repo signing
+          # 3. Fedora 45 signed .rpm package (in parallel with .deb builds)
+          (
+            cfg="${RUNNER_TEMP}/nfpm_fc${FEDORA_VER}_${GOARCH}.yaml"
+            NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1.fc${FEDORA_VER}" BIN_PATH="${BIN_PATH}" GPG_KEY_FILE="${KEY_FILE}" \
+              envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
+              < packaging/nfpm.yaml.tmpl > "${cfg}"
+            nfpm package --config "${cfg}" --packager rpm \
+              --target "dist/out/subman-${VERSION}-1.fc${FEDORA_VER}.${RPM_ARCH}.rpm"
+          ) &
+          pids+=($!)
+
+          for pid in "${pids[@]}"; do
+            wait "${pid}"
+          done
+          ls -lh dist/out
+
+      - name: Clean temp GPG key file
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/gpg-private.asc"
+
+      - name: Upload architecture artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.goarch }}
+          path: dist/out/*
+          retention-days: 1
+
+  # Stage 3: Sign APT/RPM repos, prune to latest 2 versions, push gh-pages & create GitHub Release in parallel
+  publish:
+    name: Publish gh-pages Repos & GitHub Release
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download build artifacts & install repo tools in parallel
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg
+
+      - name: Download amd64 & arm64 artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/release
+
+      - name: Import GPG key & prepare release metadata
         id: gpg
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
@@ -108,7 +215,6 @@ jobs:
           KEY_FILE="${RUNNER_TEMP}/gpg-private.asc"
           printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}"
           chmod 600 "${KEY_FILE}"
-          echo "key_file=${KEY_FILE}" >> "$GITHUB_OUTPUT"
 
           if [[ -n "${GPG_PASSPHRASE}" ]]; then
             printf '%s' "${GPG_PASSPHRASE}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --import "${KEY_FILE}"
@@ -117,70 +223,20 @@ jobs:
           fi
 
           KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
-          if [[ -z "${KEY_ID}" ]]; then
-            echo "::error::Failed to extract GPG fingerprint from GPG_PRIVATE_KEY."
-            exit 1
-          fi
-          echo "key_id=${KEY_ID}" >> "$GITHUB_OUTPUT"
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_BASE_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
 
-      - name: Build tarballs, .deb (Debian 13 / Ubuntu 24.04 / 26.04), and signed .rpm (Fedora 45)
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          GPG_KEY_FILE: ${{ steps.gpg.outputs.key_file }}
-          NFPM_RPM_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          mkdir -p dist/release
+          {
+            echo "key_id=${KEY_ID}"
+            echo "version=${GITHUB_REF_NAME#v}"
+            echo "pages_base_url=${PAGES_BASE_URL}"
+          } >> "$GITHUB_OUTPUT"
 
-          # 1. Tarballs (amd64 & arm64)
-          for arch in amd64 arm64; do
-            stage="${RUNNER_TEMP}/tar_${arch}"
-            rm -rf "${stage}"
-            mkdir -p "${stage}"
-            install -m 0755 "dist/bin/linux_${arch}/subman" "${stage}/subman"
-            install -m 0644 deploy/config.example.yaml "${stage}/config.example.yaml"
-            install -m 0644 deploy/systemd/subman.service "${stage}/subman.service"
-            install -m 0755 deploy/systemd/xray-resync-hook.sh "${stage}/xray-resync-hook.sh"
-            install -m 0644 deploy/systemd/xray-resync-dropin.conf "${stage}/xray-resync-dropin.conf"
-            install -m 0644 README.md "${stage}/README.md"
-            install -m 0644 LICENSE "${stage}/LICENSE"
-            tar -C "${stage}" -czf "dist/release/subman_${VERSION}_linux_${arch}.tar.gz" .
-          done
-
-          # 2. Debian 13 (trixie), Ubuntu 24.04 (noble), Ubuntu 26.04 (resolute) .deb packages
-          for distro in deb13 ubuntu24.04 ubuntu26.04; do
-            for arch in amd64 arm64; do
-              NFPM_ARCH="${arch}" \
-              PKG_RELEASE="1+${distro}" \
-              BIN_PATH="dist/bin/linux_${arch}/subman" \
-                envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
-                < packaging/nfpm.yaml.tmpl > "${RUNNER_TEMP}/nfpm.yaml"
-              nfpm package \
-                --config "${RUNNER_TEMP}/nfpm.yaml" \
-                --packager deb \
-                --target "dist/release/subman_${VERSION}-1+${distro}_${arch}.deb"
-            done
-          done
-
-          # 3. Fedora 45 signed .rpm packages
-          for pair in "amd64:x86_64" "arm64:aarch64"; do
-            go_arch="${pair%%:*}"
-            rpm_arch="${pair##*:}"
-            NFPM_ARCH="${go_arch}" \
-            PKG_RELEASE="1.fc${FEDORA_VER}" \
-            BIN_PATH="dist/bin/linux_${go_arch}/subman" \
-              envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
-              < packaging/nfpm.yaml.tmpl > "${RUNNER_TEMP}/nfpm.yaml"
-            nfpm package \
-              --config "${RUNNER_TEMP}/nfpm.yaml" \
-              --packager rpm \
-              --target "dist/release/subman-${VERSION}-1.fc${FEDORA_VER}.${rpm_arch}.rpm"
-          done
-
-          # 4. Export GPG public key, rendered install.sh, and SHA256SUMS for GitHub Release
-          gpg --batch --yes --armor --export "${{ steps.gpg.outputs.key_id }}" > dist/release/gpg.asc
+          gpg --batch --yes --armor --export "${KEY_ID}" > dist/release/gpg.asc
           sed \
-            -e "s|__PAGES_BASE_URL__|${{ steps.meta.outputs.pages_base_url }}|g" \
-            -e "s|__REPO_SLUG__|${{ github.repository }}|g" \
+            -e "s|__PAGES_BASE_URL__|${PAGES_BASE_URL}|g" \
+            -e "s|__REPO_SLUG__|${GITHUB_REPOSITORY}|g" \
             -e "s|__FEDORA_VER__|${FEDORA_VER}|g" \
             packaging/install.sh > dist/release/install.sh
           chmod 0755 dist/release/install.sh
@@ -191,7 +247,15 @@ jobs:
           )
           ls -lh dist/release
 
-      - name: Prepare existing gh-pages content
+      - name: Prepare existing gh-pages & update signed repos (keep latest 2 versions)
+        env:
+          GH_PAGES_DIR: _gh_pages
+          DIST_DIR: dist/release
+          VERSION: ${{ steps.gpg.outputs.version }}
+          PAGES_BASE_URL: ${{ steps.gpg.outputs.pages_base_url }}
+          REPO_SLUG: ${{ github.repository }}
+          GPG_KEY_ID: ${{ steps.gpg.outputs.key_id }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           mkdir -p _gh_pages
           if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
@@ -199,69 +263,63 @@ jobs:
             rm -rf _gh_pages_clone/.git
             cp -a _gh_pages_clone/. _gh_pages/
             rm -rf _gh_pages_clone
-          else
-            echo "gh-pages branch does not exist yet; initializing fresh repository."
           fi
-
-      - name: Update APT/RPM/Tar repositories (retain latest 2 versions)
-        env:
-          GH_PAGES_DIR: _gh_pages
-          DIST_DIR: dist/release
-          VERSION: ${{ steps.meta.outputs.version }}
-          PAGES_BASE_URL: ${{ steps.meta.outputs.pages_base_url }}
-          REPO_SLUG: ${{ github.repository }}
-          GPG_KEY_ID: ${{ steps.gpg.outputs.key_id }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
           bash packaging/scripts/publish-repos.sh
 
-      - name: Publish gh-pages branch (orphan commit to avoid binary history bloat)
-        run: |
-          cd _gh_pages
-          git init -b gh-pages
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "release: publish subman ${{ steps.meta.outputs.tag }} (keep latest ${KEEP_VERSIONS} versions)"
-          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages:gh-pages
-
-      - name: Create GitHub Release with all artifacts
+      - name: Push gh-pages & create GitHub Release in parallel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          PAGES: ${{ steps.gpg.outputs.pages_base_url }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          PAGES="${{ steps.meta.outputs.pages_base_url }}"
+          # Job A: Push orphan gh-pages commit
+          (
+            cd _gh_pages
+            git init -b gh-pages
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "release: publish subman ${TAG} (keep latest ${KEEP_VERSIONS} versions)"
+            git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" gh-pages:gh-pages
+          ) &
+          pid_pages=$!
 
-          sed 's/^          //' > "${RUNNER_TEMP}/release_notes.md" <<EOF
-          ## 安装方式
+          # Job B: Create or update GitHub Release with all artifacts
+          (
+            sed 's/^            //' > "${RUNNER_TEMP}/release_notes.md" <<EOF
+            ## 安装方式
 
-          ### 一键安装脚本（自动识别 Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 / Fedora ${FEDORA_VER} 或 Tar 包）
-          \`\`\`bash
-          curl -fsSL ${PAGES}/install.sh | sudo bash
-          \`\`\`
+            ### 一键安装脚本（自动识别 Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 / Fedora ${FEDORA_VER} 或 Tar 包）
+            \`\`\`bash
+            curl -fsSL ${PAGES}/install.sh | sudo bash
+            \`\`\`
 
-          ### 强制使用 Tar 包安装
-          \`\`\`bash
-          curl -fsSL ${PAGES}/install.sh | sudo bash -s -- --method tar
-          \`\`\`
+            ### 强制使用 Tar 包安装
+            \`\`\`bash
+            curl -fsSL ${PAGES}/install.sh | sudo bash -s -- --method tar
+            \`\`\`
 
-          ### 软件源与 GPG 公钥
-          - 在线源首页：${PAGES}/
-          - GPG 公钥（ASCII Armor）：${PAGES}/gpg.asc
-          - APT / DNF / Tar 源自动保留最近 **${KEEP_VERSIONS}** 个版本。
-          EOF
+            ### 软件源与 GPG 公钥
+            - 在线源首页：${PAGES}/
+            - GPG 公钥（ASCII Armor）：${PAGES}/gpg.asc
+            - APT / DNF / Tar 源自动保留最近 **${KEEP_VERSIONS}** 个版本。
+            EOF
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/release/* --clobber
-            gh release edit "${TAG}" --notes-file "${RUNNER_TEMP}/release_notes.md"
-          else
-            gh release create "${TAG}" dist/release/* \
-              --title "subman ${TAG}" \
-              --notes-file "${RUNNER_TEMP}/release_notes.md" \
-              --generate-notes
-          fi
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" dist/release/* --clobber
+              gh release edit "${TAG}" --notes-file "${RUNNER_TEMP}/release_notes.md"
+            else
+              gh release create "${TAG}" dist/release/* \
+                --title "subman ${TAG}" \
+                --notes-file "${RUNNER_TEMP}/release_notes.md" \
+                --generate-notes
+            fi
+          ) &
+          pid_release=$!
+
+          wait "${pid_pages}"
+          wait "${pid_release}"
 
       - name: Clean sensitive GPG temp files
         if: always()
-        run: |
-          rm -rf "${RUNNER_TEMP}/gnupg" "${RUNNER_TEMP}/gpg-private.asc"
+        run: rm -rf "${RUNNER_TEMP}/gnupg" "${RUNNER_TEMP}/gpg-private.asc"

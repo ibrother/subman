@@ -81,3 +81,26 @@ client-fingerprint: chrome`
 		t.Fatalf("expected uuid %q, got %v", userUUID, parsed.Proxies[0]["uuid"])
 	}
 }
+
+func TestProxyProviderSnippet(t *testing.T) {
+	subURL := "https://sub.example.com/sub/test-token"
+	snippet := ProxyProviderSnippet(subURL)
+
+	if !strings.Contains(snippet, "    interval: 3600\n    proxy: DIRECT\n") {
+		t.Fatalf("expected proxy: DIRECT immediately after interval: 3600, got:\n%s", snippet)
+	}
+
+	var parsed struct {
+		ProxyProviders map[string]map[string]any `yaml:"proxy-providers"`
+	}
+	if err := yaml.Unmarshal([]byte(snippet), &parsed); err != nil {
+		t.Fatalf("snippet is not valid YAML: %v", err)
+	}
+	provider := parsed.ProxyProviders["my-nodes"]
+	if provider["url"] != subURL {
+		t.Fatalf("expected url %q, got %v", subURL, provider["url"])
+	}
+	if provider["proxy"] != "DIRECT" {
+		t.Fatalf("expected proxy DIRECT, got %v", provider["proxy"])
+	}
+}

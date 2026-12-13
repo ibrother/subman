@@ -115,6 +115,7 @@ func ProxyProviderSnippet(subURL string) string {
     url: "%s"
     path: ./proxy_providers/my-nodes.yaml
     interval: 3600
+    proxy: DIRECT
     age-secret-key: "AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>"
     health-check:
       enable: true

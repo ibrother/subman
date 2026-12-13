@@ -108,20 +108,22 @@ func GenerateEncryptedSubscription(nodes []db.Node, userUUID string, publicKeys 
 	return crypto.EncryptArmorPQ(plainYAML, publicKeys)
 }
 
-const (
-	DeviceTokenPlaceholder = "<在此替换为绑定设备时生成的拉取凭据>"
-	SecretKeyPlaceholder   = "AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>"
-)
+const SecretKeyPlaceholder = "AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>"
 
-func ProxyProviderSnippet(subURL, deviceToken, userAgent string) string {
-	tok := strings.TrimSpace(deviceToken)
-	if tok == "" {
-		tok = DeviceTokenPlaceholder
+func ProxyProviderSnippet(subURL, cfClientID, cfClientSecret string) string {
+	cid := strings.TrimSpace(cfClientID)
+	csec := strings.TrimSpace(cfClientSecret)
+
+	headerBlock := ""
+	if cid != "" && csec != "" {
+		headerBlock = fmt.Sprintf(`    header:
+      CF-Access-Client-Id:
+        - "%s"
+      CF-Access-Client-Secret:
+        - "%s"
+`, cid, csec)
 	}
-	ua := strings.TrimSpace(userAgent)
-	if ua == "" {
-		ua = "mihomo/subman"
-	}
+
 	return fmt.Sprintf(`proxy-providers:
   my-nodes:
     type: http
@@ -129,14 +131,9 @@ func ProxyProviderSnippet(subURL, deviceToken, userAgent string) string {
     path: ./proxy_providers/my-nodes.yaml
     interval: 3600
     proxy: DIRECT
-    header:
-      User-Agent:
-        - "%s"
-      Authorization:
-        - "Bearer %s"
-    age-secret-key: "%s"
+%s    age-secret-key: "%s"
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
-      interval: 300`, subURL, ua, tok, SecretKeyPlaceholder)
+      interval: 300`, subURL, headerBlock, SecretKeyPlaceholder)
 }

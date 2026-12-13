@@ -52,15 +52,11 @@ func (u User) XrayEmail() string {
 }
 
 type UserPublicKey struct {
-	ID               int64      `json:"id"`
-	UserID           int64      `json:"user_id"`
-	Label            string     `json:"label"`
-	PublicKey        string     `json:"public_key"`
-	FetchTokenHash   string     `json:"-"`
-	FetchTokenPrefix string     `json:"fetch_token_prefix"`
-	HasFetchToken    bool       `json:"has_fetch_token"`
-	LastFetchAt      *time.Time `json:"last_fetch_at"`
-	CreatedAt        time.Time  `json:"created_at"`
+	ID        int64     `json:"id"`
+	UserID    int64     `json:"user_id"`
+	Label     string    `json:"label"`
+	PublicKey string    `json:"public_key"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type UserAdminView struct {

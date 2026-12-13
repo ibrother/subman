@@ -28,13 +28,14 @@ type BuildInfo struct {
 }
 
 type Server struct {
-	cfg      config.Config
-	store    *db.Store
-	xrayMgr  *xray.Manager
-	verifier *auth.Verifier
-	webFS    fs.FS
-	build    BuildInfo
-	logger   *slog.Logger
+	cfg         config.Config
+	store       *db.Store
+	xrayMgr     *xray.Manager
+	verifier    *auth.Verifier
+	subVerifier *auth.Verifier
+	webFS       fs.FS
+	build       BuildInfo
+	logger      *slog.Logger
 }
 
 func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS fs.FS, build BuildInfo, logger *slog.Logger) *Server {
@@ -48,17 +49,27 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		build.GitHubURL = "https://github.com/ibrother/subman"
 	}
 	var verifier *auth.Verifier
+	var subVerifier *auth.Verifier
 	if !cfg.DevAuthEnabled() {
 		verifier = auth.NewCFAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAudience)
+		if cfg.SubCFServiceTokenEnabled() {
+			subAud := cfg.EffectiveSubCFAudience()
+			if subAud == cfg.CFAccessAudience {
+				subVerifier = verifier
+			} else {
+				subVerifier = auth.NewCFAccessVerifier(cfg.CFAccessTeamDomain, subAud)
+			}
+		}
 	}
 	return &Server{
-		cfg:      cfg,
-		store:    store,
-		xrayMgr:  xrayMgr,
-		verifier: verifier,
-		webFS:    webFS,
-		build:    build,
-		logger:   logger,
+		cfg:         cfg,
+		store:       store,
+		xrayMgr:     xrayMgr,
+		verifier:    verifier,
+		subVerifier: subVerifier,
+		webFS:       webFS,
+		build:       build,
+		logger:      logger,
 	}
 }
 
@@ -69,7 +80,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Subscription endpoint (Cloudflare Access Bypass + high-entropy token + PQ age ciphertext).
+	// Subscription endpoint (CF Access Service Token or Bypass + high-entropy token + multi-device PQ ciphertext).
 	mux.HandleFunc("GET /sub/{token}", s.handleSubscription)
 
 	// Loopback-only internal hook for systemd ExecStartPost zero-delay replay.
@@ -80,7 +91,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/me/uuid/reset", s.requireUser(s.handleResetMyUUID))
 	mux.Handle("POST /api/me/sub-token/reset", s.requireUser(s.handleResetMySubToken))
 	mux.Handle("POST /api/me/keys", s.requireUser(s.handleAddMyKey))
-	mux.Handle("POST /api/me/keys/{id}/rotate-token", s.requireUser(s.handleRotateMyKeyToken))
 	mux.Handle("DELETE /api/me/keys/{id}", s.requireUser(s.handleDeleteMyKey))
 
 	// Admin API.

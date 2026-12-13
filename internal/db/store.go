@@ -509,7 +509,7 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string) ([]U
 
 func (s *Store) ListUserPublicKeys(ctx context.Context, userID int64) ([]UserPublicKey, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, label, public_key, fetch_token_hash, fetch_token_prefix, last_fetch_at, created_at
+		SELECT id, user_id, label, public_key, created_at
 		FROM user_public_keys
 		WHERE user_id = ?
 		ORDER BY id ASC
@@ -522,23 +522,17 @@ func (s *Store) ListUserPublicKeys(ctx context.Context, userID int64) ([]UserPub
 	var out []UserPublicKey
 	for rows.Next() {
 		var k UserPublicKey
-		var lastFetchAt sql.NullString
 		var createdAt string
-		if err := rows.Scan(
-			&k.ID, &k.UserID, &k.Label, &k.PublicKey,
-			&k.FetchTokenHash, &k.FetchTokenPrefix, &lastFetchAt, &createdAt,
-		); err != nil {
+		if err := rows.Scan(&k.ID, &k.UserID, &k.Label, &k.PublicKey, &createdAt); err != nil {
 			return nil, err
 		}
-		k.HasFetchToken = k.FetchTokenHash != ""
-		k.LastFetchAt = parseTimePtr(lastFetchAt)
 		k.CreatedAt = parseTime(createdAt)
 		out = append(out, k)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) AddUserPublicKey(ctx context.Context, userID int64, label, pubKey, fetchTokenHash, fetchTokenPrefix string, maxKeys int) (UserPublicKey, error) {
+func (s *Store) AddUserPublicKey(ctx context.Context, userID int64, label, pubKey string, maxKeys int) (UserPublicKey, error) {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_public_keys WHERE user_id = ?`, userID).Scan(&count); err != nil {
 		return UserPublicKey{}, err
@@ -548,9 +542,9 @@ func (s *Store) AddUserPublicKey(ctx context.Context, userID int64, label, pubKe
 	}
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO user_public_keys (user_id, label, public_key, fetch_token_hash, fetch_token_prefix, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, userID, strings.TrimSpace(label), strings.TrimSpace(pubKey), fetchTokenHash, fetchTokenPrefix, now)
+		INSERT INTO user_public_keys (user_id, label, public_key, created_at)
+		VALUES (?, ?, ?, ?)
+	`, userID, strings.TrimSpace(label), strings.TrimSpace(pubKey), now)
 	if err != nil {
 		if isConstraintErr(err) {
 			return UserPublicKey{}, ErrDuplicate
@@ -562,55 +556,12 @@ func (s *Store) AddUserPublicKey(ctx context.Context, userID int64, label, pubKe
 		return UserPublicKey{}, err
 	}
 	return UserPublicKey{
-		ID:               id,
-		UserID:           userID,
-		Label:            strings.TrimSpace(label),
-		PublicKey:        strings.TrimSpace(pubKey),
-		FetchTokenHash:   fetchTokenHash,
-		FetchTokenPrefix: fetchTokenPrefix,
-		HasFetchToken:    fetchTokenHash != "",
-		CreatedAt:        parseTime(now),
+		ID:        id,
+		UserID:    userID,
+		Label:     strings.TrimSpace(label),
+		PublicKey: strings.TrimSpace(pubKey),
+		CreatedAt: parseTime(now),
 	}, nil
-}
-
-func (s *Store) RotateUserPublicKeyToken(ctx context.Context, userID, keyID int64, fetchTokenHash, fetchTokenPrefix string) (UserPublicKey, error) {
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE user_public_keys
-		SET fetch_token_hash = ?, fetch_token_prefix = ?
-		WHERE id = ? AND user_id = ?
-	`, fetchTokenHash, fetchTokenPrefix, keyID, userID)
-	if err != nil {
-		return UserPublicKey{}, err
-	}
-	aff, _ := res.RowsAffected()
-	if aff == 0 {
-		return UserPublicKey{}, ErrNotFound
-	}
-	var k UserPublicKey
-	var lastFetchAt sql.NullString
-	var createdAt string
-	err = s.db.QueryRowContext(ctx, `
-		SELECT id, user_id, label, public_key, fetch_token_hash, fetch_token_prefix, last_fetch_at, created_at
-		FROM user_public_keys
-		WHERE id = ? AND user_id = ?
-	`, keyID, userID).Scan(
-		&k.ID, &k.UserID, &k.Label, &k.PublicKey,
-		&k.FetchTokenHash, &k.FetchTokenPrefix, &lastFetchAt, &createdAt,
-	)
-	if err != nil {
-		return UserPublicKey{}, err
-	}
-	k.HasFetchToken = k.FetchTokenHash != ""
-	k.LastFetchAt = parseTimePtr(lastFetchAt)
-	k.CreatedAt = parseTime(createdAt)
-	return k, nil
-}
-
-func (s *Store) TouchUserPublicKeyFetch(ctx context.Context, keyID int64) error {
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE user_public_keys SET last_fetch_at = ? WHERE id = ?
-	`, nowRFC3339(), keyID)
-	return err
 }
 
 func (s *Store) DeleteUserPublicKey(ctx context.Context, userID, keyID int64) error {

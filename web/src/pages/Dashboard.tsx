@@ -199,7 +199,9 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              拉取需同时携带设备 <code>Authorization</code> 凭据与 <code>User-Agent</code>，否则返回空 404
+              {me.sub_cf_service_token_enabled
+                ? '已启用 CF Access Service Token 边缘保护，下方 YAML 已自动填入请求头'
+                : '由 256-bit 随机 Token 与后量子公钥保护，建议在 CF Access 配置 Service Token'}
             </span>
             <button
               type="button"
@@ -220,9 +222,8 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
           <div className="min-w-0">
             <h3 className="text-sm font-semibold">Mihomo proxy-providers 配置片段</h3>
             <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              请前往「密钥与引导」绑定或轮换设备以获取含真实 <code style={{ color: 'var(--accent-text)' }}>Authorization</code> 凭据的片段，并将{' '}
-              <code style={{ color: 'var(--accent-text)' }}>age-secret-key</code> 替换为本机保存的{' '}
-              <code style={{ color: 'var(--accent-text)' }}>AGE-SECRET-KEY-PQ-1...</code> 私钥
+              复制到你的 Mihomo 配置中，并将 <code style={{ color: 'var(--accent-text)' }}>age-secret-key</code> 替换为你本机保存的{' '}
+              <code style={{ color: 'var(--accent-text)' }}>AGE-SECRET-KEY-PQ-1...</code> 私钥（所有已绑定设备均可解密）
             </p>
           </div>
           <CopyButton text={me.provider_snippet} label="复制 YAML 片段" />

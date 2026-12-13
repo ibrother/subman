@@ -34,26 +34,18 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 
 	// Public keys & limit enforcement.
-	k1, err := st.AddUserPublicKey(ctx, user.ID, "MacBook", "age1pq1examplekey1", "hash1", "smk_11111111", 2)
+	k1, err := st.AddUserPublicKey(ctx, user.ID, "MacBook", "age1pq1examplekey1", 2)
 	if err != nil {
 		t.Fatalf("add pubkey 1: %v", err)
 	}
-	if _, err := st.AddUserPublicKey(ctx, user.ID, "Dup", "age1pq1examplekey1", "hashdup", "smk_dup", 2); err != ErrDuplicate {
+	if _, err := st.AddUserPublicKey(ctx, user.ID, "Dup", "age1pq1examplekey1", 2); err != ErrDuplicate {
 		t.Fatalf("expected ErrDuplicate, got %v", err)
 	}
-	k2, err := st.AddUserPublicKey(ctx, user.ID, "Phone", "age1pq1examplekey2", "hash2", "smk_22222222", 2)
-	if err != nil {
+	if _, err := st.AddUserPublicKey(ctx, user.ID, "Phone", "age1pq1examplekey2", 2); err != nil {
 		t.Fatalf("add pubkey 2: %v", err)
 	}
-	if _, err := st.AddUserPublicKey(ctx, user.ID, "Third", "age1pq1examplekey3", "hash3", "smk_33333333", 2); err == nil {
+	if _, err := st.AddUserPublicKey(ctx, user.ID, "Third", "age1pq1examplekey3", 2); err == nil {
 		t.Fatalf("expected key limit error")
-	}
-	rotated, err := st.RotateUserPublicKeyToken(ctx, user.ID, k2.ID, "hash2_new", "smk_newtoken")
-	if err != nil || rotated.FetchTokenHash != "hash2_new" || rotated.FetchTokenPrefix != "smk_newtoken" {
-		t.Fatalf("rotate key token: %+v err=%v", rotated, err)
-	}
-	if err := st.TouchUserPublicKeyFetch(ctx, k2.ID); err != nil {
-		t.Fatalf("touch key fetch: %v", err)
 	}
 	if err := st.DeleteUserPublicKey(ctx, user.ID, k1.ID); err != nil {
 		t.Fatalf("delete pubkey: %v", err)

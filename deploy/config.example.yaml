@@ -11,6 +11,15 @@ admin_emails:
 cf_access_team_domain: "your-team.cloudflareaccess.com"
 cf_access_audience: "your-cf-access-application-aud-tag"
 
+# 可选（强烈推荐）：Cloudflare Access Service Token（用于保护 /sub/* 边缘鉴权）
+# 配置后：
+#   1. 面板生成的 Mihomo YAML 会自动填充 CF-Access-Client-Id / CF-Access-Client-Secret
+#   2. 生产模式下 /sub/{token} 同步校验 Cloudflare 注入的 Service Token JWT（common_name 匹配）
+# sub_cf_client_id: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.access"
+# sub_cf_client_secret: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+# 若 /sub/* 使用独立的第二个 Access Application，填入其 AUD；复用同一个 Application 则留空
+# sub_cf_access_audience: ""
+
 # 本机 Xray-core gRPC API 地址（首次启动初始化默认 local 服务器）
 default_xray_grpc_addr: "127.0.0.1:10085"
 
@@ -19,12 +28,6 @@ default_xray_grpc_addr: "127.0.0.1:10085"
 
 # 仅限 127.0.0.1 的 /internal/resync 钩子密钥（强烈建议配置随机字符串）
 internal_resync_secret: "replace-with-random-secret"
-
-# 订阅接口 /sub/{token} 允许的 User-Agent 前缀（不区分大小写；设为空或 ["*"] 可放宽）
-# 请求还必须同时携带对应设备的 Authorization: Bearer smk_... 请求头，否则一律返回空 404
-sub_allowed_ua_prefixes:
-  - "mihomo"
-  - "clash"
 
 max_public_keys_per_user: 10
 uuid_reset_cooldown: "60s"

@@ -88,4 +88,27 @@ func TestCFAccessVerifier(t *testing.T) {
 	if _, err := v.VerifyToken(context.Background(), expired); err == nil {
 		t.Fatalf("expected expired error")
 	}
+
+	// Service Token JWT: accepted by VerifyServiceToken, rejected by human VerifyToken (no email).
+	svcTok := signTestJWT(t, priv, kid, map[string]any{
+		"iss":         "https://demo.cloudflareaccess.com",
+		"aud":         []string{"aud-tag-123"},
+		"common_name": "abcd1234.access",
+		"type":        "service",
+		"exp":         time.Now().Add(10 * time.Minute).Unix(),
+	})
+	if _, err := v.VerifyToken(context.Background(), svcTok); err == nil {
+		t.Fatalf("expected Service Token JWT to be rejected by human VerifyToken")
+	}
+	cn, err := v.VerifyServiceToken(context.Background(), svcTok, "abcd1234.access")
+	if err != nil || cn != "abcd1234.access" {
+		t.Fatalf("expected valid service token cn, got %q err=%v", cn, err)
+	}
+	if _, err := v.VerifyServiceToken(context.Background(), svcTok, "other.access"); err == nil {
+		t.Fatalf("expected client id mismatch error")
+	}
+	// Human JWT without common_name must be rejected by VerifyServiceToken.
+	if _, err := v.VerifyServiceToken(context.Background(), tok, "abcd1234.access"); err == nil {
+		t.Fatalf("expected human JWT to be rejected by VerifyServiceToken")
+	}
 }

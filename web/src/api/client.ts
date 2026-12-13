@@ -15,16 +15,7 @@ export interface UserPublicKey {
   user_id: number
   label: string
   public_key: string
-  fetch_token_prefix: string
-  has_fetch_token: boolean
-  last_fetch_at: string | null
   created_at: string
-}
-
-export interface KeyCredentialResponse {
-  key: UserPublicKey
-  device_token: string
-  provider_snippet: string
 }
 
 export interface TrafficTotals {
@@ -51,7 +42,9 @@ export interface PublicNodeInfo {
 export interface MeResponse {
   user: UserProfile
   sub_url: string
-  sub_user_agent: string
+  sub_cf_service_token_enabled: boolean
+  sub_cf_client_id: string
+  sub_cf_client_secret: string
   provider_snippet: string
   public_keys: UserPublicKey[]
   max_public_keys: number
@@ -219,17 +212,13 @@ export const api = {
       method: 'POST',
     }),
   resetMySubToken: () =>
-    request<{ sub_url: string; sub_user_agent: string; provider_snippet: string }>('/api/me/sub-token/reset', {
+    request<{ sub_url: string; provider_snippet: string }>('/api/me/sub-token/reset', {
       method: 'POST',
     }),
   addMyKey: (label: string, public_key: string) =>
-    request<KeyCredentialResponse>('/api/me/keys', {
+    request<UserPublicKey>('/api/me/keys', {
       method: 'POST',
       body: JSON.stringify({ label, public_key }),
-    }),
-  rotateMyKeyToken: (id: number) =>
-    request<KeyCredentialResponse>(`/api/me/keys/${id}/rotate-token`, {
-      method: 'POST',
     }),
   deleteMyKey: (id: number) =>
     request<{ deleted: boolean }>(`/api/me/keys/${id}`, {

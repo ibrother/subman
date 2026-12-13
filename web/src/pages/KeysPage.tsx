@@ -8,9 +8,7 @@ import {
   EyeOff,
   KeyRound,
   Plus,
-  RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -43,16 +41,6 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
   const [showSecret, setShowSecret] = useState(false)
   const [bindingGen, setBindingGen] = useState(false)
   const [boundGen, setBoundGen] = useState(false)
-  const [boundDeviceToken, setBoundDeviceToken] = useState<string | null>(null)
-  const [boundProviderSnippet, setBoundProviderSnippet] = useState<string | null>(null)
-
-  // One-time device credential banner shown after manual bind or token rotation
-  const [issuedCred, setIssuedCred] = useState<{
-    label: string
-    deviceToken: string
-    providerSnippet: string
-  } | null>(null)
-  const [rotatingId, setRotatingId] = useState<number | null>(null)
 
   const trimmed = pubKey.trim()
   const looksLikeSecret = /AGE-SECRET-KEY-/i.test(trimmed)
@@ -71,8 +59,6 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
       setGenLabel(guessDeviceLabel())
       setShowSecret(false)
       setBoundGen(false)
-      setBoundDeviceToken(null)
-      setBoundProviderSnippet(null)
       onNotice('已在浏览器本地生成后量子密钥对，请妥善保存私钥（私钥不会上传服务端）', 'ok')
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '浏览器本地生成密钥失败', 'err')
@@ -101,11 +87,9 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
     setBindingGen(true)
     try {
       // ONLY the public key (age1pq1...) is sent to the server.
-      const res = await api.addMyKey(genLabel.trim() || guessDeviceLabel(), generated.publicKey)
+      await api.addMyKey(genLabel.trim() || guessDeviceLabel(), generated.publicKey)
       setBoundGen(true)
-      setBoundDeviceToken(res.device_token)
-      setBoundProviderSnippet(res.provider_snippet)
-      onNotice('公钥已绑定并签发设备拉取凭据！请复制完整 Mihomo 配置片段并保存私钥', 'ok')
+      onNotice('公钥已绑定！请确认你已复制或下载私钥后再清除本页私钥显示', 'ok')
       await onRefresh()
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '绑定公钥失败', 'err')
@@ -118,8 +102,6 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
     setGenerated(null)
     setShowSecret(false)
     setBoundGen(false)
-    setBoundDeviceToken(null)
-    setBoundProviderSnippet(null)
   }
 
   const handleAdd = async (e: FormEvent) => {
@@ -127,45 +109,15 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
     if (!canSubmit) return
     setSubmitting(true)
     try {
-      const targetLabel = label.trim() || '我的设备'
-      const res = await api.addMyKey(targetLabel, trimmed)
+      await api.addMyKey(label.trim() || '我的设备', trimmed)
       setLabel('')
       setPubKey('')
-      setIssuedCred({
-        label: res.key.label,
-        deviceToken: res.device_token,
-        providerSnippet: res.provider_snippet,
-      })
-      onNotice('后量子公钥已绑定并生成设备拉取凭据，请立即复制下方一次性凭据', 'ok')
+      onNotice('后量子公钥已绑定，订阅将自动加密给该设备', 'ok')
       await onRefresh()
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '添加公钥失败', 'err')
     } finally {
       setSubmitting(false)
-    }
-  }
-
-  const handleRotateToken = async (id: number, keyLabel: string, hasToken: boolean) => {
-    if (
-      hasToken &&
-      !window.confirm(`确认轮换设备「${keyLabel}」的拉取凭据？旧凭据将立即失效，需更新该设备 Mihomo 的 Authorization 头。`)
-    ) {
-      return
-    }
-    setRotatingId(id)
-    try {
-      const res = await api.rotateMyKeyToken(id)
-      setIssuedCred({
-        label: res.key.label,
-        deviceToken: res.device_token,
-        providerSnippet: res.provider_snippet,
-      })
-      onNotice(`已为设备「${keyLabel}」签发新的拉取凭据，请立即更新到 Mihomo`, 'ok')
-      await onRefresh()
-    } catch (err) {
-      onNotice(err instanceof Error ? err.message : '轮换凭据失败', 'err')
-    } finally {
-      setRotatingId(null)
     }
   }
 
@@ -183,14 +135,13 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
   }
 
   const filledProviderSnippet = generated
-    ? (boundProviderSnippet || me.provider_snippet).replace(
-        'AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>',
-        generated.secretKey,
-      )
+    ? me.provider_snippet.replace('AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>', generated.secretKey)
     : ''
 
   const keygenCmd = `mihomo age keygen-pq\n# 或使用官方 age v1.3+ / v1.4+ CLI：\nage-keygen -pq -o my-device-pq.key`
-  const verifyCmd = `curl -fsSL \\\n  -H "User-Agent: ${me.sub_user_agent || 'mihomo/subman'}" \\\n  -H "Authorization: Bearer <设备拉取凭据>" \\\n  "${me.sub_url}" | mihomo age decrypt "AGE-SECRET-KEY-PQ-1..." - -`
+  const verifyCmd = me.sub_cf_service_token_enabled
+    ? `curl -fsSL \\\n  -H "CF-Access-Client-Id: ${me.sub_cf_client_id}" \\\n  -H "CF-Access-Client-Secret: ${me.sub_cf_client_secret}" \\\n  "${me.sub_url}" | mihomo age decrypt "AGE-SECRET-KEY-PQ-1..." - -`
+    : `curl -fsSL "${me.sub_url}" | mihomo age decrypt "AGE-SECRET-KEY-PQ-1..." - -`
 
   return (
     <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
@@ -263,26 +214,10 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                   </button>
                   <CopyButton
                     text={filledProviderSnippet}
-                    label={boundDeviceToken ? '复制完整 Mihomo 片段（含私钥与凭据）' : '先绑定公钥以填入设备凭据'}
+                    label="复制已填私钥的 Mihomo 片段"
                     className="w-full justify-center sm:w-auto"
                   />
                 </div>
-                {boundDeviceToken && (
-                  <div
-                    className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-2 text-[11px]"
-                    style={{ backgroundColor: 'var(--accent-soft)', border: '1px solid var(--accent-border)' }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <span className="font-semibold" style={{ color: 'var(--accent-text)' }}>
-                        已自动签发设备拉取凭据（仅此一次显示，已填入上方完整片段）：
-                      </span>
-                      <code className="mt-0.5 block break-all" style={{ color: 'var(--text)' }}>
-                        Bearer {boundDeviceToken}
-                      </code>
-                    </div>
-                    <CopyButton text={boundDeviceToken} label="复制凭据" className="shrink-0" />
-                  </div>
-                )}
               </div>
 
               {/* Public key preview + 1-click bind */}
@@ -446,63 +381,9 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
           </form>
         </div>
 
-        {/* One-time issued device credential card (from manual bind or token rotate) */}
-        {issuedCred && (
-          <div
-            className="panel-card p-4 sm:p-5"
-            style={{ borderColor: 'var(--accent-border)' }}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
-                <div>
-                  <h3 className="text-sm font-semibold">
-                    设备「{issuedCred.label}」一次性拉取凭据已签发
-                  </h3>
-                  <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    服务端仅保存 SHA-256 哈希，刷新页面后无法再次查看明文（遗失可随时点击「轮换凭据」重新签发）。
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIssuedCred(null)}
-                className="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
-              >
-                <X className="h-3.5 w-3.5" />
-                我已保存，关闭
-              </button>
-            </div>
-
-            <div className="panel-subtle mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-              <code className="min-w-0 flex-1 break-all text-xs" style={{ color: 'var(--accent-text)' }}>
-                Authorization: Bearer {issuedCred.deviceToken}
-              </code>
-              <CopyButton text={issuedCred.deviceToken} label="复制凭据" className="shrink-0" />
-            </div>
-
-            <div className="mt-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  已填入该设备凭据的 Mihomo 配置片段（只需替换本机 <code>age-secret-key</code>）：
-                </span>
-                <CopyButton text={issuedCred.providerSnippet} label="复制 YAML 片段" />
-              </div>
-              <pre className="panel-subtle max-w-full overflow-x-auto p-3 text-[11px] leading-relaxed">
-                {issuedCred.providerSnippet}
-              </pre>
-            </div>
-          </div>
-        )}
-
         {/* Key list */}
         <div className="panel-card p-4 sm:p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold">已绑定的设备公钥与拉取凭据</h3>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              单设备定向加密 · 凭据独立吊销
-            </span>
-          </div>
+          <h3 className="mb-3 text-sm font-semibold">已绑定的设备公钥</h3>
           {me.public_keys.length === 0 ? (
             <p
               className="rounded-lg border border-dashed py-8 text-center text-xs"
@@ -518,52 +399,17 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                   className="panel-subtle flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="text-sm font-medium">{k.label}</span>
-                      {k.has_fetch_token ? (
-                        <span
-                          className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
-                          style={{
-                            backgroundColor: 'var(--accent-soft)',
-                            border: '1px solid var(--accent-border)',
-                            color: 'var(--accent-text)',
-                          }}
-                        >
-                          凭据 {k.fetch_token_prefix}…
-                        </span>
-                      ) : (
-                        <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                          style={{
-                            backgroundColor: 'var(--warn-soft)',
-                            border: '1px solid var(--warn-border)',
-                            color: 'var(--warn)',
-                          }}
-                        >
-                          未生成拉取凭据（请先点击生成）
-                        </span>
-                      )}
                       <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         绑定于 {formatDateTime(k.created_at)}
-                      </span>
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        · 最近拉取：{k.last_fetch_at ? formatDateTime(k.last_fetch_at) : '尚未拉取'}
                       </span>
                     </div>
                     <code className="mt-1 block truncate text-xs" style={{ color: 'var(--accent-text)' }}>
                       {k.public_key}
                     </code>
                   </div>
-                  <div className="flex flex-wrap shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={rotatingId === k.id}
-                      onClick={() => handleRotateToken(k.id, k.label, k.has_fetch_token)}
-                      className="btn-secondary inline-flex flex-1 items-center justify-center gap-1 px-2.5 py-1.5 text-xs sm:flex-none"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${rotatingId === k.id ? 'animate-spin' : ''}`} />
-                      {k.has_fetch_token ? '轮换凭据' : '生成凭据'}
-                    </button>
+                  <div className="flex shrink-0 items-center gap-2">
                     <CopyButton text={k.public_key} className="flex-1 justify-center sm:flex-none" />
                     <button
                       type="button"

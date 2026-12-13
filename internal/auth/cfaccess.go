@@ -53,12 +53,14 @@ type jwtHeader struct {
 }
 
 type jwtClaims struct {
-	Iss   string          `json:"iss"`
-	Sub   string          `json:"sub"`
-	Email string          `json:"email"`
-	Aud   json.RawMessage `json:"aud"`
-	Exp   int64           `json:"exp"`
-	Nbf   int64           `json:"nbf"`
+	Iss        string          `json:"iss"`
+	Sub        string          `json:"sub"`
+	Email      string          `json:"email"`
+	CommonName string          `json:"common_name"`
+	Type       string          `json:"type"`
+	Aud        json.RawMessage `json:"aud"`
+	Exp        int64           `json:"exp"`
+	Nbf        int64           `json:"nbf"`
 }
 
 type jwksResponse struct {
@@ -82,69 +84,95 @@ func ExtractTokenFromRequest(r *http.Request) string {
 }
 
 func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (string, error) {
-	parts := strings.Split(strings.TrimSpace(rawToken), ".")
-	if len(parts) != 3 {
-		return "", ErrInvalidToken
-	}
-
-	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	claims, err := v.verifyClaims(ctx, rawToken)
 	if err != nil {
-		return "", ErrInvalidToken
+		return "", err
 	}
-	var hdr jwtHeader
-	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
-		return "", ErrInvalidToken
-	}
-	if hdr.Alg != "RS256" || hdr.Kid == "" {
-		return "", fmt.Errorf("%w: unsupported alg or missing kid", ErrInvalidToken)
-	}
-
-	pubKey, err := v.getKey(ctx, hdr.Kid)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidToken, err)
-	}
-
-	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return "", ErrInvalidToken
-	}
-	signingInput := parts[0] + "." + parts[1]
-	digest := sha256.Sum256([]byte(signingInput))
-	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], sigBytes); err != nil {
-		return "", fmt.Errorf("%w: signature mismatch", ErrInvalidToken)
-	}
-
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", ErrInvalidToken
-	}
-	var claims jwtClaims
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return "", ErrInvalidToken
-	}
-
-	expectedIss := "https://" + v.teamDomain
-	if strings.TrimRight(claims.Iss, "/") != expectedIss {
-		return "", fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
-	}
-	if !audienceMatches(claims.Aud, v.audience) {
-		return "", fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
-	}
-
-	now := v.now().Unix()
-	const clockSkew = 30
-	if claims.Exp <= now-clockSkew {
-		return "", fmt.Errorf("%w: token expired", ErrInvalidToken)
-	}
-	if claims.Nbf != 0 && claims.Nbf > now+clockSkew {
-		return "", fmt.Errorf("%w: token not yet valid", ErrInvalidToken)
-	}
-
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
 	if email == "" || !strings.Contains(email, "@") {
 		return "", fmt.Errorf("%w: missing email claim", ErrInvalidToken)
 	}
 	return email, nil
+}
+
+// VerifyServiceToken validates a Cloudflare Access Service Token JWT forwarded in
+// Cf-Access-Jwt-Assertion (Cloudflare edge consumes CF-Access-Client-Secret and replaces it
+// with a signed JWT whose common_name claim equals the Service Token Client ID).
+func (v *Verifier) VerifyServiceToken(ctx context.Context, rawToken, expectedClientID string) (string, error) {
+	claims, err := v.verifyClaims(ctx, rawToken)
+	if err != nil {
+		return "", err
+	}
+	cn := strings.TrimSpace(claims.CommonName)
+	if cn == "" {
+		return "", fmt.Errorf("%w: missing service token common_name claim", ErrInvalidToken)
+	}
+	if expID := strings.TrimSpace(expectedClientID); expID != "" && !strings.EqualFold(cn, expID) {
+		return "", fmt.Errorf("%w: service token client id mismatch", ErrInvalidToken)
+	}
+	return cn, nil
+}
+
+func (v *Verifier) verifyClaims(ctx context.Context, rawToken string) (jwtClaims, error) {
+	var zero jwtClaims
+	parts := strings.Split(strings.TrimSpace(rawToken), ".")
+	if len(parts) != 3 {
+		return zero, ErrInvalidToken
+	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return zero, ErrInvalidToken
+	}
+	var hdr jwtHeader
+	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
+		return zero, ErrInvalidToken
+	}
+	if hdr.Alg != "RS256" || hdr.Kid == "" {
+		return zero, fmt.Errorf("%w: unsupported alg or missing kid", ErrInvalidToken)
+	}
+
+	pubKey, err := v.getKey(ctx, hdr.Kid)
+	if err != nil {
+		return zero, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return zero, ErrInvalidToken
+	}
+	signingInput := parts[0] + "." + parts[1]
+	digest := sha256.Sum256([]byte(signingInput))
+	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], sigBytes); err != nil {
+		return zero, fmt.Errorf("%w: signature mismatch", ErrInvalidToken)
+	}
+
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return zero, ErrInvalidToken
+	}
+	var claims jwtClaims
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return zero, ErrInvalidToken
+	}
+
+	expectedIss := "https://" + v.teamDomain
+	if strings.TrimRight(claims.Iss, "/") != expectedIss {
+		return zero, fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
+	}
+	if !audienceMatches(claims.Aud, v.audience) {
+		return zero, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
+	}
+
+	now := v.now().Unix()
+	const clockSkew = 30
+	if claims.Exp <= now-clockSkew {
+		return zero, fmt.Errorf("%w: token expired", ErrInvalidToken)
+	}
+	if claims.Nbf != 0 && claims.Nbf > now+clockSkew {
+		return zero, fmt.Errorf("%w: token not yet valid", ErrInvalidToken)
+	}
+	return claims, nil
 }
 
 func audienceMatches(raw json.RawMessage, expected string) bool {

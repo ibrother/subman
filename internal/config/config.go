@@ -19,12 +19,14 @@ type Config struct {
 	AdminEmails            []string      `yaml:"admin_emails"`
 	CFAccessTeamDomain     string        `yaml:"cf_access_team_domain"`
 	CFAccessAudience       string        `yaml:"cf_access_audience"`
+	SubCFAccessAudience    string        `yaml:"sub_cf_access_audience"`
+	SubCFClientID          string        `yaml:"sub_cf_client_id"`
+	SubCFClientSecret      string        `yaml:"sub_cf_client_secret"`
 	DevAuthEmail           string        `yaml:"dev_auth_email"`
 	AllowInsecureDevListen bool          `yaml:"allow_insecure_dev_listen"`
 	DefaultXrayGRPCAddr    string        `yaml:"default_xray_grpc_addr"`
 	XrayBinPath            string        `yaml:"xray_bin_path"`
 	InternalResyncSecret   string        `yaml:"internal_resync_secret"`
-	SubAllowedUAPrefixes   []string      `yaml:"sub_allowed_ua_prefixes"`
 	MaxPublicKeysPerUser   int           `yaml:"max_public_keys_per_user"`
 	UUIDResetCooldown      time.Duration `yaml:"uuid_reset_cooldown"`
 	XraySyncInterval       time.Duration `yaml:"xray_sync_interval"`
@@ -36,7 +38,6 @@ func Default() Config {
 		ListenAddr:           "127.0.0.1:8080",
 		DBPath:               "./data/subman.db",
 		DefaultXrayGRPCAddr:  "127.0.0.1:10085",
-		SubAllowedUAPrefixes: []string{"mihomo", "clash"},
 		MaxPublicKeysPerUser: 10,
 		UUIDResetCooldown:    60 * time.Second,
 		XraySyncInterval:     15 * time.Second,
@@ -62,6 +63,9 @@ func Load() (Config, error) {
 	applyEnvString(&cfg.DBPath, "DB_PATH")
 	applyEnvString(&cfg.CFAccessTeamDomain, "CF_ACCESS_TEAM_DOMAIN")
 	applyEnvString(&cfg.CFAccessAudience, "CF_ACCESS_AUDIENCE")
+	applyEnvString(&cfg.SubCFAccessAudience, "SUB_CF_ACCESS_AUDIENCE")
+	applyEnvString(&cfg.SubCFClientID, "SUB_CF_CLIENT_ID")
+	applyEnvString(&cfg.SubCFClientSecret, "SUB_CF_CLIENT_SECRET")
 	applyEnvString(&cfg.DevAuthEmail, "DEV_AUTH_EMAIL")
 	applyEnvString(&cfg.DefaultXrayGRPCAddr, "DEFAULT_XRAY_GRPC_ADDR")
 	applyEnvString(&cfg.XrayBinPath, "XRAY_BIN_PATH")
@@ -71,12 +75,6 @@ func Load() (Config, error) {
 		cfg.AdminEmails = splitEmails(raw)
 	} else {
 		cfg.AdminEmails = normalizeEmails(cfg.AdminEmails)
-	}
-
-	if raw, ok := os.LookupEnv("SUB_ALLOWED_UA_PREFIXES"); ok {
-		cfg.SubAllowedUAPrefixes = normalizeStringList(strings.Split(raw, ","))
-	} else {
-		cfg.SubAllowedUAPrefixes = normalizeStringList(cfg.SubAllowedUAPrefixes)
 	}
 
 	if v := strings.TrimSpace(os.Getenv("ALLOW_INSECURE_DEV_LISTEN")); v != "" {
@@ -136,6 +134,9 @@ func (c Config) Validate() error {
 	if (c.CFAccessTeamDomain != "") != (c.CFAccessAudience != "") {
 		return errors.New("cf_access_team_domain and cf_access_audience must both be set together")
 	}
+	if (c.SubCFClientID != "") != (c.SubCFClientSecret != "") {
+		return errors.New("sub_cf_client_id and sub_cf_client_secret must both be set together")
+	}
 	if !hasCF && !hasDev {
 		return errors.New("authentication not configured: set CF_ACCESS_TEAM_DOMAIN & CF_ACCESS_AUDIENCE (or DEV_AUTH_EMAIL for local dev)")
 	}
@@ -162,36 +163,17 @@ func (c Config) DevAuthEnabled() bool {
 	return c.DevAuthEmail != "" && c.CFAccessTeamDomain == ""
 }
 
-// IsAllowedSubUA checks whether a subscription request User-Agent matches at least
-// one configured prefix (case-insensitive). Empty list or "*" allows any User-Agent.
-func (c Config) IsAllowedSubUA(ua string) bool {
-	if len(c.SubAllowedUAPrefixes) == 0 {
-		return true
-	}
-	uaLower := strings.ToLower(strings.TrimSpace(ua))
-	for _, p := range c.SubAllowedUAPrefixes {
-		if p == "*" {
-			return true
-		}
-		if uaLower != "" && strings.HasPrefix(uaLower, p) {
-			return true
-		}
-	}
-	return false
+func (c Config) SubCFServiceTokenEnabled() bool {
+	return c.SubCFClientID != "" && c.SubCFClientSecret != ""
 }
 
-// RecommendedSubUA returns the User-Agent string emitted in Mihomo YAML snippets.
-func (c Config) RecommendedSubUA() string {
-	for _, p := range c.SubAllowedUAPrefixes {
-		if p == "*" || p == "" {
-			continue
-		}
-		if p == "mihomo" {
-			return "mihomo/subman"
-		}
-		return p
+// EffectiveSubCFAudience returns the CF Access Audience tag used to verify
+// /sub/{token} Service Token JWTs (defaults to cf_access_audience if unset).
+func (c Config) EffectiveSubCFAudience() string {
+	if c.SubCFAccessAudience != "" {
+		return c.SubCFAccessAudience
 	}
-	return "mihomo/subman"
+	return c.CFAccessAudience
 }
 
 func applyEnvString(dst *string, key string) {
@@ -239,23 +221,6 @@ func normalizeEmails(in []string) []string {
 		}
 		seen[e] = struct{}{}
 		out = append(out, e)
-	}
-	return out
-}
-
-func normalizeStringList(in []string) []string {
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, item := range in {
-		s := strings.ToLower(strings.TrimSpace(item))
-		if s == "" {
-			continue
-		}
-		if _, ok := seen[s]; ok {
-			continue
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
 	}
 	return out
 }

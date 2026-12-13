@@ -101,119 +101,158 @@ export function App() {
         }
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen overflow-x-hidden pb-[env(safe-area-inset-bottom)]">
       <header
         className="sticky top-0 z-20 border-b backdrop-blur"
         style={{
-          backgroundColor: 'color-mix(in srgb, var(--surface) 88%, transparent)',
+          backgroundColor: 'color-mix(in srgb, var(--surface) 90%, transparent)',
           borderColor: 'var(--border)',
         }}
       >
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div
-              className="flex h-9 w-9 items-center justify-center rounded-lg"
-              style={{
-                backgroundColor: 'var(--accent-soft)',
-                border: '1px solid var(--accent-border)',
-                color: 'var(--accent-text)',
-              }}
-            >
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold tracking-tight">subman</h1>
-                <span
-                  title={me.app_commit && me.app_commit !== 'none' ? `commit ${me.app_commit}` : undefined}
-                  className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
-                  style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-                >
-                  {me.app_version && me.app_version !== 'dev' && !me.app_version.startsWith('v')
-                    ? `v${me.app_version}`
-                    : me.app_version || 'dev'}
-                </span>
-                <span
-                  className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }}
-                >
-                  PQ age1pq1
-                </span>
-                {me.dev_auth_enabled && (
-                  <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                    style={{ backgroundColor: 'var(--warn-soft)', color: 'var(--warn)' }}
-                  >
-                    DEV AUTH
-                  </span>
-                )}
+        <div className="mx-auto max-w-6xl px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="flex items-center justify-between gap-2">
+            {/* Brand */}
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+              <div
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg sm:h-9 sm:w-9"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  border: '1px solid var(--accent-border)',
+                  color: 'var(--accent-text)',
+                }}
+              >
+                <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5" />
               </div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {me.user.email}
-              </p>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <h1 className="text-sm font-bold tracking-tight">subman</h1>
+                  <span
+                    title={me.app_commit && me.app_commit !== 'none' ? `commit ${me.app_commit}` : undefined}
+                    className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                    style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
+                  >
+                    {me.app_version && me.app_version !== 'dev' && !me.app_version.startsWith('v')
+                      ? `v${me.app_version}`
+                      : me.app_version || 'dev'}
+                  </span>
+                  <span
+                    className="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold sm:inline-block"
+                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                  >
+                    PQ age1pq1
+                  </span>
+                  {me.dev_auth_enabled && (
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      style={{ backgroundColor: 'var(--warn-soft)', color: 'var(--warn)' }}
+                    >
+                      DEV
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-[11px] sm:text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {me.user.email}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2">
-            <nav className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setTab('dashboard')}
-                style={navBtnStyle(tab === 'dashboard')}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
-              >
-                <LayoutDashboard className="h-3.5 w-3.5" />
-                我的面板
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('keys')}
-                style={navBtnStyle(tab === 'keys')}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                密钥与引导
-              </button>
-              {me.user.role === 'admin' && (
+            {/* Desktop/Pad inline nav + right icon actions */}
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <nav className="hidden items-center gap-1.5 md:flex">
                 <button
                   type="button"
-                  onClick={() => setTab('admin')}
-                  style={navBtnStyle(tab === 'admin')}
+                  onClick={() => setTab('dashboard')}
+                  style={navBtnStyle(tab === 'dashboard')}
                   className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
                 >
-                  <Shield className="h-3.5 w-3.5" />
-                  管理后台
+                  <LayoutDashboard className="h-3.5 w-3.5" />
+                  我的面板
                 </button>
-              )}
-            </nav>
+                <button
+                  type="button"
+                  onClick={() => setTab('keys')}
+                  style={navBtnStyle(tab === 'keys')}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  密钥与引导
+                </button>
+                {me.user.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('admin')}
+                    style={navBtnStyle(tab === 'admin')}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    管理后台
+                  </button>
+                )}
+              </nav>
 
-            <a
-              href={me.github_url || 'https://github.com/ibrother/subman'}
-              target="_blank"
-              rel="noreferrer"
-              title="GitHub 仓库（ibrother/subman）"
-              aria-label="GitHub 仓库"
-              className="btn-secondary inline-flex h-8 w-8 items-center justify-center"
-            >
-              <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
-                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
-              </svg>
-            </a>
+              <a
+                href={me.github_url || 'https://github.com/ibrother/subman'}
+                target="_blank"
+                rel="noreferrer"
+                title="GitHub 仓库（ibrother/subman）"
+                aria-label="GitHub 仓库"
+                className="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
+              >
+                <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current" aria-hidden="true">
+                  <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+                </svg>
+              </a>
 
+              <button
+                type="button"
+                onClick={toggleTheme}
+                title={theme === 'dark' ? '切换至浅色主题（Paper & Indigo）' : '切换至暗色主题（Obsidian & Emerald）'}
+                className="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
+                aria-label="切换主题"
+              >
+                {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile & narrow tablet segmented navigation bar */}
+          <nav
+            className={`mt-2.5 grid gap-1.5 md:hidden ${me.user.role === 'admin' ? 'grid-cols-3' : 'grid-cols-2'}`}
+          >
             <button
               type="button"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? '切换至浅色主题（Paper & Indigo）' : '切换至暗色主题（Obsidian & Emerald）'}
-              className="btn-secondary inline-flex h-8 w-8 items-center justify-center"
-              aria-label="切换主题"
+              onClick={() => setTab('dashboard')}
+              style={navBtnStyle(tab === 'dashboard')}
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
             >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
+              <span>我的面板</span>
             </button>
-          </div>
+            <button
+              type="button"
+              onClick={() => setTab('keys')}
+              style={navBtnStyle(tab === 'keys')}
+              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span>密钥引导</span>
+            </button>
+            {me.user.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setTab('admin')}
+                style={navBtnStyle(tab === 'admin')}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
+              >
+                <Shield className="h-3.5 w-3.5 shrink-0" />
+                <span>管理后台</span>
+              </button>
+            )}
+          </nav>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6">
+      <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
         {notice && (
           <div
             className="mb-5 rounded-xl px-4 py-3 text-xs font-medium"

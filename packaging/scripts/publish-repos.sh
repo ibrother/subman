@@ -256,7 +256,7 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
     }
     .pill.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
     .pill.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
-    .actions { display: flex; align-items: center; gap: 8px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .btn {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 500;
@@ -264,11 +264,17 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       text-decoration: none; cursor: pointer; transition: border-color 120ms ease;
     }
     .btn:hover { border-color: var(--accent); }
-    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
     .card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: 12px; padding: 20px; box-shadow: var(--shadow);
-      margin-bottom: 16px;
+      margin-bottom: 16px; min-width: 0;
+    }
+    @media (max-width: 640px) {
+      .wrap { padding: 20px 14px 48px; }
+      .card { padding: 16px; }
+      h1 { font-size: 19px; }
+      pre { font-size: 11px; padding: 12px 62px 12px 12px; }
     }
     .card h2 { margin: 0 0 6px; font-size: 15px; }
     .card p { margin: 0 0 12px; font-size: 13px; color: var(--muted); }

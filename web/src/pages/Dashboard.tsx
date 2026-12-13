@@ -92,54 +92,54 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
       )}
 
       {/* Traffic summary cards */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="panel-card p-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
+        <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
             今日流量（UTC）
           </p>
-          <p className="mt-2 text-2xl font-bold">
+          <p className="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">
             {formatBytes(t.today_uplink_bytes + t.today_downlink_bytes)}
           </p>
-          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <p className="mt-1 text-[11px] sm:text-xs" style={{ color: 'var(--text-muted)' }}>
             ↑ {formatBytes(t.today_uplink_bytes)} · ↓ {formatBytes(t.today_downlink_bytes)}
           </p>
         </div>
-        <div className="panel-card p-4">
+        <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
             本月流量
           </p>
-          <p className="mt-2 text-2xl font-bold" style={{ color: 'var(--accent-text)' }}>
+          <p className="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl" style={{ color: 'var(--accent-text)' }}>
             {formatBytes(t.month_uplink_bytes + t.month_downlink_bytes)}
           </p>
-          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <p className="mt-1 text-[11px] sm:text-xs" style={{ color: 'var(--text-muted)' }}>
             ↑ {formatBytes(t.month_uplink_bytes)} · ↓ {formatBytes(t.month_downlink_bytes)}
           </p>
         </div>
-        <div className="panel-card p-4">
+        <div className="panel-card col-span-2 p-3.5 sm:col-span-1 sm:p-4">
           <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
             历史总计
           </p>
-          <p className="mt-2 text-2xl font-bold">
+          <p className="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">
             {formatBytes(t.total_uplink_bytes + t.total_downlink_bytes)}
           </p>
-          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <p className="mt-1 text-[11px] sm:text-xs" style={{ color: 'var(--text-muted)' }}>
             已绑公钥 {me.public_keys.length} / {me.max_public_keys} · 可用节点 {me.enabled_nodes.length}
           </p>
         </div>
       </div>
 
       {/* Credentials & Encrypted Subscription */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="panel-card p-5">
-          <div className="flex items-center justify-between">
-            <div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="panel-card min-w-0 p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold">Xray 专属 UUID</h3>
               <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
                 通过 gRPC 自动同步至全部受支持入站，重置后旧 UUID 立刻失效
               </p>
             </div>
             <span
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
               style={{ backgroundColor: 'var(--ok-soft)', border: '1px solid var(--ok-border)', color: 'var(--ok)' }}
             >
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -147,14 +147,14 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
             </span>
           </div>
 
-          <div className="panel-subtle mt-4 flex items-center justify-between gap-2 px-3 py-2.5">
-            <code className="truncate text-xs" style={{ color: 'var(--accent-text)' }}>
+          <div className="panel-subtle mt-4 flex min-w-0 items-center justify-between gap-2 px-3 py-2">
+            <code className="min-w-0 flex-1 truncate text-xs" style={{ color: 'var(--accent-text)' }}>
               {me.user.xray_uuid}
             </code>
-            <CopyButton text={me.user.xray_uuid} />
+            <CopyButton text={me.user.xray_uuid} className="shrink-0" />
           </div>
 
-          <div className="mt-4 flex items-center justify-between">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
               {me.uuid_reset_cooldown_remaining_sec > 0
                 ? `冷却中：${me.uuid_reset_cooldown_remaining_sec} 秒后可再次重置`
@@ -172,16 +172,16 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
           </div>
         </div>
 
-        <div className="panel-card p-5">
-          <div className="flex items-center justify-between">
-            <div>
+        <div className="panel-card min-w-0 p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold">后量子加密节点订阅 URL</h3>
               <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
                 仅输出 age ASCII Armor 密文节点列表，无任何明文流量响应头
               </p>
             </div>
             <span
-              className="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              className="shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium"
               style={
                 hasKeys
                   ? { backgroundColor: 'var(--accent-soft)', border: '1px solid var(--accent-border)', color: 'var(--accent-text)' }
@@ -192,12 +192,12 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
             </span>
           </div>
 
-          <div className="panel-subtle mt-4 flex items-center justify-between gap-2 px-3 py-2.5">
-            <code className="truncate text-xs">{me.sub_url}</code>
-            <CopyButton text={me.sub_url} />
+          <div className="panel-subtle mt-4 flex min-w-0 items-center justify-between gap-2 px-3 py-2">
+            <code className="min-w-0 flex-1 truncate text-xs">{me.sub_url}</code>
+            <CopyButton text={me.sub_url} className="shrink-0" />
           </div>
 
-          <div className="mt-4 flex items-center justify-between">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
               URL 走 CF Access Bypass，由 256-bit 随机 Token 保护
             </span>
@@ -215,9 +215,9 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
       </div>
 
       {/* Mihomo proxy-providers snippet */}
-      <div className="panel-card p-5">
+      <div className="panel-card min-w-0 p-4 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h3 className="text-sm font-semibold">Mihomo proxy-providers 配置片段</h3>
             <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
               复制到你的 Mihomo 配置中，并将 <code style={{ color: 'var(--accent-text)' }}>age-secret-key</code> 替换为你本机保存的{' '}
@@ -226,18 +226,18 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
           </div>
           <CopyButton text={me.provider_snippet} label="复制 YAML 片段" />
         </div>
-        <pre className="panel-subtle overflow-x-auto p-4 text-xs leading-relaxed">
+        <pre className="panel-subtle max-w-full overflow-x-auto p-3 text-[11px] leading-relaxed sm:p-4 sm:text-xs">
           {me.provider_snippet}
         </pre>
       </div>
 
       {/* Traffic trend & available nodes */}
       <div className="grid gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <TrafficChart points={me.traffic_daily} title="近 30 天个人流量趋势（UTC）" />
         </div>
 
-        <div className="panel-card p-5">
+        <div className="panel-card min-w-0 p-4 sm:p-5">
           <div className="mb-3 flex items-center gap-2">
             <Server className="h-4 w-4" style={{ color: 'var(--accent-text)' }} />
             <h3 className="text-sm font-semibold">已启用节点清单（{me.enabled_nodes.length}）</h3>

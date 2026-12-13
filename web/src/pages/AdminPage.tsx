@@ -257,36 +257,36 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Top sub-navigation + Sync button */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
+        <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
           <button
             type="button"
             onClick={() => setSubTab('users')}
             style={subTabStyle(subTab === 'users')}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs"
           >
-            <Users className="h-3.5 w-3.5" />
-            用户与在线（{data.users.length}）
+            <Users className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">用户({data.users.length})</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('nodes')}
             style={subTabStyle(subTab === 'nodes')}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs"
           >
-            <Server className="h-3.5 w-3.5" />
-            Mihomo 节点模板（{data.nodes.length}）
+            <Server className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">模板({data.nodes.length})</span>
           </button>
           <button
             type="button"
             onClick={() => setSubTab('servers')}
             style={subTabStyle(subTab === 'servers')}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs"
           >
-            <Activity className="h-3.5 w-3.5" />
-            Xray 入站与审计（{data.discovered_inbounds.length}）
+            <Activity className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">入站({data.discovered_inbounds.length})</span>
           </button>
         </div>
 
@@ -294,7 +294,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           type="button"
           disabled={syncing}
           onClick={handleSyncNow}
-          className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs"
+          className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs sm:w-auto sm:py-2"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
           立即同步 Xray & 采集流量
@@ -302,9 +302,9 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
       </div>
 
       {/* Global Metrics Bar */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
         <div
-          className="panel-card p-4"
+          className="panel-card col-span-2 p-3.5 sm:col-span-1 sm:p-4"
           style={{ borderColor: 'var(--ok-border)', backgroundColor: 'var(--ok-soft)' }}
         >
           <div className="flex items-center justify-between">
@@ -313,7 +313,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
             </p>
             <Radio className="h-3.5 w-3.5" style={{ color: 'var(--ok)' }} />
           </div>
-          <p className="mt-1.5 text-xl font-bold" style={{ color: 'var(--ok)' }}>
+          <p className="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl" style={{ color: 'var(--ok)' }}>
             {online ? `${online.online_users_count} 人` : '—'}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -321,11 +321,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           </p>
         </div>
 
-        <div className="panel-card p-4">
+        <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             全站今日流量
           </p>
-          <p className="mt-1.5 text-xl font-bold">
+          <p className="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl">
             {formatBytes(gt.today_uplink_bytes + gt.today_downlink_bytes)}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -333,11 +333,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           </p>
         </div>
 
-        <div className="panel-card p-4">
+        <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             全站本月流量
           </p>
-          <p className="mt-1.5 text-xl font-bold" style={{ color: 'var(--accent-text)' }}>
+          <p className="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl" style={{ color: 'var(--accent-text)' }}>
             {formatBytes(gt.month_uplink_bytes + gt.month_downlink_bytes)}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -345,11 +345,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           </p>
         </div>
 
-        <div className="panel-card p-4">
+        <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             全站历史总流量
           </p>
-          <p className="mt-1.5 text-xl font-bold">
+          <p className="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl">
             {formatBytes(gt.total_uplink_bytes + gt.total_downlink_bytes)}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -357,11 +357,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           </p>
         </div>
 
-        <div className="panel-card p-4">
+        <div className="panel-card p-3.5 sm:p-4">
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             已发现 Xray 入站
           </p>
-          <p className="mt-1.5 text-xl font-bold" style={{ color: 'var(--ok)' }}>
+          <p className="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl" style={{ color: 'var(--ok)' }}>
             {data.discovered_inbounds.length} 个
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -470,10 +470,173 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           <TrafficChart points={data.global_traffic_daily} title="近 30 天全站流量趋势（UTC）" />
 
           <div className="panel-card overflow-hidden">
-            <div className="border-b px-5 py-3.5" style={{ borderColor: 'var(--border)' }}>
+            <div className="border-b px-4 py-3.5 sm:px-5" style={{ borderColor: 'var(--border)' }}>
               <h3 className="text-sm font-semibold">全部用户管理</h3>
             </div>
-            <div className="overflow-x-auto">
+
+            {/* Mobile & Tablet Cards (< lg) */}
+            <div className="divide-y lg:hidden" style={{ borderColor: 'var(--border)' }}>
+              {data.users.map((u) => {
+                const protectedAdmin = u.is_seed_admin || u.id === currentUserId
+                const ou = onlineByUserId.get(u.id)
+                return (
+                  <div key={u.id} className="space-y-3 p-4 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-semibold">{u.email}</span>
+                          {u.is_seed_admin ? (
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                            >
+                              种子超管
+                            </span>
+                          ) : u.role === 'admin' ? (
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                              style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
+                            >
+                              管理员
+                            </span>
+                          ) : null}
+                        </div>
+                        <code className="mt-1 block truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {u.xray_uuid}
+                        </code>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={
+                            u.enabled
+                              ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
+                              : { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
+                          }
+                        >
+                          {u.enabled ? '启用' : '禁用'}
+                        </span>
+                        {ou && ou.online_count > 0 ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                            style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--ok)' }} />
+                            {ou.online_count} IP
+                          </span>
+                        ) : (
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            离线
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="panel-subtle grid grid-cols-3 gap-2 p-2.5 text-[11px]">
+                      <div>
+                        <span className="block" style={{ color: 'var(--text-muted)' }}>
+                          公钥数
+                        </span>
+                        <span className="font-semibold">{u.public_key_count}</span>
+                      </div>
+                      <div>
+                        <span className="block" style={{ color: 'var(--text-muted)' }}>
+                          本月流量
+                        </span>
+                        <span className="font-semibold" style={{ color: 'var(--accent-text)' }}>
+                          {formatBytes(u.month_uplink_bytes + u.month_downlink_bytes)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block" style={{ color: 'var(--text-muted)' }}>
+                          累计流量
+                        </span>
+                        <span className="font-semibold">
+                          {formatBytes(u.total_uplink_bytes + u.total_downlink_bytes)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      最近登录：{formatDateTime(u.last_login_at)}
+                    </p>
+
+                    <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
+                      <button
+                        type="button"
+                        disabled={protectedAdmin && u.enabled}
+                        onClick={async () => {
+                          try {
+                            const res = await api.toggleUser(u.id, !u.enabled)
+                            onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
+                            await loadOverview()
+                          } catch (e) {
+                            onNotice(e instanceof Error ? e.message : '操作失败', 'err')
+                          }
+                        }}
+                        className="btn-secondary py-1.5 text-center text-xs sm:px-3"
+                      >
+                        {u.enabled ? '禁用账号' : '启用账号'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={protectedAdmin && u.role === 'admin'}
+                        onClick={async () => {
+                          const nextRole = u.role === 'admin' ? 'user' : 'admin'
+                          try {
+                            await api.setUserRole(u.id, nextRole)
+                            onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
+                            await loadOverview()
+                          } catch (e) {
+                            onNotice(e instanceof Error ? e.message : '操作失败', 'err')
+                          }
+                        }}
+                        className="btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
+                      >
+                        <Shield className="h-3 w-3" />
+                        {u.role === 'admin' ? '降级用户' : '设为管理'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`强制重置 ${u.email} 的 UUID？`)) return
+                          try {
+                            const res = await api.adminResetUserUUID(u.id)
+                            onNotice(res.sync_warning || `已重置 ${u.email} 的 UUID`, res.sync_warning ? 'warn' : 'ok')
+                            await loadOverview()
+                          } catch (e) {
+                            onNotice(e instanceof Error ? e.message : '重置失败', 'err')
+                          }
+                        }}
+                        className="btn-secondary py-1.5 text-center text-xs sm:px-3"
+                        style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
+                      >
+                        重置 UUID
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`强制重置 ${u.email} 的订阅链接 Token？`)) return
+                          try {
+                            await api.adminResetUserSubToken(u.id)
+                            onNotice(`已重置 ${u.email} 的订阅 Token`, 'ok')
+                            await loadOverview()
+                          } catch (e) {
+                            onNotice(e instanceof Error ? e.message : '重置失败', 'err')
+                          }
+                        }}
+                        className="btn-secondary py-1.5 text-center text-xs sm:px-3"
+                      >
+                        重置 Token
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* Desktop Table (>= lg) */}
+            <div className="hidden overflow-x-auto lg:block">
               <table className="w-full text-left text-xs">
                 <thead style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
                   <tr className="border-b" style={{ borderColor: 'var(--border)' }}>
@@ -637,10 +800,10 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
 
       {/* SubTab: Pure Mihomo Node Templates */}
       {subTab === 'nodes' && (
-        <div className="grid gap-6 lg:grid-cols-5">
+        <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
           {/* Left: Node templates CRUD */}
-          <div className="space-y-6 lg:col-span-3">
-            <div className="panel-card p-5">
+          <div className="min-w-0 space-y-4 sm:space-y-6 lg:col-span-3">
+            <div className="panel-card p-4 sm:p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold">Mihomo 节点配置模板</h3>
@@ -694,7 +857,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                         value={nodeForm.name}
                         onChange={(e) => setNodeForm({ ...nodeForm, name: e.target.value })}
                         placeholder="例如：JP-Tokyo-Reality（留空自动读取 YAML name）"
-                        className="panel-input w-full px-3 py-2 text-xs"
+                        className="panel-input w-full px-3 py-2 text-base sm:text-xs"
                       />
                     </div>
                     <div className="flex items-end gap-3">
@@ -706,7 +869,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                           type="number"
                           value={nodeForm.sort_order}
                           onChange={(e) => setNodeForm({ ...nodeForm, sort_order: Number(e.target.value) })}
-                          className="panel-input w-full px-2.5 py-2 text-xs"
+                          className="panel-input w-full px-2.5 py-2 text-base sm:text-xs"
                         />
                       </div>
                       <label className="mb-2 inline-flex items-center gap-1.5 text-xs">
@@ -729,7 +892,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                       rows={13}
                       value={nodeForm.mihomo_yaml_template}
                       onChange={(e) => setNodeForm({ ...nodeForm, mihomo_yaml_template: e.target.value })}
-                      className="panel-input w-full p-3 font-mono text-xs leading-relaxed"
+                      className="panel-input w-full p-3 font-mono text-base leading-relaxed sm:text-xs"
                     />
                   </div>
 
@@ -737,11 +900,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                     <button
                       type="button"
                       onClick={() => setShowNodeForm(false)}
-                      className="btn-secondary px-3 py-1.5 text-xs"
+                      className="btn-secondary flex-1 py-2 text-xs sm:flex-none sm:px-3 sm:py-1.5"
                     >
                       取消
                     </button>
-                    <button type="submit" className="btn-primary px-4 py-1.5 text-xs">
+                    <button type="submit" className="btn-primary flex-1 py-2 text-xs sm:flex-none sm:px-4 sm:py-1.5">
                       保存模板
                     </button>
                   </div>
@@ -753,11 +916,60 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                   className="rounded-lg border border-dashed py-8 text-center text-xs"
                   style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
                 >
-                  还没有配置节点模板。点击右上角「新增节点模板」或从右侧参考中一键导入。
+                  还没有配置节点模板。点击「新增节点模板」或从参考中一键导入。
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                <>
+                  {/* Mobile cards (< sm) */}
+                  <div className="space-y-2.5 sm:hidden">
+                    {data.nodes.map((n) => (
+                      <div key={n.id} className="panel-subtle space-y-2.5 p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-semibold">{n.name}</span>
+                            <span
+                              className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                            >
+                              {n.protocol || 'proxy'}
+                            </span>
+                          </div>
+                          <span
+                            className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={
+                              n.enabled
+                                ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
+                                : { backgroundColor: 'var(--surface)', color: 'var(--text-muted)' }
+                            }
+                          >
+                            {n.enabled ? '启用' : '停用'} · #{n.sort_order}
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditNode(n)}
+                            className="btn-secondary inline-flex flex-1 items-center justify-center gap-1 py-1.5 text-xs"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteNode(n)}
+                            className="btn-danger inline-flex flex-1 items-center justify-center gap-1 py-1.5 text-xs"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Tablet/Desktop table (>= sm) */}
+                  <div className="hidden overflow-x-auto sm:block">
+                    <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
                         <th className="py-2.5 pr-4 font-medium">节点名称</th>
@@ -817,15 +1029,16 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
-                </div>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
           </div>
 
           {/* Right: Mihomo Template Reference Panel */}
-          <div className="space-y-4 lg:col-span-2">
-            <div className="panel-card p-5">
+          <div className="min-w-0 space-y-4 lg:col-span-2">
+            <div className="panel-card p-4 sm:p-5">
               <div className="mb-3 flex items-center gap-2">
                 <BookOpen className="h-4 w-4" style={{ color: 'var(--accent-text)' }} />
                 <h3 className="text-sm font-semibold">Mihomo 节点模板配置参考</h3>
@@ -907,8 +1120,96 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                 暂未从 Xray gRPC 发现受支持的 vless / vmess 入站（请确认 Xray 已开启 HandlerService）
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+              <>
+                {/* Mobile inbound cards (< md) */}
+                <div className="space-y-2.5 md:hidden">
+                  {data.discovered_inbounds.map((ib) => {
+                    const rowKey = `${ib.server_id}:${ib.tag}`
+                    const isEditing = editingFlowKey === rowKey
+                    return (
+                      <div key={rowKey} className="panel-subtle space-y-2.5 p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-semibold" style={{ color: 'var(--accent-text)' }}>
+                              {ib.tag}
+                            </span>
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                              style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
+                            >
+                              {ib.protocol}
+                            </span>
+                          </div>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {ib.server_name}
+                          </span>
+                        </div>
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <input
+                              value={editingFlowVal}
+                              onChange={(e) => setEditingFlowVal(e.target.value)}
+                              placeholder="留空或 xtls-rprx-vision"
+                              className="panel-input w-full px-2.5 py-1.5 font-mono text-base sm:text-xs"
+                            />
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingFlowVal('xtls-rprx-vision')}
+                                className="btn-secondary px-2.5 py-1 text-[11px]"
+                              >
+                                Vision
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingFlowVal('')}
+                                className="btn-secondary px-2.5 py-1 text-[11px]"
+                              >
+                                清空
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveInboundFlow(ib)}
+                                className="btn-primary ml-auto px-3 py-1 text-[11px]"
+                              >
+                                保存
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingFlowKey(null)}
+                                className="btn-secondary px-2.5 py-1 text-[11px]"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              Flow：<code style={{ color: ib.flow ? 'var(--text)' : 'var(--text-muted)' }}>{ib.flow || '（空）'}</code>
+                            </span>
+                            {ib.protocol === 'vless' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingFlowKey(rowKey)
+                                  setEditingFlowVal(ib.flow || '')
+                                }}
+                                className="btn-secondary px-2.5 py-1 text-[11px]"
+                              >
+                                设置 Flow
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {/* Desktop inbound table (>= md) */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
                       <th className="py-2 pr-4 font-medium">服务器</th>
@@ -1005,21 +1306,63 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                       )
                     })}
                   </tbody>
-                </table>
-              </div>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
           {/* Inbound Traffic */}
-          <div className="panel-card p-5">
+          <div className="panel-card p-4 sm:p-5">
             <h3 className="mb-3 text-sm font-semibold">各 Inbound 入站流量统计</h3>
             {data.inbound_traffic.length === 0 ? (
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 暂无入站流量数据
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+              <>
+                <div className="space-y-2.5 md:hidden">
+                  {data.inbound_traffic.map((item) => (
+                    <div key={`${item.server_id}-${item.inbound_tag}`} className="panel-subtle space-y-2 p-3 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono font-semibold" style={{ color: 'var(--accent-text)' }}>
+                          {item.inbound_tag}
+                        </span>
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {item.server_name}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-[11px]">
+                        <div>
+                          <span className="block" style={{ color: 'var(--text-muted)' }}>
+                            今日
+                          </span>
+                          <span className="font-semibold">
+                            {formatBytes(item.today_uplink_bytes + item.today_downlink_bytes)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block" style={{ color: 'var(--text-muted)' }}>
+                            本月
+                          </span>
+                          <span className="font-semibold" style={{ color: 'var(--accent-text)' }}>
+                            {formatBytes(item.month_uplink_bytes + item.month_downlink_bytes)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block" style={{ color: 'var(--text-muted)' }}>
+                            累计
+                          </span>
+                          <span className="font-semibold">
+                            {formatBytes(item.total_uplink_bytes + item.total_downlink_bytes)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
                       <th className="py-2 pr-4 font-medium">服务器</th>
@@ -1048,8 +1391,9 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                       </tr>
                     ))}
                   </tbody>
-                </table>
-              </div>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
@@ -1221,9 +1565,33 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           </div>
 
           {/* Audit Logs */}
-          <div className="panel-card p-5">
+          <div className="panel-card p-4 sm:p-5">
             <h3 className="mb-3 text-sm font-semibold">最近操作审计日志</h3>
-            <div className="overflow-x-auto">
+
+            <div className="space-y-2 md:hidden">
+              {data.audit_logs.map((l) => (
+                <div key={l.id} className="panel-subtle space-y-1 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-mono font-semibold" style={{ color: 'var(--accent-text)' }}>
+                      {l.action}
+                    </span>
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {formatDateTime(l.created_at)}
+                    </span>
+                  </div>
+                  <p className="truncate text-[11px]">
+                    {l.actor_email} → {l.target}
+                  </p>
+                  {l.detail && (
+                    <p className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {l.detail}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>

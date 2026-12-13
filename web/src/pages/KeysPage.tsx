@@ -55,19 +55,19 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
   const verifyCmd = `curl -fsSL "${me.sub_url}" | mihomo age decrypt "AGE-SECRET-KEY-PQ-1..." - -`
 
   return (
-    <div className="grid gap-6 lg:grid-cols-5">
+    <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
       {/* Left: Key Management */}
-      <div className="space-y-6 lg:col-span-3">
-        <div className="panel-card p-5">
-          <div className="mb-4 flex items-center justify-between">
+      <div className="min-w-0 space-y-4 sm:space-y-6 lg:col-span-3">
+        <div className="panel-card p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4" style={{ color: 'var(--accent-text)' }} />
-              <h2 className="text-base font-semibold">
+              <KeyRound className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+              <h2 className="text-sm font-semibold sm:text-base">
                 绑定后量子设备公钥（{me.public_keys.length} / {me.max_public_keys}）
               </h2>
             </div>
             <span
-              className="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
               style={{ backgroundColor: 'var(--accent-soft)', border: '1px solid var(--accent-border)', color: 'var(--accent-text)' }}
             >
               强制 mlkem768-x25519
@@ -85,7 +85,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                 onChange={(e) => setLabel(e.target.value)}
                 maxLength={48}
                 placeholder="例如：MacBook Pro / iPhone / OpenWrt 软路由"
-                className="panel-input w-full px-3 py-2 text-sm"
+                className="panel-input w-full px-3 py-2 text-base sm:text-sm"
               />
             </div>
 
@@ -98,7 +98,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                 value={pubKey}
                 onChange={(e) => setPubKey(e.target.value)}
                 placeholder="age1pq1..."
-                className="panel-input w-full px-3 py-2 font-mono text-xs"
+                className="panel-input w-full px-3 py-2 font-mono text-base sm:text-xs"
                 style={
                   looksLikeSecret
                     ? { borderColor: 'var(--danger)' }
@@ -146,7 +146,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
               <button
                 type="submit"
                 disabled={!canSubmit || me.public_keys.length >= me.max_public_keys}
-                className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs"
+                className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:w-auto sm:py-2"
               >
                 <Plus className="h-4 w-4" />
                 {submitting ? '校验并绑定中...' : '添加设备公钥'}
@@ -156,24 +156,24 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
         </div>
 
         {/* Key list */}
-        <div className="panel-card p-5">
+        <div className="panel-card p-4 sm:p-5">
           <h3 className="mb-3 text-sm font-semibold">已绑定的设备公钥</h3>
           {me.public_keys.length === 0 ? (
             <p
               className="rounded-lg border border-dashed py-8 text-center text-xs"
               style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
             >
-              还没有绑定任何设备公钥。请按右侧引导在本地生成密钥后粘贴公钥。
+              还没有绑定任何设备公钥。请按引导在本地生成密钥后粘贴公钥。
             </p>
           ) : (
             <div className="space-y-3">
               {me.public_keys.map((k) => (
                 <div
                   key={k.id}
-                  className="panel-subtle flex flex-col gap-2 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  className="panel-subtle flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="text-sm font-medium">{k.label}</span>
                       <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         绑定于 {formatDateTime(k.created_at)}
@@ -184,11 +184,11 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                     </code>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <CopyButton text={k.public_key} />
+                    <CopyButton text={k.public_key} className="flex-1 justify-center sm:flex-none" />
                     <button
                       type="button"
                       onClick={() => handleDelete(k.id, k.label)}
-                      className="btn-danger inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
+                      className="btn-danger inline-flex flex-1 items-center justify-center gap-1 px-2.5 py-1.5 text-xs sm:flex-none"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       删除
@@ -202,8 +202,8 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
       </div>
 
       {/* Right: Guide */}
-      <div className="space-y-4 lg:col-span-2">
-        <div className="panel-card p-5">
+      <div className="min-w-0 space-y-4 lg:col-span-2">
+        <div className="panel-card p-4 sm:p-5">
           <div className="mb-3 flex items-center gap-2">
             <BookOpen className="h-4 w-4" style={{ color: 'var(--accent-text)' }} />
             <h3 className="text-sm font-semibold">后量子密钥生成与 Mihomo 使用引导</h3>

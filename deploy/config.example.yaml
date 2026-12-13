@@ -11,14 +11,12 @@ admin_emails:
 cf_access_team_domain: "your-team.cloudflareaccess.com"
 cf_access_audience: "your-cf-access-application-aud-tag"
 
-# 可选（强烈推荐）：Cloudflare Access Service Token（用于保护 /sub/* 边缘鉴权）
-# 配置后：
-#   1. 面板生成的 Mihomo YAML 会自动填充 CF-Access-Client-Id / CF-Access-Client-Secret
-#   2. 生产模式下 /sub/{token} 同步校验 Cloudflare 注入的 Service Token JWT（common_name 匹配）
+# 可选（强烈推荐）：Cloudflare Access Service Token（仅用于保护 /sub/* 边缘鉴权）
+# 推荐在 Cloudflare Zero Trust 为 panel.example.com/sub/* 创建独立的第二个 Access Application（Action = Service Auth），
+# 并将其 AUD 填入 sub_cf_access_audience，确保即使 Service Token 泄露也无法访问面板页面与 /healthz：
 # sub_cf_client_id: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.access"
 # sub_cf_client_secret: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-# 若 /sub/* 使用独立的第二个 Access Application，填入其 AUD；复用同一个 Application 则留空
-# sub_cf_access_audience: ""
+# sub_cf_access_audience: "your-sub-application-aud-tag"  # 若与面板复用同一个 Application 则可留空
 
 # 本机 Xray-core gRPC API 地址（首次启动初始化默认 local 服务器）
 default_xray_grpc_addr: "127.0.0.1:10085"

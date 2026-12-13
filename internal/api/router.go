@@ -192,7 +192,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.Handler {
 }
 
 func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRemote(r.RemoteAddr) {
+	if !isLoopbackRemote(r.RemoteAddr) || isProxiedRequest(r) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -206,6 +206,13 @@ func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
 	rep := s.xrayMgr.SyncAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), nil, "xray_resync", "internal_hook", "triggered via loopback hook")
 	writeJSON(w, http.StatusOK, rep)
+}
+
+func isProxiedRequest(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
+		strings.TrimSpace(r.Header.Get("Cf-Ray")) != "" ||
+		strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != ""
 }
 
 func (s *Server) spaHandler() http.Handler {

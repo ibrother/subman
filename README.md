@@ -146,16 +146,20 @@ export DB_PATH="./data/dev.db"
 1. **Cloudflare Tunnel**：将公网域名（例如 `panel.example.com`）指向本机 `http://127.0.0.1:8080`。
 2. **创建 Service Token（用于 Mihomo 拉取订阅，推荐选 `Non-expiring` 永不过期）**：
    - 在 Cloudflare Zero Trust → **Access → Service Auth → Service Tokens** 创建一个 Token，保存 `Client ID` 和 `Client Secret`。
-3. **Access Application（推荐单应用搞定，也支持拆分两个应用）**：
+3. **Access Application #1（保护面板，仅人类白名单，不挂 Service Token）**：
    - **Domain**：`panel.example.com`
-   - **Policy #1（人类登录面板）**：Action = `Allow`，Include 选择白名单邮箱（Email OTP）或 GitHub 登录邮箱。
-   - **Policy #2（Mihomo 拉取 `/sub/*`）**：Action = `Service Auth`，Include 选择上面创建的 Service Token。
-   - 复制该 Application 的 **Audience (AUD) Tag** 填入 `cf_access_audience`，Team Domain 填入 `cf_access_team_domain`，并将 Service Token 填入 `sub_cf_client_id` 与 `sub_cf_client_secret`。
-   - **安全机制说明**：
+   - **Policy**：Action = `Allow`，Include 选择白名单邮箱（Email OTP）或 GitHub 登录邮箱。
+   - 复制该 Application 的 **Audience (AUD) Tag** 填入 `cf_access_audience`，Team Domain 填入 `cf_access_team_domain`。
+4. **Access Application #2（保护 `/sub/*`，仅挂 Service Token，推荐）**：
+   - **Domain**：`panel.example.com`，**Path**：`sub/*`
+   - **Policy**：Action = `Service Auth`，Include 选择第 2 步创建的 Service Token。
+   - 复制该 Application 的 **Audience (AUD) Tag** 填入 `sub_cf_access_audience`，并将 Service Token 填入 `sub_cf_client_id` 与 `sub_cf_client_secret`。
+   - **为什么推荐拆成 2 个 Application（零暴露面）**：
      - 未携带合法 Service Token 的外部请求在 **Cloudflare 边缘直接被拦下（403）**，连源站都碰不到；
-     - Cloudflare 边缘会消费 `CF-Access-Client-Secret` 并向源站注入带签名的 `Cf-Access-Jwt-Assertion`（`common_name = Client ID`），`subman` 在 `/sub/{token}` 校验该 Service Token JWT，且面板登录接口 `/api/*` 强制要求 JWT 含人类 `email` 声明，Service Token 无法访问面板 API；
+     - Service Token 权限被严格锁定在 `/sub/*`：即使 Service Token 泄露，对方也**完全无法触达 `/`（前端静态页面）、`/healthz` 或 `/api/*`**；
+     - Cloudflare 边缘会消费 `CF-Access-Client-Secret` 并向源站注入带签名的 `Cf-Access-Jwt-Assertion`（`common_name = Client ID`），`subman` 在 `/sub/{token}` 校验该 Service Token JWT；同时面板 `/api/*` 强制校验人类 `email` 声明，`/internal/resync` 拒绝所有带 `Cf-Ray` / `CF-Connecting-IP` / `X-Forwarded-For` 的代理请求；
      - 面板自动把 `CF-Access-Client-Id` / `CF-Access-Client-Secret` 填进 Mihomo YAML 片段，用户所有已绑定的 `age1pq1...` 设备公钥均可直接解密。
-   - *（可选：如果你希望把 `/sub/*` 拆成独立的第二个 Access Application，可将该应用的 AUD 填入 `sub_cf_access_audience`；不配 Service Token 时也兼容 `sub/*` Bypass 模式。）*
+   - *（不配 Service Token 时也兼容 `sub/*` Bypass 模式；若希望单 Application 省事也可留空 `sub_cf_access_audience` 复用面板 AUD。）*
 
 ## 3. systemd 部署（源码手工安装）
 

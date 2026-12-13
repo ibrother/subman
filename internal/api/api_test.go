@@ -188,7 +188,7 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		t.Fatalf("expected 403 protecting seed admin disable, got %d", rec.Code)
 	}
 
-	// 7. Internal resync rejects non-loopback and wrong secret, allows loopback + right secret.
+	// 7. Internal resync rejects non-loopback, proxied/CF Tunnel requests, and wrong secret; allows direct loopback + right secret.
 	req = httptest.NewRequest(http.MethodPost, "/internal/resync", nil)
 	req.RemoteAddr = "203.0.113.5:12345"
 	req.Header.Set("X-Internal-Secret", "hook-secret")
@@ -196,6 +196,22 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for non-loopback internal hook, got %d", rec.Code)
+	}
+
+	for _, hdr := range [][2]string{
+		{"Cf-Ray", "89abcdef01234567-LAX"},
+		{"CF-Connecting-IP", "203.0.113.9"},
+		{"X-Forwarded-For", "203.0.113.9"},
+	} {
+		req = httptest.NewRequest(http.MethodPost, "/internal/resync", nil)
+		req.RemoteAddr = "127.0.0.1:43210"
+		req.Header.Set("X-Internal-Secret", "hook-secret")
+		req.Header.Set(hdr[0], hdr[1])
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for proxied internal hook (%s), got %d", hdr[0], rec.Code)
+		}
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/internal/resync", nil)

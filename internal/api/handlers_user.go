@@ -90,6 +90,9 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"traffic_daily":                    daily,
 		"enabled_nodes":                    pubNodes,
 		"dev_auth_enabled":                 s.cfg.DevAuthEnabled(),
+		"app_version":                      s.build.Version,
+		"app_commit":                       s.build.Commit,
+		"github_url":                       s.build.GitHubURL,
 	})
 }
 

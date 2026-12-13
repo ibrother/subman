@@ -18,6 +18,7 @@ type Client interface {
 	GetInboundUsers(ctx context.Context, inboundTag string) ([]InboundUser, error)
 	ListInbounds(ctx context.Context) ([]InboundInfo, error)
 	QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error)
+	GetSysStats(ctx context.Context) (SysStats, error)
 	GetStatsOnline(ctx context.Context, name string) (int64, error)
 	GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error)
 	Close() error
@@ -106,6 +107,17 @@ func (c *GRPCClient) QueryStats(ctx context.Context, pattern string, reset bool)
 		return nil, err
 	}
 	return decodeQueryStatsResponse(resp.data)
+}
+
+func (c *GRPCClient) GetSysStats(ctx context.Context) (SysStats, error) {
+	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	if err := c.conn.Invoke(ctx, MethodGetSysStats, &rawMessage{}, &resp, grpc.ForceCodec(rawProtoCodec{})); err != nil {
+		return SysStats{}, err
+	}
+	return decodeSysStatsResponse(resp.data)
 }
 
 func (c *GRPCClient) GetStatsOnline(ctx context.Context, name string) (int64, error) {

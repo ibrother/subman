@@ -50,6 +50,9 @@ export interface MeResponse {
   traffic_daily: DailyTrafficPoint[]
   enabled_nodes: PublicNodeInfo[]
   dev_auth_enabled: boolean
+  app_version: string
+  app_commit: string
+  github_url: string
 }
 
 export interface ServerInfo {
@@ -128,8 +131,27 @@ export interface NodePreset {
   template: string
 }
 
+export interface ServerRuntimeInfo {
+  server_id: number
+  xray_version: string
+  version_note?: string
+  uptime_sec: number
+  alloc_bytes: number
+  num_goroutine: number
+}
+
+export interface LatestReleaseInfo {
+  version: string
+  url: string
+  published_at?: string
+  checked_at?: string
+  error?: string
+}
+
 export interface AdminOverviewResponse {
   servers: ServerInfo[]
+  server_runtime: Record<string, ServerRuntimeInfo>
+  xray_latest_release: LatestReleaseInfo
   nodes: AdminNode[]
   users: UserAdminView[]
   global_traffic_totals: TrafficTotals
@@ -284,4 +306,15 @@ export function formatDateTime(iso: string | null): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+export function formatUptime(seconds: number): string {
+  if (!seconds || seconds <= 0) return '—'
+  const d = Math.floor(seconds / 86400)
+  const h = Math.floor((seconds % 86400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  if (d > 0) return `${d}d ${h}h ${m}m`
+  if (h > 0) return `${h}h ${m}m`
+  if (m > 0) return `${m}m`
+  return `${seconds}s`
 }

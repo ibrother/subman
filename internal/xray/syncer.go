@@ -62,6 +62,7 @@ type Manager struct {
 	dial          func(addr string) (Client, error)
 	syncInterval  time.Duration
 	statsInterval time.Duration
+	versions      *VersionTracker
 	logger        *slog.Logger
 
 	mu      sync.Mutex
@@ -77,9 +78,49 @@ func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logg
 		dial:          DialGRPC,
 		syncInterval:  syncInterval,
 		statsInterval: statsInterval,
+		versions:      NewVersionTracker(""),
 		logger:        logger,
 		clients:       make(map[string]Client),
 	}
+}
+
+func (m *Manager) SetXrayBinPath(binPath string) {
+	m.versions = NewVersionTracker(binPath)
+}
+
+func (m *Manager) GetLatestXrayRelease(ctx context.Context) LatestReleaseInfo {
+	return m.versions.GetLatestRelease(ctx)
+}
+
+// ListServerRuntimeInfo collects local xray-core version (for loopback servers) and gRPC GetSysStats.
+func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server) map[int64]ServerRuntimeInfo {
+	out := make(map[int64]ServerRuntimeInfo, len(servers))
+
+	for _, sv := range servers {
+		info := ServerRuntimeInfo{ServerID: sv.ID}
+		if IsLoopbackAddr(sv.GRPCAddr) {
+			ver, note := m.versions.DetectLocalVersion(ctx)
+			info.XrayVersion = ver
+			info.VersionNote = note
+		} else {
+			info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
+		}
+
+		if sv.Enabled {
+			m.mu.Lock()
+			client, err := m.getClientLocked(sv.GRPCAddr)
+			m.mu.Unlock()
+			if err == nil {
+				if sys, err := client.GetSysStats(ctx); err == nil {
+					info.UptimeSec = sys.UptimeSec
+					info.AllocBytes = sys.AllocBytes
+					info.NumGoroutine = sys.NumGoroutine
+				}
+			}
+		}
+		out[sv.ID] = info
+	}
+	return out
 }
 
 func (m *Manager) Close() {

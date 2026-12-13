@@ -69,6 +69,9 @@ func main() {
 	}
 
 	xrayMgr := xray.NewManager(store, cfg.XraySyncInterval, cfg.XrayStatsInterval, logger)
+	if cfg.XrayBinPath != "" {
+		xrayMgr.SetXrayBinPath(cfg.XrayBinPath)
+	}
 	defer xrayMgr.Close()
 	xrayMgr.Start(ctx)
 
@@ -78,7 +81,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	apiServer := api.NewServer(cfg, store, xrayMgr, distFS, logger)
+	apiServer := api.NewServer(cfg, store, xrayMgr, distFS, api.BuildInfo{
+		Version:   version,
+		Commit:    commit,
+		GitHubURL: "https://github.com/ibrother/subman",
+	}, logger)
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           apiServer.Handler(),

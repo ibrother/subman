@@ -18,6 +18,7 @@ const (
 	MethodGetInboundUsers      = "/xray.app.proxyman.command.HandlerService/GetInboundUsers"
 	MethodListInbounds         = "/xray.app.proxyman.command.HandlerService/ListInbounds"
 	MethodQueryStats           = "/xray.app.stats.command.StatsService/QueryStats"
+	MethodGetSysStats          = "/xray.app.stats.command.StatsService/GetSysStats"
 	MethodGetStatsOnline       = "/xray.app.stats.command.StatsService/GetStatsOnline"
 	MethodGetStatsOnlineIPList = "/xray.app.stats.command.StatsService/GetStatsOnlineIpList"
 )
@@ -65,6 +66,12 @@ type InboundInfo struct {
 type StatEntry struct {
 	Name  string
 	Value int64
+}
+
+type SysStats struct {
+	NumGoroutine uint32 `json:"num_goroutine"`
+	AllocBytes   uint64 `json:"alloc_bytes"`
+	UptimeSec    uint32 `json:"uptime_sec"`
 }
 
 func appendStringField(b []byte, num protowire.Number, s string) []byte {
@@ -563,4 +570,37 @@ func decodeGetStatsOnlineIPListResponse(b []byte) (map[string]int64, error) {
 		}
 	}
 	return ips, nil
+}
+
+func decodeSysStatsResponse(b []byte) (SysStats, error) {
+	var s SysStats
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return s, protowire.ParseError(n)
+		}
+		b = b[n:]
+		if typ == protowire.VarintType {
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return s, protowire.ParseError(m)
+			}
+			switch num {
+			case 1:
+				s.NumGoroutine = uint32(v)
+			case 3:
+				s.AllocBytes = v
+			case 10:
+				s.UptimeSec = uint32(v)
+			}
+			b = b[m:]
+		} else {
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return s, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return s, nil
 }

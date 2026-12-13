@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Edit3,
+  ExternalLink,
   Plus,
   Radio,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   DiscoveredInbound,
   formatBytes,
   formatDateTime,
+  formatUptime,
   NodePreset,
   OnlineSnapshot,
   OnlineUser,
@@ -1053,9 +1055,30 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
 
           {/* Xray Servers */}
           <div className="panel-card p-5">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold">Xray gRPC 服务器列表（预留多 VPS 扩展）</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold">Xray gRPC 服务器列表（预留多 VPS 扩展）</h3>
+                  {data.xray_latest_release?.version ? (
+                    <a
+                      href={data.xray_latest_release.url || 'https://github.com/XTLS/Xray-core/releases/latest'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium transition hover:opacity-85"
+                      style={{ backgroundColor: 'var(--accent-soft)', border: '1px solid var(--accent-border)', color: 'var(--accent-text)' }}
+                    >
+                      Xray-core GitHub 最新：{data.xray_latest_release.version}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : data.xray_latest_release?.error ? (
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px]"
+                      style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}
+                    >
+                      GitHub 最新版暂不可查：{data.xray_latest_release.error}
+                    </span>
+                  ) : null}
+                </div>
                 <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
                   单机模式默认连接 127.0.0.1:10085；后续新增海外 VPS 时可直接添加内网 gRPC 地址
                 </p>
@@ -1110,44 +1133,90 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
             )}
 
             <div className="space-y-3">
-              {data.servers.map((sv) => (
-                <div
-                  key={sv.id}
-                  className="panel-subtle flex flex-wrap items-center justify-between gap-3 p-3.5 text-xs"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold">{sv.name}</span>
-                      <code style={{ color: 'var(--accent-text)' }}>{sv.grpc_addr}</code>
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                        style={
-                          !sv.enabled
-                            ? { backgroundColor: 'var(--surface)', color: 'var(--text-muted)' }
-                            : sv.last_error
-                              ? { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
-                              : sv.last_seen_at
-                                ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
-                                : { backgroundColor: 'var(--warn-soft)', color: 'var(--warn)' }
-                        }
-                      >
-                        {!sv.enabled ? '已停用' : sv.last_error ? '异常' : sv.last_seen_at ? '正常' : '待探测'}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      最近健康时间：{formatDateTime(sv.last_seen_at)}
-                      {sv.last_error ? ` · 错误：${sv.last_error}` : ''}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openEditServer(sv)}
-                    className="btn-secondary px-2.5 py-1 text-[11px]"
+              {data.servers.map((sv) => {
+                const rt = data.server_runtime?.[String(sv.id)]
+                const curVer = rt?.xray_version || ''
+                const latestVer = data.xray_latest_release?.version || ''
+                const isUpToDate =
+                  curVer !== '' && latestVer !== '' && curVer.toLowerCase() === latestVer.toLowerCase()
+                const hasUpdate =
+                  curVer !== '' && latestVer !== '' && curVer.toLowerCase() !== latestVer.toLowerCase()
+
+                return (
+                  <div
+                    key={sv.id}
+                    className="panel-subtle flex flex-wrap items-center justify-between gap-3 p-3.5 text-xs"
                   >
-                    编辑
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{sv.name}</span>
+                        <code style={{ color: 'var(--accent-text)' }}>{sv.grpc_addr}</code>
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={
+                            !sv.enabled
+                              ? { backgroundColor: 'var(--surface)', color: 'var(--text-muted)' }
+                              : sv.last_error
+                                ? { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
+                                : sv.last_seen_at
+                                  ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
+                                  : { backgroundColor: 'var(--warn-soft)', color: 'var(--warn)' }
+                          }
+                        >
+                          {!sv.enabled ? '已停用' : sv.last_error ? '异常' : sv.last_seen_at ? '正常' : '待探测'}
+                        </span>
+
+                        {curVer ? (
+                          <span
+                            className="rounded px-2 py-0.5 font-mono text-[10px] font-medium"
+                            style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+                          >
+                            Xray {curVer}
+                          </span>
+                        ) : rt?.version_note ? (
+                          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            {rt.version_note}
+                          </span>
+                        ) : null}
+
+                        {isUpToDate && (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
+                          >
+                            已是最新
+                          </span>
+                        )}
+                        {hasUpdate && (
+                          <a
+                            href={data.xray_latest_release.url || 'https://github.com/XTLS/Xray-core/releases/latest'}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-85"
+                            style={{ backgroundColor: 'var(--warn-soft)', border: '1px solid var(--warn-border)', color: 'var(--warn)' }}
+                          >
+                            可更新至 {latestVer}
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        最近健康时间：{formatDateTime(sv.last_seen_at)}
+                        {rt && rt.uptime_sec > 0 ? ` · 运行时长：${formatUptime(rt.uptime_sec)}` : ''}
+                        {rt && rt.alloc_bytes > 0 ? ` · 内存：${formatBytes(rt.alloc_bytes)}` : ''}
+                        {sv.last_error ? ` · 错误：${sv.last_error}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openEditServer(sv)}
+                      className="btn-secondary px-2.5 py-1 text-[11px]"
+                    >
+                      编辑
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           </div>
 

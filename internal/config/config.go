@@ -22,6 +22,7 @@ type Config struct {
 	DevAuthEmail           string        `yaml:"dev_auth_email"`
 	AllowInsecureDevListen bool          `yaml:"allow_insecure_dev_listen"`
 	DefaultXrayGRPCAddr    string        `yaml:"default_xray_grpc_addr"`
+	XrayBinPath            string        `yaml:"xray_bin_path"`
 	InternalResyncSecret   string        `yaml:"internal_resync_secret"`
 	MaxPublicKeysPerUser   int           `yaml:"max_public_keys_per_user"`
 	UUIDResetCooldown      time.Duration `yaml:"uuid_reset_cooldown"`
@@ -61,6 +62,7 @@ func Load() (Config, error) {
 	applyEnvString(&cfg.CFAccessAudience, "CF_ACCESS_AUDIENCE")
 	applyEnvString(&cfg.DevAuthEmail, "DEV_AUTH_EMAIL")
 	applyEnvString(&cfg.DefaultXrayGRPCAddr, "DEFAULT_XRAY_GRPC_ADDR")
+	applyEnvString(&cfg.XrayBinPath, "XRAY_BIN_PATH")
 	applyEnvString(&cfg.InternalResyncSecret, "INTERNAL_RESYNC_SECRET")
 
 	if raw := strings.TrimSpace(os.Getenv("ADMIN_EMAILS")); raw != "" {

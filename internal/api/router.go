@@ -21,18 +21,31 @@ import (
 	"subman/internal/xray"
 )
 
+type BuildInfo struct {
+	Version   string
+	Commit    string
+	GitHubURL string
+}
+
 type Server struct {
 	cfg      config.Config
 	store    *db.Store
 	xrayMgr  *xray.Manager
 	verifier *auth.Verifier
 	webFS    fs.FS
+	build    BuildInfo
 	logger   *slog.Logger
 }
 
-func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS fs.FS, logger *slog.Logger) *Server {
+func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS fs.FS, build BuildInfo, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if strings.TrimSpace(build.Version) == "" {
+		build.Version = "dev"
+	}
+	if strings.TrimSpace(build.GitHubURL) == "" {
+		build.GitHubURL = "https://github.com/ibrother/subman"
 	}
 	var verifier *auth.Verifier
 	if !cfg.DevAuthEnabled() {
@@ -44,6 +57,7 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		xrayMgr:  xrayMgr,
 		verifier: verifier,
 		webFS:    webFS,
+		build:    build,
 		logger:   logger,
 	}
 }

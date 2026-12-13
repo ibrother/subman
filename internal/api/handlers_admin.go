@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"subman/internal/crypto"
 	"subman/internal/db"
@@ -187,23 +189,34 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 
 	var discoveredInbounds []xray.DiscoveredInbound
 	var discoveredErrs []string
+	var serverRuntime map[int64]xray.ServerRuntimeInfo
+	var latestXray xray.LatestReleaseInfo
 	if s.xrayMgr != nil {
 		discoveredInbounds, discoveredErrs = s.xrayMgr.ListDiscoveredInbounds(ctx)
+		serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers)
+		relCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		latestXray = s.xrayMgr.GetLatestXrayRelease(relCtx)
+		cancel()
 	}
 	if discoveredInbounds == nil {
 		discoveredInbounds = []xray.DiscoveredInbound{}
 	}
+	if serverRuntime == nil {
+		serverRuntime = map[int64]xray.ServerRuntimeInfo{}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers":                   servers,
-		"nodes":                     nodes,
-		"users":                     users,
-		"global_traffic_totals":     globalTotals,
-		"global_traffic_daily":      globalDaily,
-		"inbound_traffic":           inboundTraffic,
-		"audit_logs":                auditLogs,
-		"node_presets":              defaultNodePresets,
-		"discovered_inbounds":       discoveredInbounds,
+		"servers":                    servers,
+		"server_runtime":             serverRuntime,
+		"xray_latest_release":        latestXray,
+		"nodes":                      nodes,
+		"users":                      users,
+		"global_traffic_totals":      globalTotals,
+		"global_traffic_daily":       globalDaily,
+		"inbound_traffic":            inboundTraffic,
+		"audit_logs":                 auditLogs,
+		"node_presets":               defaultNodePresets,
+		"discovered_inbounds":        discoveredInbounds,
 		"discovered_inbounds_errors": discoveredErrs,
 	})
 }

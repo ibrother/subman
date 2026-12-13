@@ -39,7 +39,7 @@ func setupTestAPI(t *testing.T) (*Server, *db.Store) {
 	mgr := xray.NewManager(st, time.Minute, time.Minute, nil)
 	t.Cleanup(mgr.Close)
 
-	srv := NewServer(cfg, st, mgr, nil, nil)
+	srv := NewServer(cfg, st, mgr, nil, BuildInfo{Version: "0.1.3-test", Commit: "abc1234"}, nil)
 	return srv, st
 }
 

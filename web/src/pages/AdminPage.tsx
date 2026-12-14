@@ -96,8 +96,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
 
   useEffect(() => {
     void loadOverview()
-    void loadOnline()
-  }, [loadOverview, loadOnline])
+  }, [loadOverview])
 
   // Real-time SSE stream with Page Visibility pause/resume (zero polling when tab is hidden or toggled off)
   useEffect(() => {

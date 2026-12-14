@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -222,4 +223,86 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for loopback internal hook, got %d", rec.Code)
 	}
+}
+
+func TestAdminOnlineSSEStream(t *testing.T) {
+	srv, _ := setupTestAPI(t)
+	defer srv.Close()
+
+	// Replace hub fetch with a fast deterministic mock so test doesn't wait on fake gRPC dial.
+	srv.onlineHub = newOnlineHub(func(ctx context.Context) xray.OnlineSnapshot {
+		return xray.OnlineSnapshot{
+			Timestamp: time.Now().UTC(),
+			Users: []xray.OnlineUser{
+				{
+					UserID:      2,
+					Email:       "alice@example.com",
+					OnlineCount: 1,
+					IPs: []xray.OnlineIP{
+						{IP: "203.0.113.10", ServerID: 1, ServerName: "local", LastSeenAt: time.Now().Unix()},
+					},
+				},
+			},
+		}
+	}, 50*time.Millisecond)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Non-admin MUST receive 403 Forbidden.
+	reqNonAdmin, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/admin/online/stream", nil)
+	reqNonAdmin.Header.Set("X-Dev-User-Email", "alice@example.com")
+	respNonAdmin, err := http.DefaultClient.Do(reqNonAdmin)
+	if err != nil {
+		t.Fatalf("non-admin stream request: %v", err)
+	}
+	_ = respNonAdmin.Body.Close()
+	if respNonAdmin.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin SSE stream, got %d", respNonAdmin.StatusCode)
+	}
+
+	// 2. Admin receives live SSE stream with initial online snapshot event.
+	streamCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	reqAdmin, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/admin/online/stream", nil)
+	resp, err := http.DefaultClient.Do(reqAdmin)
+	if err != nil {
+		t.Fatalf("admin stream request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for admin SSE stream, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("expected text/event-stream content-type, got %q", ct)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	var gotEvent, gotData string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			gotEvent = strings.TrimPrefix(line, "event: ")
+		} else if strings.HasPrefix(line, "data: ") {
+			gotData = strings.TrimPrefix(line, "data: ")
+			break
+		}
+	}
+	if gotEvent != "online" || !strings.Contains(gotData, "203.0.113.10") || !strings.Contains(gotData, "alice@example.com") {
+		t.Fatalf("unexpected SSE event=%q data=%q", gotEvent, gotData)
+	}
+
+	// 3. Cancel client stream and confirm hub drops subscriber count back to 0 (no goroutine leak).
+	cancel()
+	_ = resp.Body.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.onlineHub.subscriberCount() == 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected subscriberCount to return to 0 after disconnect, got %d", srv.onlineHub.subscriberCount())
 }

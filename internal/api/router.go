@@ -33,6 +33,7 @@ type Server struct {
 	xrayMgr     *xray.Manager
 	verifier    *auth.Verifier
 	subVerifier *auth.Verifier
+	onlineHub   *onlineHub
 	webFS       fs.FS
 	build       BuildInfo
 	logger      *slog.Logger
@@ -61,15 +62,29 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 			}
 		}
 	}
+	fetchOnline := func(ctx context.Context) xray.OnlineSnapshot {
+		if xrayMgr == nil {
+			return xray.OnlineSnapshot{Timestamp: time.Now().UTC(), Users: []xray.OnlineUser{}}
+		}
+		return xrayMgr.GetOnlineSnapshot(ctx)
+	}
 	return &Server{
 		cfg:         cfg,
 		store:       store,
 		xrayMgr:     xrayMgr,
 		verifier:    verifier,
 		subVerifier: subVerifier,
+		onlineHub:   newOnlineHub(fetchOnline, onlinePollInterval),
 		webFS:       webFS,
 		build:       build,
 		logger:      logger,
+	}
+}
+
+// Close stops background stream hubs so graceful HTTP server shutdown finishes promptly.
+func (s *Server) Close() {
+	if s.onlineHub != nil {
+		s.onlineHub.close()
 	}
 }
 
@@ -96,6 +111,7 @@ func (s *Server) Handler() http.Handler {
 	// Admin API.
 	mux.Handle("GET /api/admin/overview", s.requireAdmin(s.handleAdminOverview))
 	mux.Handle("GET /api/admin/online", s.requireAdmin(s.handleAdminOnline))
+	mux.Handle("GET /api/admin/online/stream", s.requireAdmin(s.handleAdminOnlineStream))
 	mux.Handle("POST /api/admin/users/{id}/toggle", s.requireAdmin(s.handleAdminToggleUser))
 	mux.Handle("POST /api/admin/users/{id}/role", s.requireAdmin(s.handleAdminSetUserRole))
 	mux.Handle("POST /api/admin/users/{id}/reset-uuid", s.requireAdmin(s.handleAdminResetUserUUID))
@@ -269,6 +285,10 @@ type statusRecorder struct {
 func (sr *statusRecorder) WriteHeader(code int) {
 	sr.status = code
 	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
 }
 
 func (s *Server) loggingMiddleware(next http.Handler) http.Handler {

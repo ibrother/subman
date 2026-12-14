@@ -42,6 +42,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
   const [loadingOnline, setLoadingOnline] = useState(false)
   const [autoRefreshOnline, setAutoRefreshOnline] = useState(true)
+  const [streamState, setStreamState] = useState<'live' | 'connecting' | 'reconnecting' | 'paused'>('connecting')
   const [loading, setLoading] = useState(true)
   const [subTab, setSubTab] = useState<AdminSubTab>('users')
   const [syncing, setSyncing] = useState(false)
@@ -98,12 +99,73 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
     void loadOnline()
   }, [loadOverview, loadOnline])
 
+  // Real-time SSE stream with Page Visibility pause/resume (zero polling when tab is hidden or toggled off)
   useEffect(() => {
-    if (!autoRefreshOnline) return
-    const timer = setInterval(() => {
-      void loadOnline()
-    }, 15000)
-    return () => clearInterval(timer)
+    if (!autoRefreshOnline) {
+      setStreamState('paused')
+      return
+    }
+    if (typeof EventSource === 'undefined') {
+      // Fallback for ancient browsers without EventSource
+      const timer = setInterval(() => void loadOnline(), 5000)
+      return () => clearInterval(timer)
+    }
+
+    let es: EventSource | null = null
+    let disposed = false
+
+    const closeStream = () => {
+      if (es) {
+        es.close()
+        es = null
+      }
+    }
+
+    const connectStream = () => {
+      if (disposed || es || document.hidden) return
+      setStreamState('connecting')
+      const source = new EventSource('/api/admin/online/stream', { withCredentials: true })
+      es = source
+
+      source.onopen = () => {
+        if (!disposed) setStreamState('live')
+      }
+      source.addEventListener('online', (evt) => {
+        if (disposed) return
+        try {
+          const snap = JSON.parse((evt as MessageEvent).data) as OnlineSnapshot
+          setOnline(snap)
+          setStreamState('live')
+        } catch {
+          // Ignore malformed event payload
+        }
+      })
+      source.onerror = () => {
+        if (!disposed) setStreamState('reconnecting')
+      }
+    }
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        closeStream()
+        setStreamState('paused')
+      } else {
+        connectStream()
+      }
+    }
+
+    if (document.hidden) {
+      setStreamState('paused')
+    } else {
+      connectStream()
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', handleVisibility)
+      closeStream()
+    }
   }, [autoRefreshOnline, loadOnline])
 
   const handleSyncNow = async () => {
@@ -379,23 +441,64 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           <div className="panel-card p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: 'var(--ok)' }} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="relative flex h-2.5 w-2.5 items-center justify-center">
+                    {streamState === 'live' && (
+                      <span
+                        className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60"
+                        style={{ backgroundColor: 'var(--ok)' }}
+                      />
+                    )}
+                    <span
+                      className="relative inline-flex h-2 w-2 rounded-full"
+                      style={{
+                        backgroundColor:
+                          streamState === 'live'
+                            ? 'var(--ok)'
+                            : streamState === 'paused'
+                              ? 'var(--text-muted)'
+                              : 'var(--warn)',
+                      }}
+                    />
+                  </span>
                   <h3 className="text-sm font-semibold">实时在线用户与活跃 IP</h3>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    title="通过 SSE 每 3 秒共享采样，数据变化即时推送，切至后台自动暂停"
+                    style={
+                      streamState === 'live'
+                        ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)', border: '1px solid var(--ok-border)' }
+                        : streamState === 'paused'
+                          ? { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                          : { backgroundColor: 'var(--warn-soft)', color: 'var(--warn)', border: '1px solid var(--warn-border)' }
+                    }
+                  >
+                    {streamState === 'live'
+                      ? 'SSE 实时'
+                      : streamState === 'connecting'
+                        ? '连接中…'
+                        : streamState === 'reconnecting'
+                          ? '重连中…'
+                          : '已暂停'}
+                  </span>
                 </div>
                 <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   来自 Xray <code>GetStatsOnlineIpList</code>（需开启 <code>statsUserOnline: true</code>）
-                  {online?.timestamp ? ` · 最近刷新：${formatDateTime(online.timestamp)}` : ''}
+                  {online?.timestamp ? ` · 最近更新：${formatDateTime(online.timestamp)}` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-3">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <label
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                  style={{ color: 'var(--text-muted)' }}
+                  title="开启后通过 SSE 实时推送在线变更，切后台自动断开省资源"
+                >
                   <input
                     type="checkbox"
                     checked={autoRefreshOnline}
                     onChange={(e) => setAutoRefreshOnline(e.target.checked)}
                   />
-                  15s 自动刷新
+                  实时推送
                 </label>
                 <button
                   type="button"

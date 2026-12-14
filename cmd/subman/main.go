@@ -117,6 +117,9 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// Close SSE streams first so graceful HTTP shutdown doesn't wait for open admin tabs.
+	apiServer.Close()
+
 	// Flush pending Xray traffic deltas before exit so restart loses zero stats.
 	if err := xrayMgr.CollectStatsAll(shutdownCtx); err != nil {
 		logger.Warn("final stats flush failed", "err", err)

@@ -26,6 +26,7 @@ import {
   OnlineUser,
   ServerInfo,
 } from '../api/client'
+import { CodeBlock } from '../components/CodeBlock'
 import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
 
@@ -1074,9 +1075,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                   <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                     {activeRefPreset.summary}
                   </p>
-                  <pre className="panel-subtle overflow-x-auto p-3 text-[11px] leading-relaxed">
-                    {activeRefPreset.template}
-                  </pre>
+                  <CodeBlock
+                    code={activeRefPreset.template}
+                    language="yaml"
+                    className="text-[11px]"
+                  />
                   <div className="flex items-center justify-end gap-2">
                     <CopyButton text={activeRefPreset.template} label="复制参考" />
                     <button

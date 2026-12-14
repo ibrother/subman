@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, formatDateTime, MeResponse } from '../api/client'
+import { CodeBlock } from '../components/CodeBlock'
 import { CopyButton } from '../components/CopyButton'
 import {
   AgePQKeyPair,
@@ -456,9 +457,7 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                 <div className="mb-1.5 flex justify-end">
                   <CopyButton text="mihomo age keygen-pq" label="复制命令" />
                 </div>
-                <pre className="overflow-x-auto text-[11px]" style={{ color: 'var(--accent-text)' }}>
-                  {keygenCmd}
-                </pre>
+                <CodeBlock code={keygenCmd} language="bash" framed={false} className="text-[11px]" />
               </div>
             </li>
 
@@ -477,7 +476,10 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
                 4. 本地命令行快速验真（可选）
               </p>
               <div className="panel-subtle mt-2 p-3">
-                <pre className="overflow-x-auto text-[11px]">{verifyCmd}</pre>
+                <div className="mb-1.5 flex justify-end">
+                  <CopyButton text={verifyCmd} label="复制命令" />
+                </div>
+                <CodeBlock code={verifyCmd} language="bash" framed={false} className="text-[11px]" />
               </div>
             </li>
           </ol>

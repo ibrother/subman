@@ -5,9 +5,9 @@
 :root {
   --bg: #f6f8f7;
   --surface: #ffffff;
-  --surface-subtle: #eef2f0;
-  --surface-hover: #e6ece9;
-  --border: #dde4e0;
+  --surface-subtle: #fafcfb;
+  --surface-hover: #f1f5f3;
+  --border: #e2e8e5;
   --text: #0f172a;
   --text-secondary: #334155;
   --text-muted: #64748b;
@@ -29,6 +29,15 @@
   --chart-down: #047857;
   --chart-up: #0284c7;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
+  /* GitHub Light syntax tokens (Primer) */
+  --gh-fg: #24292f;
+  --gh-comment: #6e7781;
+  --gh-keyword: #cf222e;
+  --gh-entity: #8250df;
+  --gh-constant: #0550ae;
+  --gh-string: #0a3069;
+  --gh-builtin: #953800;
+  --gh-tag: #116329;
 }
 
 /* Dark theme: Obsidian & Emerald */
@@ -59,6 +68,15 @@
   --chart-down: #10b981;
   --chart-up: #38bdf8;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  /* GitHub Dark syntax tokens (Primer) */
+  --gh-fg: #c9d1d9;
+  --gh-comment: #8b949e;
+  --gh-keyword: #ff7b72;
+  --gh-entity: #d2a8ff;
+  --gh-constant: #79c0ff;
+  --gh-string: #a5d6ff;
+  --gh-builtin: #ffa657;
+  --gh-tag: #7ee787;
 }
 
 @layer base {
@@ -152,4 +170,67 @@
 .btn-danger:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* GitHub Light / Dark syntax highlighting (highlight.js) */
+.hljs {
+  color: var(--gh-fg);
+  background: transparent;
+}
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+  color: var(--gh-comment);
+}
+.hljs-doctag,
+.hljs-keyword,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+  color: var(--gh-keyword);
+}
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.class_.inherited__,
+.hljs-title.function_ {
+  color: var(--gh-entity);
+}
+.hljs-attr,
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+  color: var(--gh-tag);
+}
+.hljs-attribute,
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable,
+.hljs-bullet,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--gh-constant);
+}
+.hljs-regexp,
+.hljs-string,
+.hljs-meta .hljs-string {
+  color: var(--gh-string);
+}
+.hljs-built_in,
+.hljs-symbol {
+  color: var(--gh-builtin);
+}
+.hljs-subst {
+  color: var(--gh-fg);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
 }

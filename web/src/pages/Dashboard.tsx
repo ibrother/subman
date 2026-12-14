@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AlertTriangle, KeyRound, RefreshCw, Server, ShieldCheck } from 'lucide-react'
 import { api, formatBytes, getBrowserTimezone, MeResponse } from '../api/client'
+import { CodeBlock } from '../components/CodeBlock'
 import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
 
@@ -229,9 +230,11 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
           </div>
           <CopyButton text={me.provider_snippet} label="复制 YAML 片段" />
         </div>
-        <pre className="panel-subtle max-w-full overflow-x-auto p-3 text-[11px] leading-relaxed sm:p-4 sm:text-xs">
-          {me.provider_snippet}
-        </pre>
+        <CodeBlock
+          code={me.provider_snippet}
+          language="yaml"
+          className="text-[11px] sm:text-xs"
+        />
       </div>
 
       {/* Traffic trend & available nodes */}

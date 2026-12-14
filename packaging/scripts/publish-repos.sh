@@ -195,8 +195,8 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
     :root {
       --bg: #f6f8f7;
       --surface: #ffffff;
-      --subtle: #eef2f0;
-      --border: #dde4e0;
+      --subtle: #fafcfb;
+      --border: #e2e8e5;
       --text: #0f172a;
       --muted: #64748b;
       --accent: #047857;
@@ -205,6 +205,12 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       --ok: #059669;
       --ok-soft: rgba(5, 150, 105, 0.1);
       --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      /* GitHub Light syntax tokens */
+      --gh-fg: #24292f;
+      --gh-kw: #cf222e;
+      --gh-cmd: #953800;
+      --gh-flag: #0550ae;
+      --gh-str: #0a3069;
     }
     .dark {
       --bg: #09090b;
@@ -219,6 +225,12 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       --ok: #34d399;
       --ok-soft: rgba(16, 185, 129, 0.13);
       --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+      /* GitHub Dark syntax tokens */
+      --gh-fg: #c9d1d9;
+      --gh-kw: #ff7b72;
+      --gh-cmd: #ffa657;
+      --gh-flag: #79c0ff;
+      --gh-str: #a5d6ff;
     }
     * { box-sizing: border-box; }
     body {
@@ -282,8 +294,12 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
     pre {
       margin: 0; padding: 14px 72px 14px 14px; border-radius: 8px;
       background: var(--subtle); border: 1px solid var(--border);
-      overflow-x: auto; font-size: 12px; color: var(--text);
+      overflow-x: auto; font-size: 12px; color: var(--gh-fg);
     }
+    .tok-cmd { color: var(--gh-cmd); }
+    .tok-flag { color: var(--gh-flag); }
+    .tok-str { color: var(--gh-str); }
+    .tok-kw { color: var(--gh-kw); }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     .copy-btn {
       position: absolute; top: 8px; right: 8px;
@@ -330,7 +346,7 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       <h2>一键安装（推荐）</h2>
       <p>自动识别 Debian 13、Ubuntu 24.04 / 26.04 LTS、Fedora ${FEDORA_VER} 并配置 GPG 签名源，其他 Linux 自动使用 SHA-256 校验的 Tar 包安装。</p>
       <div class="code-wrap">
-        <pre><code id="cmd-auto">curl -fsSL ${PAGES_BASE_URL}/install.sh | sudo bash</code></pre>
+        <pre><code id="cmd-auto"><span class="tok-cmd">curl</span> <span class="tok-flag">-fsSL</span> <span class="tok-str">${PAGES_BASE_URL}/install.sh</span> <span class="tok-kw">|</span> <span class="tok-cmd">sudo</span> <span class="tok-cmd">bash</span></code></pre>
         <button class="copy-btn" data-copy="cmd-auto" type="button">复制</button>
       </div>
     </div>
@@ -339,7 +355,7 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       <h2>强制使用 Tar 包安装</h2>
       <p>适用于任意 Linux（amd64 / arm64），自动校验 SHA-256 并配置 systemd 服务，不覆盖已有 <code>/etc/subman/config.yaml</code>。</p>
       <div class="code-wrap">
-        <pre><code id="cmd-tar">curl -fsSL ${PAGES_BASE_URL}/install.sh | sudo bash -s -- --method tar</code></pre>
+        <pre><code id="cmd-tar"><span class="tok-cmd">curl</span> <span class="tok-flag">-fsSL</span> <span class="tok-str">${PAGES_BASE_URL}/install.sh</span> <span class="tok-kw">|</span> <span class="tok-cmd">sudo</span> <span class="tok-cmd">bash</span> <span class="tok-flag">-s</span> <span class="tok-kw">--</span> <span class="tok-flag">--method</span> <span class="tok-str">tar</span></code></pre>
         <button class="copy-btn" data-copy="cmd-tar" type="button">复制</button>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { PointerEvent as ReactPointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DailyTrafficPoint, formatBytes } from '../api/client'
 
 interface Props {
@@ -6,6 +6,14 @@ interface Props {
   title: string
   tzLabel?: string
 }
+
+type WindowDays = 7 | 14 | 30
+
+const WINDOW_OPTIONS: { days: WindowDays; label: string }[] = [
+  { days: 7, label: '7天' },
+  { days: 14, label: '14天' },
+  { days: 30, label: '30天' },
+]
 
 function formatLocalDate(d: Date): string {
   const y = d.getFullYear()
@@ -25,7 +33,7 @@ function addDays(ymd: string, delta: number): string {
   return formatLocalDate(d)
 }
 
-function buildContinuousSeries(points: DailyTrafficPoint[]): DailyTrafficPoint[] {
+function buildWindowSeries(points: DailyTrafficPoint[], windowDays: WindowDays): DailyTrafficPoint[] {
   if (points.length === 0) return []
   const byDate = new Map<string, DailyTrafficPoint>()
   for (const p of points) {
@@ -35,15 +43,11 @@ function buildContinuousSeries(points: DailyTrafficPoint[]): DailyTrafficPoint[]
   const sortedDates = [...byDate.keys()].sort()
   const today = formatLocalDate(new Date())
   const latest = sortedDates[sortedDates.length - 1] > today ? sortedDates[sortedDates.length - 1] : today
-  const minWindowStart = addDays(latest, -6) // show at least 7 continuous days for clean line rendering
-  const maxWindowStart = addDays(latest, -29) // cap at 30 days
-
-  let start = sortedDates[0] < minWindowStart ? sortedDates[0] : minWindowStart
-  if (start < maxWindowStart) start = maxWindowStart
+  const start = addDays(latest, -(windowDays - 1))
 
   const out: DailyTrafficPoint[] = []
   let cur = start
-  for (let guard = 0; guard < 31 && cur <= latest; guard++) {
+  for (let i = 0; i < windowDays && cur <= latest; i++) {
     const existing = byDate.get(cur)
     out.push(existing ?? { date: cur, uplink_bytes: 0, downlink_bytes: 0 })
     cur = addDays(cur, 1)
@@ -59,16 +63,61 @@ function niceByteCeil(val: number): number {
     if (val >= u) unit = u
   }
   const scaled = val / unit
-  const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200, 250, 300, 400, 500, 600, 800, 1024]
+  const steps = [
+    1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200, 250, 300, 400, 500, 600, 800,
+    1024,
+  ]
   const nice = steps.find((s) => s >= scaled) ?? Math.ceil(scaled)
   return nice * unit
 }
 
+function getInitialWindowDays(): WindowDays {
+  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    return 7
+  }
+  return 30
+}
+
+function getInitialChartWidth(): number {
+  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    return Math.max(280, window.innerWidth - 56)
+  }
+  return 680
+}
+
 export function TrafficChart({ points, title, tzLabel }: Props) {
   const uid = useId().replace(/:/g, '')
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const svgRef = useRef<SVGSVGElement | null>(null)
+  const touchStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null)
+
+  const [windowDays, setWindowDays] = useState<WindowDays>(getInitialWindowDays)
+  const [chartWidth, setChartWidth] = useState<number>(getInitialChartWidth)
   const [activeIdx, setActiveIdx] = useState<number | null>(null)
 
-  const series = useMemo(() => buildContinuousSeries(points), [points])
+  // Measure real CSS pixel width via ResizeObserver so SVG renders 1:1 (no font/stroke scaling).
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const update = () => {
+      const next = Math.round(el.clientWidth)
+      if (next > 0) {
+        setChartWidth((prev) => (prev === next ? prev : next))
+      }
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const series = useMemo(() => buildWindowSeries(points, windowDays), [points, windowDays])
+
+  // Keep activeIdx valid when switching time windows or reloading data.
+  useEffect(() => {
+    setActiveIdx(null)
+  }, [windowDays, points.length])
 
   const { upMax, downMax, periodUp, periodDown } = useMemo(() => {
     let maxU = 0
@@ -91,14 +140,15 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
 
   const activePoint = activeIdx !== null && series[activeIdx] ? series[activeIdx] : null
 
-  // Responsive SVG coordinate space
-  const W = 720
-  const H = 264
-  const padL = 66
-  const padR = 16
-  const padT = 16
-  const padB = 30
-  const plotW = W - padL - padR
+  // 1:1 real CSS pixel coordinate geometry
+  const W = Math.max(260, chartWidth)
+  const isCompact = W < 480
+  const H = isCompact ? 228 : 260
+  const padL = isCompact ? 8 : 64
+  const padR = isCompact ? 8 : 14
+  const padT = isCompact ? 22 : 18
+  const padB = isCompact ? 26 : 28
+  const plotW = Math.max(120, W - padL - padR)
   const plotH = H - padT - padB
   const midY = padT + plotH / 2
   const halfH = plotH / 2 - 6
@@ -112,35 +162,100 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
   const downLine = series.map((p, i) => `${xAt(i).toFixed(1)},${yDownAt(p.downlink_bytes).toFixed(1)}`).join(' ')
 
   const upArea =
-    count > 0
-      ? `${xAt(0).toFixed(1)},${midY} ${upLine} ${xAt(count - 1).toFixed(1)},${midY}`
-      : ''
+    count > 0 ? `${xAt(0).toFixed(1)},${midY} ${upLine} ${xAt(count - 1).toFixed(1)},${midY}` : ''
   const downArea =
-    count > 0
-      ? `${xAt(0).toFixed(1)},${midY} ${downLine} ${xAt(count - 1).toFixed(1)},${midY}`
-      : ''
+    count > 0 ? `${xAt(0).toFixed(1)},${midY} ${downLine} ${xAt(count - 1).toFixed(1)},${midY}` : ''
 
-  // Pick at most ~7 evenly spaced X-axis labels so dates never overlap
+  // Dynamically thin X-axis labels based on real pixel width so MM-DD labels never collide.
   const labelIndices = useMemo(() => {
     if (count === 0) return new Set<number>()
-    if (count <= 7) return new Set(series.map((_, i) => i))
-    const step = Math.ceil((count - 1) / 6)
+    const maxLabels = Math.max(2, Math.floor(plotW / 54))
+    if (count <= maxLabels) return new Set(series.map((_, i) => i))
+    const step = Math.ceil((count - 1) / (maxLabels - 1))
     const s = new Set<number>([0, count - 1])
     for (let i = step; i < count - 1; i += step) {
-      if (count - 1 - i >= Math.floor(step / 2)) {
+      if (count - 1 - i >= Math.ceil(step * 0.55)) {
         s.add(i)
       }
     }
     return s
-  }, [count, series])
+  }, [count, plotW, series])
 
-  const slotW = count <= 1 ? plotW : plotW / (count - 1)
+  const indexFromClientX = (clientX: number): number | null => {
+    const svg = svgRef.current
+    if (!svg || count === 0) return null
+    const rect = svg.getBoundingClientRect()
+    if (rect.width <= 0) return null
+    const relX = clientX - rect.left
+    if (count === 1) return 0
+    const ratio = (relX - padL) / plotW
+    const clamped = Math.max(0, Math.min(1, ratio))
+    return Math.round(clamped * (count - 1))
+  }
+
+  const handlePointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const idx = indexFromClientX(e.clientX)
+    if (e.pointerType !== 'mouse') {
+      touchStartRef.current = { x: e.clientX, y: e.clientY, active: true }
+      if (idx !== null) setActiveIdx(idx)
+    } else if (idx !== null) {
+      setActiveIdx((prev) => (prev === idx ? null : idx))
+    }
+  }
+
+  const handlePointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'mouse') {
+      const idx = indexFromClientX(e.clientX)
+      if (idx !== null) setActiveIdx(idx)
+      return
+    }
+    const start = touchStartRef.current
+    if (!start?.active) return
+    const dx = Math.abs(e.clientX - start.x)
+    const dy = Math.abs(e.clientY - start.y)
+    // Only scrub horizontally; leave vertical gestures free for page scrolling.
+    if (dx >= dy && dx > 4) {
+      const idx = indexFromClientX(e.clientX)
+      if (idx !== null) setActiveIdx(idx)
+    }
+  }
+
+  const handlePointerUpOrCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (e.pointerType !== 'mouse') {
+      touchStartRef.current = null
+    }
+  }
+
+  const handlePointerLeave = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'mouse') {
+      setActiveIdx(null)
+    }
+  }
+
+  const gridLines = isCompact
+    ? [
+        { y: yUpAt(upMax), label: formatBytes(upMax), showLabel: true, dashed: true, color: 'var(--chart-up)', pos: 'above' as const },
+        { y: yUpAt(upMax / 2), label: '', showLabel: false, dashed: true, color: 'var(--text-muted)', pos: 'above' as const },
+        { y: midY, label: '0', showLabel: true, dashed: false, color: 'var(--text-secondary)', pos: 'above' as const },
+        { y: yDownAt(downMax / 2), label: '', showLabel: false, dashed: true, color: 'var(--text-muted)', pos: 'below' as const },
+        { y: yDownAt(downMax), label: formatBytes(downMax), showLabel: true, dashed: true, color: 'var(--chart-down)', pos: 'above' as const },
+      ]
+    : [
+        { y: yUpAt(upMax), label: formatBytes(upMax), showLabel: true, dashed: true, color: 'var(--chart-up)', pos: 'left' as const },
+        { y: yUpAt(upMax / 2), label: formatBytes(upMax / 2), showLabel: true, dashed: true, color: 'var(--text-muted)', pos: 'left' as const },
+        { y: midY, label: '0', showLabel: true, dashed: false, color: 'var(--text-secondary)', pos: 'left' as const },
+        { y: yDownAt(downMax / 2), label: formatBytes(downMax / 2), showLabel: true, dashed: true, color: 'var(--text-muted)', pos: 'left' as const },
+        { y: yDownAt(downMax), label: formatBytes(downMax), showLabel: true, dashed: true, color: 'var(--chart-down)', pos: 'left' as const },
+      ]
+
+  const baseTitle = title.replace(/^近\s*\d+\s*天/, `近 ${windowDays} 天`)
 
   return (
     <div className="panel-card min-w-0 p-4 sm:p-5">
+      {/* Header row: title + timezone pill + 7/14/30d window toggle */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-semibold">{title}</h3>
+          <h3 className="text-sm font-semibold">{baseTitle}</h3>
           {tzLabel && (
             <span
               className="rounded px-1.5 py-0.5 text-[10px] font-medium"
@@ -154,7 +269,44 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Window switcher (7d / 14d / 30d) */}
+          <div
+            className="inline-flex rounded-lg p-0.5 text-[11px]"
+            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+            role="group"
+            aria-label="切换统计天数"
+          >
+            {WINDOW_OPTIONS.map((opt) => {
+              const active = windowDays === opt.days
+              return (
+                <button
+                  key={opt.days}
+                  type="button"
+                  onClick={() => setWindowDays(opt.days)}
+                  className="rounded-md px-2 py-0.5 font-medium transition-colors"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--surface)',
+                          color: 'var(--accent-text)',
+                          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.08)',
+                        }
+                      : { color: 'var(--text-muted)' }
+                  }
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Legend row */}
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        <div className="flex items-center gap-3">
           <span className="flex items-center gap-1.5">
             <span className="h-0.5 w-3 rounded-full" style={{ backgroundColor: 'var(--chart-up)' }} />
             上轴 · 上行
@@ -163,10 +315,8 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
             <span className="h-0.5 w-3 rounded-full" style={{ backgroundColor: 'var(--chart-down)' }} />
             下轴 · 下行
           </span>
-          <span className="hidden text-[11px] sm:inline" style={{ opacity: 0.75 }}>
-            （上下独立刻度）
-          </span>
         </div>
+        <span style={{ opacity: 0.75 }}>上下独立刻度</span>
       </div>
 
       {series.length === 0 ? (
@@ -178,19 +328,31 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
         </div>
       ) : (
         <>
-          {/* Live interactive detail strip (hover on desktop, tap on mobile) */}
-          <div className="panel-subtle mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-2 text-xs">
+          {/* Live interactive detail strip (hover on desktop, tap/drag on mobile) */}
+          <div className="panel-subtle mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs">
             {activePoint ? (
               <>
-                <span className="font-mono font-semibold" style={{ color: 'var(--text)' }}>
-                  {activePoint.date}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-semibold" style={{ color: 'var(--text)' }}>
+                    {activePoint.date}
+                  </span>
+                  {isCompact && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveIdx(null)}
+                      className="text-[10px] underline"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      重置
+                    </button>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
                   <span style={{ color: 'var(--chart-up)' }}>
-                    ↑ 上行 <strong>{formatBytes(activePoint.uplink_bytes)}</strong>
+                    ↑ <strong>{formatBytes(activePoint.uplink_bytes)}</strong>
                   </span>
                   <span style={{ color: 'var(--chart-down)' }}>
-                    ↓ 下行 <strong>{formatBytes(activePoint.downlink_bytes)}</strong>
+                    ↓ <strong>{formatBytes(activePoint.downlink_bytes)}</strong>
                   </span>
                   <span style={{ color: 'var(--text-muted)' }}>
                     合计 {formatBytes(activePoint.uplink_bytes + activePoint.downlink_bytes)}
@@ -200,7 +362,7 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
             ) : (
               <>
                 <span style={{ color: 'var(--text-muted)' }}>
-                  近 {series.length} 天累计（悬停或点击日期查看明细）
+                  近 {series.length} 天累计{isCompact ? '（左右滑动查看）' : '（悬停查看每日明细）'}
                 </span>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
                   <span style={{ color: 'var(--chart-up)' }}>
@@ -214,80 +376,48 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
             )}
           </div>
 
-          {/* Mirrored Upper (Upload) / Lower (Download) Line Chart */}
-          <div className="w-full overflow-x-auto" onMouseLeave={() => setActiveIdx(null)}>
+          {/* 1:1 real-pixel responsive container (zero SVG text/stroke scaling) */}
+          <div ref={containerRef} className="w-full overflow-hidden">
             <svg
+              ref={svgRef}
+              width={W}
+              height={H}
               viewBox={`0 0 ${W} ${H}`}
-              className="block h-56 w-full min-w-[340px] select-none sm:h-64"
+              className="block w-full select-none"
+              style={{ touchAction: 'pan-y' }}
               role="img"
-              aria-label={`${title} 上下双轴折线图`}
+              aria-label={`${baseTitle} 上下双轴折线图`}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUpOrCancel}
+              onPointerCancel={handlePointerUpOrCancel}
+              onPointerLeave={handlePointerLeave}
             >
               <defs>
                 <linearGradient id={`upGrad-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--chart-up)" stopOpacity="0.28" />
+                  <stop offset="0%" stopColor="var(--chart-up)" stopOpacity="0.26" />
                   <stop offset="100%" stopColor="var(--chart-up)" stopOpacity="0.02" />
                 </linearGradient>
                 <linearGradient id={`downGrad-${uid}`} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="var(--chart-down)" stopOpacity="0.02" />
-                  <stop offset="100%" stopColor="var(--chart-down)" stopOpacity="0.28" />
+                  <stop offset="100%" stopColor="var(--chart-down)" stopOpacity="0.26" />
                 </linearGradient>
               </defs>
 
-              {/* Horizontal gridlines & independent Y-axis labels */}
-              {[
-                { y: yUpAt(upMax), label: formatBytes(upMax), dashed: true, color: 'var(--chart-up)' },
-                { y: yUpAt(upMax / 2), label: formatBytes(upMax / 2), dashed: true, color: 'var(--text-muted)' },
-                { y: midY, label: '0', dashed: false, color: 'var(--text-secondary)' },
-                { y: yDownAt(downMax / 2), label: formatBytes(downMax / 2), dashed: true, color: 'var(--text-muted)' },
-                { y: yDownAt(downMax), label: formatBytes(downMax), dashed: true, color: 'var(--chart-down)' },
-              ].map((g, idx) => (
-                <g key={idx}>
-                  <line
-                    x1={padL}
-                    x2={W - padR}
-                    y1={g.y}
-                    y2={g.y}
-                    stroke="var(--border)"
-                    strokeWidth={g.dashed ? 1 : 1.35}
-                    strokeDasharray={g.dashed ? '3 4' : undefined}
-                    opacity={g.dashed ? 0.75 : 1}
-                  />
-                  <text
-                    x={padL - 8}
-                    y={g.y + 3.5}
-                    textAnchor="end"
-                    fontSize="10"
-                    fill={g.color}
-                    opacity={g.dashed ? 0.85 : 1}
-                  >
-                    {g.label}
-                  </text>
-                </g>
+              {/* Horizontal gridlines */}
+              {gridLines.map((g, idx) => (
+                <line
+                  key={`grid-${idx}`}
+                  x1={padL}
+                  x2={W - padR}
+                  y1={g.y}
+                  y2={g.y}
+                  stroke="var(--border)"
+                  strokeWidth={g.dashed ? 1 : 1.25}
+                  strokeDasharray={g.dashed ? '3 4' : undefined}
+                  opacity={g.dashed ? 0.72 : 1}
+                />
               ))}
-
-              {/* Subtle axis direction badges */}
-              <text
-                x={W - padR - 2}
-                y={padT + 10}
-                textAnchor="end"
-                fontSize="10"
-                fontWeight="600"
-                fill="var(--chart-up)"
-                opacity="0.85"
-              >
-                ↑ 上行
-              </text>
-              <text
-                x={W - padR - 2}
-                y={H - padB - 4}
-                textAnchor="end"
-                fontSize="10"
-                fontWeight="600"
-                fill="var(--chart-down)"
-                opacity="0.85"
-              >
-                ↓ 下行
-              </text>
 
               {/* Upper (Upload) area & line */}
               <polygon points={upArea} fill={`url(#upGrad-${uid})`} />
@@ -295,7 +425,7 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
                 points={upLine}
                 fill="none"
                 stroke="var(--chart-up)"
-                strokeWidth="2.2"
+                strokeWidth="2"
                 strokeLinejoin="round"
                 strokeLinecap="round"
               />
@@ -306,10 +436,74 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
                 points={downLine}
                 fill="none"
                 stroke="var(--chart-down)"
-                strokeWidth="2.2"
+                strokeWidth="2"
                 strokeLinejoin="round"
                 strokeLinecap="round"
               />
+
+              {/* Y-axis labels (rendered above areas so inline labels on compact screens remain crisp) */}
+              {gridLines.map((g, idx) => {
+                if (!g.showLabel) return null
+                if (g.pos === 'left') {
+                  return (
+                    <text
+                      key={`ylab-${idx}`}
+                      x={padL - 8}
+                      y={g.y + 3.5}
+                      textAnchor="end"
+                      fontSize="11"
+                      fill={g.color}
+                      opacity={g.dashed ? 0.88 : 1}
+                    >
+                      {g.label}
+                    </text>
+                  )
+                }
+                return (
+                  <text
+                    key={`ylab-${idx}`}
+                    x={padL + 2}
+                    y={g.y - 4}
+                    textAnchor="start"
+                    fontSize="10.5"
+                    fontWeight="500"
+                    fill={g.color}
+                    stroke="var(--surface)"
+                    strokeWidth="3"
+                    paintOrder="stroke"
+                    opacity={g.dashed ? 0.92 : 0.85}
+                  >
+                    {g.label}
+                  </text>
+                )
+              })}
+
+              {/* Subtle axis direction badges */}
+              <text
+                x={W - padR - 2}
+                y={padT - 5}
+                textAnchor="end"
+                fontSize="10.5"
+                fontWeight="600"
+                fill="var(--chart-up)"
+                opacity="0.88"
+              >
+                ↑ 上行
+              </text>
+              <text
+                x={W - padR - 2}
+                y={H - padB - 4}
+                textAnchor="end"
+                fontSize="10.5"
+                fontWeight="600"
+                fill="var(--chart-down)"
+                stroke="var(--surface)"
+                strokeWidth="3"
+                paintOrder="stroke"
+                opacity="0.88"
+              >
+                ↓ 下行
+              </text>
 
               {/* Active vertical crosshair */}
               {activeIdx !== null && series[activeIdx] && (
@@ -319,13 +513,13 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
                   y1={padT}
                   y2={H - padB}
                   stroke="var(--accent)"
-                  strokeWidth="1.2"
+                  strokeWidth="1.25"
                   strokeDasharray="3 3"
-                  opacity="0.8"
+                  opacity="0.85"
                 />
               )}
 
-              {/* Data point markers */}
+              {/* Data point markers & non-overlapping X-axis date labels */}
               {series.map((p, i) => {
                 const cx = xAt(i)
                 const cyU = yUpAt(p.uplink_bytes)
@@ -337,35 +531,35 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
                     {showDot && (
                       <>
                         {isActive && (
-                          <circle cx={cx} cy={cyU} r="6.5" fill="var(--chart-up)" opacity="0.22" />
+                          <circle cx={cx} cy={cyU} r="7" fill="var(--chart-up)" opacity="0.22" />
                         )}
                         <circle
                           cx={cx}
                           cy={cyU}
-                          r={isActive ? 4 : 2.3}
+                          r={isActive ? 4 : 2.5}
                           fill="var(--chart-up)"
                           stroke="var(--surface)"
-                          strokeWidth="1.2"
+                          strokeWidth="1.4"
                         />
                         {isActive && (
-                          <circle cx={cx} cy={cyD} r="6.5" fill="var(--chart-down)" opacity="0.22" />
+                          <circle cx={cx} cy={cyD} r="7" fill="var(--chart-down)" opacity="0.22" />
                         )}
                         <circle
                           cx={cx}
                           cy={cyD}
-                          r={isActive ? 4 : 2.3}
+                          r={isActive ? 4 : 2.5}
                           fill="var(--chart-down)"
                           stroke="var(--surface)"
-                          strokeWidth="1.2"
+                          strokeWidth="1.4"
                         />
                       </>
                     )}
                     {labelIndices.has(i) && (
                       <text
                         x={cx}
-                        y={H - 10}
+                        y={H - 8}
                         textAnchor={i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle'}
-                        fontSize="10"
+                        fontSize="11"
                         fill={isActive ? 'var(--text)' : 'var(--text-muted)'}
                         fontWeight={isActive ? '600' : '400'}
                       >
@@ -373,26 +567,6 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
                       </text>
                     )}
                   </g>
-                )
-              })}
-
-              {/* Transparent interactive hit targets (hover + mobile tap) */}
-              {series.map((p, i) => {
-                const cx = xAt(i)
-                const left = Math.max(padL, cx - slotW / 2)
-                const right = Math.min(W - padR, cx + slotW / 2)
-                return (
-                  <rect
-                    key={`hit-${p.date}`}
-                    x={left}
-                    y={padT}
-                    width={Math.max(8, right - left)}
-                    height={plotH + padB}
-                    fill="transparent"
-                    className="cursor-pointer"
-                    onMouseEnter={() => setActiveIdx(i)}
-                    onClick={() => setActiveIdx((prev) => (prev === i ? null : i))}
-                  />
                 )
               })}
             </svg>

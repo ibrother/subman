@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound, LayoutDashboard, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, MeResponse } from './api/client'
+import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { Dashboard } from './pages/Dashboard'
 import { KeysPage } from './pages/KeysPage'
 import { AdminPage } from './pages/AdminPage'
@@ -21,7 +22,9 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('dashboard')
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
-  const [notice, setNotice] = useState<{ msg: string; tone: 'ok' | 'warn' | 'err' } | null>(null)
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const nextToastId = useRef(1)
+  const removeTimers = useRef<Map<number, number>>(new Map())
 
   const toggleTheme = () => {
     setTheme((prev) => {
@@ -36,15 +39,40 @@ export function App() {
     })
   }
 
-  const showNotice = useCallback((msg: string, tone: 'ok' | 'warn' | 'err' = 'ok') => {
-    setNotice({ msg, tone })
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)))
+    if (removeTimers.current.has(id)) return
+    const timer = window.setTimeout(() => {
+      removeTimers.current.delete(id)
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, 190)
+    removeTimers.current.set(id, timer)
   }, [])
 
+  const showNotice = useCallback(
+    (msg: string, tone: ToastTone = 'ok') => {
+      const durationMs = tone === 'err' ? 6500 : tone === 'warn' ? 5200 : 3600
+      const id = nextToastId.current++
+      setToasts((prev) => {
+        const next = [...prev, { id, msg, tone, durationMs }]
+        const active = next.filter((t) => !t.leaving)
+        if (active.length > 3) {
+          const oldestId = active[0].id
+          window.setTimeout(() => dismissToast(oldestId), 0)
+        }
+        return next
+      })
+    },
+    [dismissToast],
+  )
+
   useEffect(() => {
-    if (!notice) return
-    const timer = setTimeout(() => setNotice(null), 5000)
-    return () => clearTimeout(timer)
-  }, [notice])
+    const timers = removeTimers.current
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t))
+      timers.clear()
+    }
+  }, [])
 
   const loadMe = useCallback(async () => {
     try {
@@ -253,21 +281,6 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
-        {notice && (
-          <div
-            className="mb-5 rounded-xl px-4 py-3 text-xs font-medium"
-            style={
-              notice.tone === 'err'
-                ? { backgroundColor: 'var(--danger-soft)', border: '1px solid var(--danger-border)', color: 'var(--danger)' }
-                : notice.tone === 'warn'
-                  ? { backgroundColor: 'var(--warn-soft)', border: '1px solid var(--warn-border)', color: 'var(--warn)' }
-                  : { backgroundColor: 'var(--ok-soft)', border: '1px solid var(--ok-border)', color: 'var(--ok)' }
-            }
-          >
-            {notice.msg}
-          </div>
-        )}
-
         {tab === 'dashboard' && (
           <Dashboard me={me} onRefresh={loadMe} onGoKeys={() => setTab('keys')} onNotice={showNotice} />
         )}
@@ -276,6 +289,8 @@ export function App() {
           <AdminPage currentUserId={me.user.id} onNotice={showNotice} />
         )}
       </main>
+
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
     </div>
   )
 }

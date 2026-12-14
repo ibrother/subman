@@ -328,52 +328,65 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
         </div>
       ) : (
         <>
-          {/* Live interactive detail strip (hover on desktop, tap/drag on mobile) */}
-          <div className="panel-subtle mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-xs">
-            {activePoint ? (
-              <>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono font-semibold" style={{ color: 'var(--text)' }}>
-                    {activePoint.date}
-                  </span>
-                  {isCompact && (
+          {/* Fixed-height live detail strip: fixed 2-row grid on mobile, single row on desktop (0px height jump) */}
+          <div className="panel-subtle mb-2.5 px-3 py-2 text-xs tabular-nums">
+            {/* Mobile layout (< sm): always exactly 2 crisp non-wrapping rows */}
+            <div className="space-y-1 sm:hidden">
+              <div className="flex h-6 items-center justify-between gap-2">
+                <span className="truncate font-mono font-semibold" style={{ color: activePoint ? 'var(--text)' : 'var(--text-secondary)' }}>
+                  {activePoint ? activePoint.date : `近 ${series.length} 天累计`}
+                </span>
+                {activePoint ? (
+                  <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      合计 {formatBytes(activePoint.uplink_bytes + activePoint.downlink_bytes)}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setActiveIdx(null)}
-                      className="text-[10px] underline"
-                      style={{ color: 'var(--text-muted)' }}
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
                     >
                       重置
                     </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                  <span style={{ color: 'var(--chart-up)' }}>
-                    ↑ <strong>{formatBytes(activePoint.uplink_bytes)}</strong>
+                  </div>
+                ) : (
+                  <span className="shrink-0 whitespace-nowrap text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    左右滑动查看明细
                   </span>
-                  <span style={{ color: 'var(--chart-down)' }}>
-                    ↓ <strong>{formatBytes(activePoint.downlink_bytes)}</strong>
-                  </span>
-                  <span style={{ color: 'var(--text-muted)' }}>
-                    合计 {formatBytes(activePoint.uplink_bytes + activePoint.downlink_bytes)}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  近 {series.length} 天累计{isCompact ? '（左右滑动查看）' : '（悬停查看每日明细）'}
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2 leading-5">
+                <span className="truncate whitespace-nowrap" style={{ color: 'var(--chart-up)' }}>
+                  ↑ 上行 <strong>{formatBytes(activePoint ? activePoint.uplink_bytes : periodUp)}</strong>
                 </span>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                  <span style={{ color: 'var(--chart-up)' }}>
-                    ↑ <strong>{formatBytes(periodUp)}</strong>
-                  </span>
-                  <span style={{ color: 'var(--chart-down)' }}>
-                    ↓ <strong>{formatBytes(periodDown)}</strong>
-                  </span>
-                </div>
-              </>
-            )}
+                <span className="truncate whitespace-nowrap text-right" style={{ color: 'var(--chart-down)' }}>
+                  ↓ 下行 <strong>{formatBytes(activePoint ? activePoint.downlink_bytes : periodDown)}</strong>
+                </span>
+              </div>
+            </div>
+
+            {/* Tablet / Desktop layout (>= sm): always a single crisp non-wrapping row */}
+            <div className="hidden items-center justify-between gap-3 leading-5 sm:flex">
+              <span className="truncate font-mono font-semibold" style={{ color: activePoint ? 'var(--text)' : 'var(--text-muted)' }}>
+                {activePoint ? activePoint.date : `近 ${series.length} 天累计（悬停查看每日明细）`}
+              </span>
+              <div className="flex shrink-0 items-center gap-3.5 whitespace-nowrap">
+                <span style={{ color: 'var(--chart-up)' }}>
+                  ↑ 上行 <strong>{formatBytes(activePoint ? activePoint.uplink_bytes : periodUp)}</strong>
+                </span>
+                <span style={{ color: 'var(--chart-down)' }}>
+                  ↓ 下行 <strong>{formatBytes(activePoint ? activePoint.downlink_bytes : periodDown)}</strong>
+                </span>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  合计 {formatBytes(activePoint ? activePoint.uplink_bytes + activePoint.downlink_bytes : periodUp + periodDown)}
+                </span>
+              </div>
+            </div>
           </div>
 
           {/* 1:1 real-pixel responsive container (zero SVG text/stroke scaling) */}

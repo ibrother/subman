@@ -1,34 +1,34 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Light theme: Paper & Indigo */
+/* Light theme: Quartz & Deep Emerald */
 :root {
-  --bg: #f7f8fa;
+  --bg: #f6f8f7;
   --surface: #ffffff;
-  --surface-subtle: #f1f3f7;
-  --surface-hover: #eef1f6;
-  --border: #e4e7ec;
-  --text: #111827;
-  --text-secondary: #374151;
-  --text-muted: #6b7280;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-soft: rgba(79, 70, 229, 0.1);
-  --accent-border: rgba(79, 70, 229, 0.25);
+  --surface-subtle: #eef2f0;
+  --surface-hover: #e6ece9;
+  --border: #dde4e0;
+  --text: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --accent: #047857;
+  --accent-hover: #065f46;
+  --accent-soft: rgba(4, 120, 87, 0.09);
+  --accent-border: rgba(4, 120, 87, 0.24);
   --accent-fg: #ffffff;
-  --accent-text: #4338ca;
+  --accent-text: #047857;
   --ok: #059669;
   --ok-soft: rgba(5, 150, 105, 0.1);
-  --ok-border: rgba(5, 150, 105, 0.28);
+  --ok-border: rgba(5, 150, 105, 0.26);
   --warn: #b45309;
   --warn-soft: rgba(217, 119, 6, 0.1);
-  --warn-border: rgba(217, 119, 6, 0.3);
+  --warn-border: rgba(217, 119, 6, 0.28);
   --danger: #be123c;
-  --danger-soft: rgba(225, 29, 72, 0.09);
-  --danger-border: rgba(225, 29, 72, 0.28);
-  --chart-down: #4f46e5;
-  --chart-up: #059669;
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --danger-soft: rgba(225, 29, 72, 0.08);
+  --danger-border: rgba(225, 29, 72, 0.26);
+  --chart-down: #047857;
+  --chart-up: #0284c7;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 /* Dark theme: Obsidian & Emerald */
@@ -57,7 +57,7 @@
   --danger-soft: rgba(244, 63, 94, 0.12);
   --danger-border: rgba(244, 63, 94, 0.32);
   --chart-down: #10b981;
-  --chart-up: #6366f1;
+  --chart-up: #38bdf8;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 

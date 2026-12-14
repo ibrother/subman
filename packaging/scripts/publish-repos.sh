@@ -167,7 +167,7 @@ sed \
   packaging/install.sh > "${GH_PAGES_DIR}/install.sh"
 chmod 0755 "${GH_PAGES_DIR}/install.sh"
 
-# 6. Generate dual-theme gh-pages landing page (Light: Paper & Indigo / Dark: Obsidian & Emerald)
+# 6. Generate dual-theme gh-pages landing page (Light: Quartz & Deep Emerald / Dark: Obsidian & Emerald)
 kept_tars="$(find "${GH_PAGES_DIR}/tar" -maxdepth 1 -type f -name 'subman_*_linux_*.tar.gz' -printf '%f\n' | sort -V)"
 tar_links=""
 while IFS= read -r fname; do
@@ -193,18 +193,18 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
   </script>
   <style>
     :root {
-      --bg: #f7f8fa;
+      --bg: #f6f8f7;
       --surface: #ffffff;
-      --subtle: #f1f3f7;
-      --border: #e4e7ec;
-      --text: #111827;
-      --muted: #6b7280;
-      --accent: #4f46e5;
-      --accent-soft: rgba(79, 70, 229, 0.1);
-      --accent-border: rgba(79, 70, 229, 0.25);
+      --subtle: #eef2f0;
+      --border: #dde4e0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #047857;
+      --accent-soft: rgba(4, 120, 87, 0.09);
+      --accent-border: rgba(4, 120, 87, 0.24);
       --ok: #059669;
       --ok-soft: rgba(5, 150, 105, 0.1);
-      --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
     }
     .dark {
       --bg: #09090b;
@@ -361,7 +361,7 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       </div>
     </div>
 
-    <footer>subman · Paper &amp; Indigo (Light) / Obsidian &amp; Emerald (Dark)</footer>
+    <footer>subman · Quartz &amp; Deep Emerald (Light) / Obsidian &amp; Emerald (Dark)</footer>
   </div>
 
   <script>

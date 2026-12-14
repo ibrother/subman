@@ -206,7 +206,7 @@ export function App() {
               <button
                 type="button"
                 onClick={toggleTheme}
-                title={theme === 'dark' ? '切换至浅色主题（Paper & Indigo）' : '切换至暗色主题（Obsidian & Emerald）'}
+                title={theme === 'dark' ? '切换至浅色主题（Quartz & Deep Emerald）' : '切换至暗色主题（Obsidian & Emerald）'}
                 className="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
                 aria-label="切换主题"
               >

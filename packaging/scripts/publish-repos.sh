@@ -233,8 +233,10 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
       --gh-str: #a5d6ff;
     }
     * { box-sizing: border-box; }
+    html { scrollbar-gutter: stable; overflow-x: clip; }
     body {
       margin: 0;
+      overflow-x: clip;
       background: var(--bg);
       color: var(--text);
       font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

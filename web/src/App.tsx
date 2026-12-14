@@ -129,7 +129,7 @@ export function App() {
         }
 
   return (
-    <div className="min-h-screen overflow-x-hidden pb-[env(safe-area-inset-bottom)]">
+    <div className="min-h-screen overflow-x-clip pb-[env(safe-area-inset-bottom)]">
       <header
         className="sticky top-0 z-20 border-b backdrop-blur"
         style={{

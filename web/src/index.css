@@ -82,10 +82,12 @@
 }
 
 @layer base {
-  html, body {
-    overflow-x: hidden;
+  html {
+    scrollbar-gutter: stable;
+    overflow-x: clip;
   }
   body {
+    overflow-x: clip;
     background-color: var(--bg);
     color: var(--text);
     font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

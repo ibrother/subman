@@ -162,6 +162,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   const [editingFlowVal, setEditingFlowVal] = useState('')
   const [busyServerId, setBusyServerId] = useState<number | null>(null)
   const [busyInboundId, setBusyInboundId] = useState<number | null>(null)
+  const [busyNodeId, setBusyNodeId] = useState<number | null>(null)
 
   // User Inbound binding modal state (with smooth 155ms exit transition)
   const [managingUser, setManagingUser] = useState<UserAdminView | null>(null)
@@ -433,6 +434,32 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
       await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除节点模板失败', 'err')
+    }
+  }
+
+  const handleToggleNodeEnabled = async (n: AdminNode) => {
+    const depIds = n.inbound_ids ?? []
+    if (depIds.length === 0) {
+      onNotice(`模板「${n.name}」尚未绑定依赖 Inbound，请先勾选至少 1 个 Inbound 后保存`, 'warn')
+      openEditNode(n)
+      return
+    }
+    const nextEnabled = !n.enabled
+    setBusyNodeId(n.id)
+    try {
+      await api.updateNode(n.id, {
+        name: n.name,
+        mihomo_yaml_template: n.mihomo_yaml_template,
+        sort_order: n.sort_order,
+        enabled: nextEnabled,
+        inbound_ids: depIds,
+      })
+      onNotice(`节点模板「${n.name}」已${nextEnabled ? '启用' : '停用'}`, 'ok')
+      await loadOverview({ refreshXray: false })
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '切换模板状态失败', 'err')
+    } finally {
+      setBusyNodeId(null)
     }
   }
 
@@ -1635,17 +1662,18 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                               >
                                 {n.protocol || 'proxy'}
                               </span>
+                              <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                #{n.sort_order}
+                              </span>
                             </div>
-                            <span
-                              className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                              style={
-                                n.enabled
-                                  ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
-                                  : { backgroundColor: 'var(--surface)', color: 'var(--text-muted)' }
-                              }
-                            >
-                              {n.enabled ? '启用' : '停用'} · #{n.sort_order}
-                            </span>
+                            <StatusSwitchPill
+                              checked={n.enabled}
+                              label={n.enabled ? '已启用' : '已停用'}
+                              tone="ok"
+                              dashedInactive={depIds.length === 0}
+                              disabled={busyNodeId === n.id}
+                              onClick={() => void handleToggleNodeEnabled(n)}
+                            />
                           </div>
                           <div className="flex flex-wrap gap-1">
                             {depIds.length === 0 ? (
@@ -1763,16 +1791,14 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                                 {n.sort_order}
                               </td>
                               <td className="py-3 pr-4">
-                                <span
-                                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                                  style={
-                                    n.enabled
-                                      ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
-                                      : { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }
-                                  }
-                                >
-                                  {n.enabled ? '启用' : '停用'}
-                                </span>
+                                <StatusSwitchPill
+                                  checked={n.enabled}
+                                  label={n.enabled ? '已启用' : '已停用'}
+                                  tone="ok"
+                                  dashedInactive={depIds.length === 0}
+                                  disabled={busyNodeId === n.id}
+                                  onClick={() => void handleToggleNodeEnabled(n)}
+                                />
                               </td>
                               <td className="py-3 text-right">
                                 <div className="inline-flex gap-1.5">

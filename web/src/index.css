@@ -190,9 +190,14 @@ input[type="checkbox"]:not(.panel-switch) {
     box-shadow 140ms ease,
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-input[type="checkbox"]:not(.panel-switch):hover:not(:disabled) {
+input[type="checkbox"]:not(.panel-switch):not(:checked):hover:not(:disabled) {
   border-color: var(--accent);
   background-color: var(--surface-hover);
+}
+input[type="checkbox"]:not(.panel-switch):checked:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 input[type="checkbox"]:not(.panel-switch):active:not(:disabled) {
   transform: scale(0.92);

@@ -585,6 +585,7 @@ input[type="checkbox"].panel-switch:disabled {
     line-height: 1.45;
     text-align: left;
     white-space: pre-line;
+    overflow-wrap: anywhere;
     transition: opacity 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   [data-tip][data-tip-align="right"]::before {

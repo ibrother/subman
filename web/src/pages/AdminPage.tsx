@@ -130,6 +130,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
   const [loadingOnline, setLoadingOnline] = useState(false)
   const [autoRefreshOnline, setAutoRefreshOnline] = useState(true)
+  const [showAllOnlineUsers, setShowAllOnlineUsers] = useState(false)
   const [streamState, setStreamState] = useState<'live' | 'connecting' | 'reconnecting' | 'paused'>('connecting')
   const [loading, setLoading] = useState(true)
   const [subTab, setSubTab] = useState<AdminSubTab>('users')
@@ -937,11 +938,11 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
       {subTab === 'users' && (
         <div className="space-y-6">
           {/* Live Online Users Card */}
-          <div className="panel-card p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
+          <div className="panel-card min-w-0 p-4 sm:p-5">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2.5 sm:items-center">
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="relative flex h-2.5 w-2.5 items-center justify-center">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
                     {streamState === 'live' && (
                       <span
                         className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60"
@@ -962,7 +963,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                   </span>
                   <h3 className="text-sm font-semibold">实时在线用户与活跃 IP</h3>
                   <span
-                    className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    className="rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap"
                     data-tip="通过单条 SSE 实时推送在线状态、节点对账、流量采集与审计动态，切至后台自动暂停"
                     data-tip-align="left"
                     style={
@@ -982,12 +983,12 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                           : '已暂停'}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="mt-0.5 break-words text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   来自 Xray <code>GetUsersStats</code>（自动兼容旧版，需开启 <code>statsUserOnline: true</code>）
                   {online?.timestamp ? ` · 最近更新：${formatDateTime(online.timestamp)}` : ''}
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex shrink-0 flex-wrap items-center gap-3">
                 <label
                   className="inline-flex cursor-pointer items-center gap-2 text-xs select-none"
                   style={{ color: 'var(--text-muted)' }}
@@ -1016,7 +1017,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
 
             {online?.errors && online.errors.length > 0 && (
               <div
-                className="mb-3 rounded-lg px-3 py-2 text-xs"
+                className="mb-3 break-words rounded-lg px-3 py-2 text-xs"
                 style={{ backgroundColor: 'var(--warn-soft)', border: '1px solid var(--warn-border)', color: 'var(--warn)' }}
               >
                 部分 Xray 服务端在线状态查询异常：{online.errors.join('；')}
@@ -1031,46 +1032,65 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                 当前暂无在线用户（或 Xray 尚未开启 statsUserOnline）
               </p>
             ) : (
-              <div className="grid gap-3 md:grid-cols-2">
-                {online.users.map((ou) => (
-                  <div key={ou.user_id} className="panel-subtle p-3.5" style={{ borderColor: 'var(--ok-border)' }}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{ou.email}</span>
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
-                      >
-                        {ou.online_count} 个活跃 IP
-                      </span>
-                    </div>
-                    {ou.ips.length > 0 ? (
-                      <div className="mt-2.5 flex flex-wrap gap-1.5">
-                        {ou.ips.map((item) => (
-                          <span
-                            key={`${item.server_id}-${item.ip}`}
-                            title={
-                              item.last_seen_unix > 0
-                                ? `最近活跃：${new Date(item.last_seen_unix * 1000).toLocaleString('zh-CN', { hour12: false })}`
-                                : ''
-                            }
-                            className="inline-flex items-center gap-1.5 rounded px-2 py-1 font-mono text-[11px]"
-                            style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--accent-text)' }}
-                          >
-                            <span>{item.ip}</span>
-                            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              {item.server_name}
-                            </span>
-                          </span>
-                        ))}
+              <>
+                <div className="grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-2">
+                  {(showAllOnlineUsers ? online.users : online.users.slice(0, 6)).map((ou) => (
+                    <div
+                      key={ou.user_id}
+                      className="panel-subtle min-w-0 overflow-hidden p-3 sm:p-3.5"
+                      style={{ borderColor: 'var(--ok-border)' }}
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <span className="min-w-0 flex-1 truncate text-xs font-semibold" title={ou.email}>
+                          {ou.email}
+                        </span>
+                        <span
+                          className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
+                        >
+                          {ou.online_count} 个活跃 IP
+                        </span>
                       </div>
-                    ) : (
-                      <p className="mt-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        当前 Xray 版本仅返回在线计数，未返回 IP 列表
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
+                      {ou.ips.length > 0 ? (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {ou.ips.map((item) => (
+                            <span
+                              key={`${item.server_id}-${item.ip}`}
+                              title={
+                                item.last_seen_unix > 0
+                                  ? `${item.ip} (${item.server_name}) · 最近活跃：${new Date(item.last_seen_unix * 1000).toLocaleString('zh-CN', { hour12: false })}`
+                                  : `${item.ip} (${item.server_name})`
+                              }
+                              className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded px-2 py-1 font-mono text-[11px] leading-snug"
+                              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--accent-text)' }}
+                            >
+                              <span className="min-w-0 break-all">{item.ip}</span>
+                              <span className="max-w-full shrink-0 truncate font-sans text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                {item.server_name}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="mt-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          当前 Xray 版本仅返回在线计数，未返回 IP 列表
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {online.users.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllOnlineUsers((prev) => !prev)}
+                    className="btn-secondary mt-3 w-full py-1.5 text-center text-xs"
+                  >
+                    {showAllOnlineUsers
+                      ? '收起在线列表（仅展示前 6 位）'
+                      : `展开全部 ${online.users.length} 位在线用户（还有 ${online.users.length - 6} 位）`}
+                  </button>
+                )}
+              </>
             )}
           </div>
 

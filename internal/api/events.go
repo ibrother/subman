@@ -240,6 +240,11 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	// Subscribe BEFORE flushing the ready frame so no event published after the
+	// client receives `ready` can ever be missed.
+	ch, unsubscribe := s.events.subscribeUser(user.ID)
+	defer unsubscribe()
+
 	readyData, _ := json.Marshal(map[string]any{
 		"user_id":   user.ID,
 		"timestamp": time.Now().UTC(),
@@ -247,9 +252,6 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 	if !writeSSEFrame(w, rc, "ready", readyData) {
 		return
 	}
-
-	ch, unsubscribe := s.events.subscribeUser(user.ID)
-	defer unsubscribe()
 
 	keepalive := time.NewTicker(userKeepaliveInterval)
 	defer keepalive.Stop()

@@ -184,10 +184,8 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	// Flush an initial SSE comment immediately so EventSource.onopen fires right away.
-	_, _ = w.Write([]byte(": connected\n\n"))
-	_ = rc.Flush()
-
+	// Subscribe BEFORE flushing the connected comment so no event published after
+	// EventSource.onopen fires can ever be missed.
 	ch, initial, unsubscribe := s.onlineHub.subscribe()
 	defer unsubscribe()
 
@@ -197,6 +195,10 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 		evCh, unsubEvents = s.events.subscribeAdmin()
 		defer unsubEvents()
 	}
+
+	// Flush an initial SSE comment immediately so EventSource.onopen fires right away.
+	_, _ = w.Write([]byte(": connected\n\n"))
+	_ = rc.Flush()
 
 	if len(initial) > 0 {
 		if !writeSSEFrame(w, rc, "online", initial) {

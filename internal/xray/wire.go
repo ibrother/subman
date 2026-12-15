@@ -21,6 +21,8 @@ const (
 	MethodGetSysStats          = "/xray.app.stats.command.StatsService/GetSysStats"
 	MethodGetStatsOnline       = "/xray.app.stats.command.StatsService/GetStatsOnline"
 	MethodGetStatsOnlineIPList = "/xray.app.stats.command.StatsService/GetStatsOnlineIpList"
+	MethodGetAllOnlineUsers    = "/xray.app.stats.command.StatsService/GetAllOnlineUsers"
+	MethodGetUsersStats        = "/xray.app.stats.command.StatsService/GetUsersStats"
 )
 
 // rawMessage carries pre-encoded protobuf wire bytes for the standard "proto" gRPC content subtype.
@@ -72,6 +74,16 @@ type SysStats struct {
 	NumGoroutine uint32 `json:"num_goroutine"`
 	AllocBytes   uint64 `json:"alloc_bytes"`
 	UptimeSec    uint32 `json:"uptime_sec"`
+}
+
+type UserOnlineIPEntry struct {
+	IP       string
+	LastSeen int64
+}
+
+type UserOnlineStat struct {
+	Email string
+	IPs   []UserOnlineIPEntry
 }
 
 func appendStringField(b []byte, num protowire.Number, s string) []byte {
@@ -603,4 +615,147 @@ func decodeSysStatsResponse(b []byte) (SysStats, error) {
 		}
 	}
 	return s, nil
+}
+
+func decodeGetAllOnlineUsersResponse(b []byte) ([]string, error) {
+	var users []string
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.BytesType {
+			s, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			if s != "" {
+				users = append(users, s)
+			}
+			b = b[m:]
+		} else {
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return users, nil
+}
+
+func encodeGetUsersStatsRequest(includeTraffic, reset bool) []byte {
+	var req []byte
+	if includeTraffic {
+		req = appendVarintField(req, 1, 1)
+	}
+	if reset {
+		req = appendVarintField(req, 2, 1)
+	}
+	return req
+}
+
+func decodeOnlineIPEntry(b []byte) (UserOnlineIPEntry, error) {
+	var entry UserOnlineIPEntry
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return entry, protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			s, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return entry, protowire.ParseError(m)
+			}
+			entry.IP = s
+			b = b[m:]
+		case num == 2 && typ == protowire.VarintType:
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return entry, protowire.ParseError(m)
+			}
+			entry.LastSeen = int64(v)
+			b = b[m:]
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return entry, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return entry, nil
+}
+
+func decodeUserStat(b []byte) (UserOnlineStat, error) {
+	var u UserOnlineStat
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return u, protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			s, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return u, protowire.ParseError(m)
+			}
+			u.Email = s
+			b = b[m:]
+		case num == 2 && typ == protowire.BytesType:
+			rawIP, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return u, protowire.ParseError(m)
+			}
+			entry, err := decodeOnlineIPEntry(rawIP)
+			if err != nil {
+				return u, err
+			}
+			if entry.IP != "" {
+				u.IPs = append(u.IPs, entry)
+			}
+			b = b[m:]
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return u, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return u, nil
+}
+
+func decodeGetUsersStatsResponse(b []byte) ([]UserOnlineStat, error) {
+	var users []UserOnlineStat
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.BytesType {
+			rawU, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			u, err := decodeUserStat(rawU)
+			if err != nil {
+				return nil, err
+			}
+			users = append(users, u)
+			b = b[m:]
+		} else {
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return users, nil
 }

@@ -587,8 +587,19 @@ func (m *Manager) CollectStatsAll(ctx context.Context) error {
 	return nil
 }
 
-// GetOnlineSnapshot queries Xray StatsService (GetStatsOnlineIpList, with fallback to GetStatsOnline)
-// across all enabled servers for all enabled users and returns currently active users and IPs.
+func extractOnlineUserEmail(entry string) string {
+	if strings.Contains(entry, ">>>") {
+		_, rest, _ := strings.Cut(entry, ">>>")
+		email, _, _ := strings.Cut(rest, ">>>")
+		return email
+	}
+	return entry
+}
+
+// GetOnlineSnapshot queries Xray StatsService across all enabled servers and returns currently
+// active panel users and IPs. It prefers the single-RPC GetUsersStats (Xray-core >= 2026-04),
+// then falls back to GetAllOnlineUsers pre-filtering + GetStatsOnlineIpList / GetStatsOnline
+// on older Xray-core versions.
 func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -612,6 +623,11 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 		return snap
 	}
 
+	userByXrayEmail := make(map[string]db.User, len(users))
+	for _, u := range users {
+		userByXrayEmail[u.XrayEmail()] = u
+	}
+
 	byUser := make(map[int64]*OnlineUser, len(users))
 
 	for _, sv := range servers {
@@ -624,8 +640,72 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 			continue
 		}
 
+		// Fast path: 1 RPC per server via GetUsersStats (include_traffic=false, reset=false).
+		statsUsers, err := client.GetUsersStats(ctx, false, false)
+		if err == nil {
+			for _, us := range statsUsers {
+				u, ok := userByXrayEmail[us.Email]
+				if !ok || len(us.IPs) == 0 {
+					continue
+				}
+				var entry *OnlineUser
+				for _, ip := range us.IPs {
+					if ip.IP == "" {
+						continue
+					}
+					if entry == nil {
+						entry = byUser[u.ID]
+						if entry == nil {
+							entry = &OnlineUser{UserID: u.ID, Email: u.Email}
+							byUser[u.ID] = entry
+						}
+					}
+					entry.IPs = append(entry.IPs, OnlineIP{
+						IP:         ip.IP,
+						ServerID:   sv.ID,
+						ServerName: sv.Name,
+						LastSeenAt: ip.LastSeen,
+					})
+					entry.OnlineCount++
+				}
+			}
+			continue
+		}
+		if !isUnimplementedErr(err) {
+			snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
+			continue
+		}
+
+		// Fallback for older Xray-core versions without GetUsersStats:
+		// try GetAllOnlineUsers first (Xray-core >= 2025-12) to skip offline users before per-user IP queries.
+		targetUsers := users
+		onlineEntries, err := client.GetAllOnlineUsers(ctx)
+		if err == nil {
+			filtered := make([]db.User, 0, len(onlineEntries))
+			seen := make(map[int64]struct{}, len(onlineEntries))
+			for _, raw := range onlineEntries {
+				email := extractOnlineUserEmail(raw)
+				u, ok := userByXrayEmail[email]
+				if !ok {
+					continue
+				}
+				if _, dup := seen[u.ID]; dup {
+					continue
+				}
+				seen[u.ID] = struct{}{}
+				filtered = append(filtered, u)
+			}
+			if len(filtered) == 0 {
+				continue
+			}
+			targetUsers = filtered
+		} else if !isUnimplementedErr(err) {
+			snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
+			continue
+		}
+
 		ipListUnsupported := false
-		for _, u := range users {
+		for _, u := range targetUsers {
 			statName := fmt.Sprintf("user>>>%s>>>online", u.XrayEmail())
 
 			if !ipListUnsupported {
@@ -658,7 +738,7 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 				}
 			}
 
-			// Fallback for older Xray-core versions without GetStatsOnlineIpList.
+			// Final fallback for legacy Xray-core versions without GetStatsOnlineIpList.
 			cnt, err := client.GetStatsOnline(ctx, statName)
 			if err != nil {
 				snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))

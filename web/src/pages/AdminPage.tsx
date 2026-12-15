@@ -983,7 +983,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  来自 Xray <code>GetStatsOnlineIpList</code>（需开启 <code>statsUserOnline: true</code>）
+                  来自 Xray <code>GetUsersStats</code>（自动兼容旧版，需开启 <code>statsUserOnline: true</code>）
                   {online?.timestamp ? ` · 最近更新：${formatDateTime(online.timestamp)}` : ''}
                 </p>
               </div>

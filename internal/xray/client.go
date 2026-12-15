@@ -21,6 +21,8 @@ type Client interface {
 	GetSysStats(ctx context.Context) (SysStats, error)
 	GetStatsOnline(ctx context.Context, name string) (int64, error)
 	GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error)
+	GetAllOnlineUsers(ctx context.Context) ([]string, error)
+	GetUsersStats(ctx context.Context, includeTraffic, reset bool) ([]UserOnlineStat, error)
 	Close() error
 }
 
@@ -154,6 +156,29 @@ func (c *GRPCClient) GetStatsOnlineIPList(ctx context.Context, name string) (map
 		return nil, err
 	}
 	return decodeGetStatsOnlineIPListResponse(resp.data)
+}
+
+func (c *GRPCClient) GetAllOnlineUsers(ctx context.Context) ([]string, error) {
+	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	if err := c.conn.Invoke(ctx, MethodGetAllOnlineUsers, &rawMessage{}, &resp, grpc.ForceCodec(rawProtoCodec{})); err != nil {
+		return nil, err
+	}
+	return decodeGetAllOnlineUsersResponse(resp.data)
+}
+
+func (c *GRPCClient) GetUsersStats(ctx context.Context, includeTraffic, reset bool) ([]UserOnlineStat, error) {
+	payload := encodeGetUsersStatsRequest(includeTraffic, reset)
+	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var resp rawMessage
+	if err := c.conn.Invoke(ctx, MethodGetUsersStats, &rawMessage{data: payload}, &resp, grpc.ForceCodec(rawProtoCodec{})); err != nil {
+		return nil, err
+	}
+	return decodeGetUsersStatsResponse(resp.data)
 }
 
 func isUnimplementedErr(err error) bool {

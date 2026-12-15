@@ -25,6 +25,15 @@ export function ConfirmDialog({ options, leaving, onResolve }: Props) {
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
+    if (!options) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [options])
+
+  useEffect(() => {
     if (!options || leaving) return
     const tone = options.tone ?? 'warn'
     // Focus cancel by default for destructive actions to prevent accidental Enter confirmation.
@@ -91,7 +100,8 @@ export function ConfirmDialog({ options, leaving, onResolve }: Props) {
 
   return (
     <div
-      className={`${leaving ? 'confirm-backdrop-exit' : 'confirm-backdrop-enter'} fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 backdrop-blur-[2px] sm:items-center sm:p-4`}
+      className={`${leaving ? 'confirm-backdrop-exit' : 'confirm-backdrop-enter'} fixed inset-0 z-50 flex items-end justify-center p-3 backdrop-blur-[2px] sm:items-center sm:p-4`}
+      style={{ backgroundColor: 'var(--backdrop)' }}
       onClick={() => onResolve(false)}
       role="presentation"
     >

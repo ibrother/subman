@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { KeyRound, LayoutDashboard, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
+import { KeyRound, LayoutDashboard, Moon, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
@@ -195,9 +195,51 @@ export function App() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
-        <RefreshCw className="mr-2 h-4 w-4 animate-spin" style={{ color: 'var(--accent)' }} />
-        正在验证身份并加载面板...
+      <div className="min-h-screen overflow-x-clip">
+        <header
+          className="sticky top-0 z-20 border-b"
+          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+        >
+          <div className="mx-auto flex max-w-6xl items-center justify-between px-3 py-3 sm:px-4">
+            <div className="flex items-center gap-3">
+              <div className="skeleton h-9 w-9 rounded-lg" />
+              <div className="space-y-1.5">
+                <div className="skeleton h-3.5 w-28" />
+                <div className="skeleton h-3 w-40" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="skeleton hidden h-8 w-20 md:block" />
+              <div className="skeleton hidden h-8 w-20 md:block" />
+              <div className="skeleton h-8 w-8 rounded-lg" />
+              <div className="skeleton h-8 w-8 rounded-lg" />
+            </div>
+          </div>
+        </header>
+        <main className="mx-auto max-w-6xl space-y-5 px-3 py-5 sm:px-4 sm:py-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className={`panel-card space-y-2.5 p-4 ${i === 2 ? 'col-span-2 sm:col-span-1' : ''}`}>
+                <div className="skeleton h-3 w-20" />
+                <div className="skeleton h-7 w-28" />
+                <div className="skeleton h-3 w-36" />
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            {[0, 1].map((i) => (
+              <div key={i} className="panel-card space-y-3 p-5">
+                <div className="skeleton h-4 w-32" />
+                <div className="skeleton h-3 w-56" />
+                <div className="skeleton h-9 w-full" />
+                <div className="flex justify-between pt-1">
+                  <div className="skeleton h-3 w-36" />
+                  <div className="skeleton h-7 w-24" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </main>
       </div>
     )
   }
@@ -258,7 +300,8 @@ export function App() {
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <h1 className="text-sm font-bold tracking-tight">subman</h1>
                   <span
-                    title={me.app_commit && me.app_commit !== 'none' ? `commit ${me.app_commit}` : undefined}
+                    data-tip={me.app_commit && me.app_commit !== 'none' ? `commit ${me.app_commit}` : undefined}
+                    data-tip-pos="bottom"
                     className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
                     style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
                   >
@@ -325,7 +368,9 @@ export function App() {
                 href={me.github_url || 'https://github.com/ibrother/subman'}
                 target="_blank"
                 rel="noreferrer"
-                title="GitHub 仓库（ibrother/subman）"
+                data-tip="GitHub 仓库（ibrother/subman）"
+                data-tip-pos="bottom"
+                data-tip-align="right"
                 aria-label="GitHub 仓库"
                 className="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
               >
@@ -337,7 +382,9 @@ export function App() {
               <button
                 type="button"
                 onClick={toggleTheme}
-                title={theme === 'dark' ? '切换至浅色主题（Quartz & Deep Emerald）' : '切换至暗色主题（Obsidian & Emerald）'}
+                data-tip={theme === 'dark' ? '切换至浅色主题（Quartz）' : '切换至暗色主题（Obsidian）'}
+                data-tip-pos="bottom"
+                data-tip-align="right"
                 className="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
                 aria-label="切换主题"
               >

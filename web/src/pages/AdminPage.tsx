@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -44,6 +44,87 @@ interface Props {
 
 type AdminSubTab = 'users' | 'nodes' | 'servers'
 
+interface SwitchPillProps {
+  checked: boolean
+  label: string
+  suffix?: string
+  tone?: 'ok' | 'accent'
+  dashedInactive?: boolean
+  disabled?: boolean
+  tip?: string
+  tipAlign?: 'left' | 'right'
+  onClick: () => void
+}
+
+function StatusSwitchPill({
+  checked,
+  label,
+  suffix,
+  tone = 'ok',
+  dashedInactive = false,
+  disabled = false,
+  tip,
+  tipAlign,
+  onClick,
+}: SwitchPillProps) {
+  const activeSoft = tone === 'ok' ? 'var(--ok-soft)' : 'var(--accent-soft)'
+  const activeBorder = tone === 'ok' ? 'var(--ok-border)' : 'var(--accent-border)'
+  const activeText = tone === 'ok' ? 'var(--ok)' : 'var(--accent-text)'
+  const activeTrack = tone === 'ok' ? 'var(--ok)' : 'var(--accent)'
+
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onClick}
+      data-tip={tip}
+      data-tip-align={tipAlign}
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
+      style={
+        checked && !dashedInactive
+          ? { backgroundColor: activeSoft, border: `1px solid ${activeBorder}`, color: activeText }
+          : checked && dashedInactive
+            ? {
+                backgroundColor: 'var(--surface-subtle)',
+                border: '1px dashed var(--border)',
+                color: 'var(--text-secondary)',
+              }
+            : {
+                backgroundColor: 'var(--surface-subtle)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-muted)',
+              }
+      }
+    >
+      <span
+        className="relative inline-block h-3.5 w-6 shrink-0 rounded-full transition-colors"
+        style={{
+          backgroundColor:
+            checked && !dashedInactive
+              ? activeTrack
+              : checked && dashedInactive
+                ? 'var(--text-muted)'
+                : 'var(--border)',
+        }}
+      >
+        <span
+          className="absolute top-[2px] left-[2px] h-2.5 w-2.5 rounded-full transition-transform"
+          style={{
+            backgroundColor: checked ? 'var(--accent-fg)' : 'var(--surface)',
+            transform: checked ? 'translateX(10px)' : 'translateX(0)',
+          }}
+        />
+      </span>
+      <span>
+        {label}
+        {suffix ? <span className="opacity-75">{suffix}</span> : null}
+      </span>
+    </button>
+  )
+}
+
 export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null)
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
@@ -82,10 +163,32 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   const [busyServerId, setBusyServerId] = useState<number | null>(null)
   const [busyInboundId, setBusyInboundId] = useState<number | null>(null)
 
-  // User Inbound binding modal state
+  // User Inbound binding modal state (with smooth 155ms exit transition)
   const [managingUser, setManagingUser] = useState<UserAdminView | null>(null)
+  const [managingUserLeaving, setManagingUserLeaving] = useState(false)
   const [managingUserInbounds, setManagingUserInbounds] = useState<number[]>([])
   const [savingUserInbounds, setSavingUserInbounds] = useState(false)
+  const modalExitTimerRef = useRef<number | null>(null)
+
+  const closeUserInboundsModal = useCallback(() => {
+    setManagingUserLeaving(true)
+    if (modalExitTimerRef.current !== null) {
+      window.clearTimeout(modalExitTimerRef.current)
+    }
+    modalExitTimerRef.current = window.setTimeout(() => {
+      modalExitTimerRef.current = null
+      setManagingUser(null)
+      setManagingUserLeaving(false)
+    }, 155)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (modalExitTimerRef.current !== null) {
+        window.clearTimeout(modalExitTimerRef.current)
+      }
+    }
+  }, [])
 
   const loadOverview = useCallback(
     async (opts?: { refreshXray?: boolean }) => {
@@ -236,14 +339,19 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
 
   useEffect(() => {
     if (!managingUser) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !savingUserInbounds) {
-        setManagingUser(null)
+        closeUserInboundsModal()
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [managingUser, savingUserInbounds])
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [managingUser, savingUserInbounds, closeUserInboundsModal])
 
   const openCreateNode = (preset?: NodePreset) => {
     const chosen = preset ?? data?.node_presets[0]
@@ -555,6 +663,11 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   }
 
   const openUserInboundsModal = (u: UserAdminView) => {
+    if (modalExitTimerRef.current !== null) {
+      window.clearTimeout(modalExitTimerRef.current)
+      modalExitTimerRef.current = null
+    }
+    setManagingUserLeaving(false)
     setManagingUser(u)
     setManagingUserInbounds([...(u.inbound_ids ?? [])])
   }
@@ -578,7 +691,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
           'ok',
         )
       }
-      setManagingUser(null)
+      closeUserInboundsModal()
       await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存用户 Inbound 绑定失败', 'err')
@@ -589,8 +702,39 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
 
   if (loading || !data) {
     return (
-      <div className="py-16 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-        正在加载管理后台数据...
+      <div className="space-y-4 sm:space-y-6">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="grid grid-cols-3 gap-1.5 sm:flex sm:gap-2">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="skeleton h-9 w-full sm:h-8 sm:w-24" />
+            ))}
+          </div>
+          <div className="skeleton h-9 w-full sm:w-44" />
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className={`panel-card space-y-2 p-3.5 sm:p-4 ${i === 0 ? 'col-span-2 sm:col-span-1' : ''}`}>
+              <div className="skeleton h-3 w-20" />
+              <div className="skeleton h-6 w-24" />
+              <div className="skeleton h-3 w-28" />
+            </div>
+          ))}
+        </div>
+        <div className="panel-card space-y-3 p-5">
+          <div className="flex items-center justify-between">
+            <div className="skeleton h-4 w-40" />
+            <div className="skeleton h-7 w-28" />
+          </div>
+          <div className="skeleton h-20 w-full" />
+        </div>
+        <div className="panel-card space-y-3 p-5">
+          <div className="skeleton h-4 w-32" />
+          <div className="space-y-2.5">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="skeleton h-12 w-full" />
+            ))}
+          </div>
+        </div>
       </div>
     )
   }
@@ -792,7 +936,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                   <h3 className="text-sm font-semibold">实时在线用户与活跃 IP</h3>
                   <span
                     className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    title="通过单条 SSE 实时推送在线状态、节点对账、流量采集与审计动态，切至后台自动暂停"
+                    data-tip="通过单条 SSE 实时推送在线状态、节点对账、流量采集与审计动态，切至后台自动暂停"
+                    data-tip-align="left"
                     style={
                       streamState === 'live'
                         ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)', border: '1px solid var(--ok-border)' }
@@ -817,12 +962,14 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
               </div>
               <div className="flex items-center gap-3">
                 <label
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                  className="inline-flex cursor-pointer items-center gap-2 text-xs select-none"
                   style={{ color: 'var(--text-muted)' }}
-                  title="开启后通过 SSE 实时推送在线变更，切后台自动断开省资源"
+                  data-tip="开启后通过 SSE 实时推送在线与后台变更，切后台自动断开省资源"
+                  data-tip-align="right"
                 >
                   <input
                     type="checkbox"
+                    className="panel-switch"
                     checked={autoRefreshOnline}
                     onChange={(e) => setAutoRefreshOnline(e.target.checked)}
                   />
@@ -1132,7 +1279,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                             <span style={{ color: 'var(--text-muted)' }}>离线</span>
                           ) : (
                             <span
-                              title={ou.ips.map((i) => `${i.ip} (${i.server_name})`).join('\n')}
+                              data-tip={ou.ips.map((i) => `${i.ip} (${i.server_name})`).join('\n')}
                               className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
                               style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
                             >
@@ -1153,7 +1300,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                                 (u.inbound_ids?.length ?? 0) > 0 ? 'var(--accent-text)' : 'var(--text-muted)',
                               border: '1px solid var(--border)',
                             }}
-                            title="点击管理该用户绑定的 Inbound"
+                            data-tip="点击管理该用户绑定的 Inbound"
                           >
                             <Link2 className="h-3 w-3" />
                             <span>
@@ -1185,7 +1332,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                             <button
                               type="button"
                               disabled={protectedAdmin && u.enabled}
-                              title={protectedAdmin ? '种子超管或当前登录账号受保护' : ''}
+                              data-tip={protectedAdmin ? '种子超管或当前登录账号受保护' : undefined}
+                              data-tip-align="right"
                               onClick={async () => {
                                 try {
                                   const res = await api.toggleUser(u.id, !u.enabled)
@@ -1202,7 +1350,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                             <button
                               type="button"
                               disabled={protectedAdmin && u.role === 'admin'}
-                              title={protectedAdmin ? '种子超管或当前登录账号不可降级' : ''}
+                              data-tip={protectedAdmin ? '种子超管或当前登录账号不可降级' : undefined}
+                              data-tip-align="right"
                               onClick={async () => {
                                 const nextRole = u.role === 'admin' ? 'user' : 'admin'
                                 try {
@@ -1319,7 +1468,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                           className="panel-input w-full px-2.5 py-2 text-base sm:text-xs"
                         />
                       </div>
-                      <label className="mb-2 inline-flex items-center gap-1.5 text-xs">
+                      <label className="mb-2 inline-flex cursor-pointer items-center gap-2 text-xs select-none">
                         <input
                           type="checkbox"
                           checked={nodeForm.enabled}
@@ -1844,10 +1993,10 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                 const serverBusy = busyServerId === sv.id
 
                 return (
-                  <div key={sv.id} className="panel-subtle overflow-hidden">
+                  <div key={sv.id} className="panel-subtle">
                     {/* Server Header */}
                     <div
-                      className="flex flex-col gap-3 border-b p-3.5 text-xs sm:flex-row sm:items-start sm:justify-between"
+                      className="flex flex-col gap-3 rounded-t-lg border-b p-3.5 text-xs sm:flex-row sm:items-start sm:justify-between"
                       style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
                     >
                       <div className="min-w-0">
@@ -1911,52 +2060,46 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusSwitchPill
+                          checked={sv.enabled}
+                          label={sv.enabled ? '节点启用' : '节点停用'}
+                          tone="ok"
                           disabled={serverBusy}
+                          tip={sv.enabled ? '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）' : '点击启用此节点并立即自动发现 Inbound'}
+                          tipAlign="right"
                           onClick={() => void handleQuickToggleServer(sv, 'enabled')}
-                          className="btn-secondary px-2.5 py-1 text-[11px]"
-                          style={
-                            sv.enabled
-                              ? { backgroundColor: 'var(--ok-soft)', borderColor: 'var(--ok-border)', color: 'var(--ok)' }
-                              : undefined
-                          }
-                        >
-                          {sv.enabled ? '已启用' : '已停用'}
-                        </button>
-                        <button
-                          type="button"
+                        />
+                        <StatusSwitchPill
+                          checked={sv.auto_bind_new_users}
+                          label="新用户自动绑定"
+                          tone="accent"
+                          dashedInactive={!sv.enabled}
                           disabled={serverBusy}
+                          tip="开启后，新注册用户会自动绑定此节点下同样开启自动绑定的启用 Inbound"
+                          tipAlign="right"
                           onClick={() => void handleQuickToggleServer(sv, 'auto_bind_new_users')}
-                          className="btn-secondary px-2.5 py-1 text-[11px]"
-                          title="开启后，新注册用户会自动绑定此节点下同样开启自动绑定的启用 Inbound"
-                          style={
-                            sv.auto_bind_new_users
-                              ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent-text)' }
-                              : undefined
-                          }
-                        >
-                          新用户自动绑定：{sv.auto_bind_new_users ? '开' : '关'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={serverBusy}
-                          onClick={() => openEditServer(sv)}
-                          className="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                        >
-                          <Edit3 className="h-3 w-3" />
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          disabled={serverBusy}
-                          onClick={() => void handleDeleteServer(sv)}
-                          className="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          删除
-                        </button>
+                        />
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={serverBusy}
+                            onClick={() => openEditServer(sv)}
+                            className="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={serverBusy}
+                            onClick={() => void handleDeleteServer(sv)}
+                            className="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            删除
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -2002,7 +2145,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                                         <span
                                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"
                                           style={{ backgroundColor: 'var(--warn-soft)', border: '1px solid var(--warn-border)', color: 'var(--warn)' }}
-                                          title="最近一次探测未在 Xray 中发现该 tag；已保留绑定关系，如需彻底清理可点击删除残留"
+                                          data-tip="最近一次探测未在 Xray 中发现该 tag；已保留绑定关系，如需彻底清理可点击删除残留"
+                                          data-tip-align="left"
                                         >
                                           <AlertTriangle className="h-3 w-3" />
                                           未在 Xray 中发现
@@ -2037,10 +2181,14 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                                     )}
                                   </div>
 
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <button
-                                      type="button"
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <StatusSwitchPill
+                                      checked={ib.enabled}
+                                      label={ib.enabled ? '已启用' : '已停用'}
+                                      tone="ok"
                                       disabled={inboundBusy}
+                                      tip={ib.enabled ? '点击停用此 Inbound（主动清理 Xray 中的面板用户 u_*）' : '点击启用此 Inbound 并同步已绑定用户'}
+                                      tipAlign="right"
                                       onClick={async () => {
                                         if (ib.enabled) {
                                           const ok = await onConfirm({
@@ -2064,19 +2212,21 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                                             : `已启用 ${ib.inbound_tag} 并同步已绑定用户`,
                                         )
                                       }}
-                                      className="btn-secondary px-2.5 py-1 text-[11px]"
-                                      style={
-                                        ib.enabled
-                                          ? { backgroundColor: 'var(--ok-soft)', borderColor: 'var(--ok-border)', color: 'var(--ok)' }
-                                          : undefined
-                                      }
-                                    >
-                                      {ib.enabled ? '已启用' : '已停用'}
-                                    </button>
+                                    />
 
-                                    <button
-                                      type="button"
+                                    <StatusSwitchPill
+                                      checked={ib.auto_bind_new_users}
+                                      label="自动绑定"
+                                      suffix={ib.auto_bind_new_users && !autoBindEffective ? ' (未生效)' : undefined}
+                                      tone="accent"
+                                      dashedInactive={!autoBindEffective}
                                       disabled={inboundBusy}
+                                      tip={
+                                        autoBindEffective
+                                          ? '当前对新注册用户生效（节点与 Inbound 均已启用且开启自动绑定）'
+                                          : '需节点启用 + 节点自动绑定 + Inbound 启用 + Inbound 自动绑定四项同时开启才会对新用户生效'
+                                      }
+                                      tipAlign="right"
                                       onClick={() =>
                                         void handleUpdateInbound(
                                           ib,
@@ -2084,46 +2234,33 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                                           `已${ib.auto_bind_new_users ? '关闭' : '开启'} ${ib.inbound_tag} 的新用户自动绑定`,
                                         )
                                       }
-                                      title={
-                                        autoBindEffective
-                                          ? '当前对新注册用户生效（节点与 Inbound 均已启用且开启自动绑定）'
-                                          : '需节点启用+节点自动绑定+Inbound启用+Inbound自动绑定四项同时开启才会对新用户生效'
-                                      }
-                                      className="btn-secondary px-2.5 py-1 text-[11px]"
-                                      style={
-                                        autoBindEffective
-                                          ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent-text)' }
-                                          : ib.auto_bind_new_users
-                                            ? { borderStyle: 'dashed', color: 'var(--text-secondary)' }
-                                            : undefined
-                                      }
-                                    >
-                                      新用户自动绑定：{ib.auto_bind_new_users ? '开' : '关'}
-                                      {ib.auto_bind_new_users && !autoBindEffective ? ' (未生效)' : ''}
-                                    </button>
+                                    />
 
-                                    <button
-                                      type="button"
-                                      disabled={inboundBusy}
-                                      onClick={() => void handleBindAllUsersToInbound(ib)}
-                                      className="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                                      title="将当前所有已启用用户一键绑定到此 Inbound"
-                                    >
-                                      <UserPlus className="h-3 w-3" />
-                                      绑定全员
-                                    </button>
-
-                                    {(!ib.present_in_xray || !sv.enabled) && (
+                                    <div className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
                                         disabled={inboundBusy}
-                                        onClick={() => void handleDeleteInbound(ib)}
-                                        className="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                                        onClick={() => void handleBindAllUsersToInbound(ib)}
+                                        className="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                                        data-tip="将当前所有已启用用户一键绑定到此 Inbound"
+                                        data-tip-align="right"
                                       >
-                                        <Trash2 className="h-3 w-3" />
-                                        删除残留
+                                        <UserPlus className="h-3 w-3" />
+                                        绑定全员
                                       </button>
-                                    )}
+
+                                      {(!ib.present_in_xray || !sv.enabled) && (
+                                        <button
+                                          type="button"
+                                          disabled={inboundBusy}
+                                          onClick={() => void handleDeleteInbound(ib)}
+                                          className="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                          删除残留
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
 
@@ -2338,13 +2475,15 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
       {/* User Inbound Binding Modal */}
       {managingUser && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 backdrop-blur-[2px] sm:items-center sm:p-4"
+          className={`${managingUserLeaving ? 'confirm-backdrop-exit' : 'confirm-backdrop-enter'} fixed inset-0 z-50 flex items-end justify-center p-3 backdrop-blur-[2px] sm:items-center sm:p-4`}
+          style={{ backgroundColor: 'var(--backdrop)' }}
           onClick={() => {
-            if (!savingUserInbounds) setManagingUser(null)
+            if (!savingUserInbounds) closeUserInboundsModal()
           }}
         >
           <div
-            className="panel-card flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden shadow-xl"
+            className={`${managingUserLeaving ? 'confirm-panel-exit' : 'confirm-panel-enter'} panel-card flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden`}
+            style={{ boxShadow: 'var(--shadow-toast)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div
@@ -2362,7 +2501,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
               <button
                 type="button"
                 disabled={savingUserInbounds}
-                onClick={() => setManagingUser(null)}
+                onClick={closeUserInboundsModal}
                 className="btn-secondary shrink-0 p-1.5"
                 aria-label="关闭"
               >
@@ -2502,7 +2641,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
               <button
                 type="button"
                 disabled={savingUserInbounds}
-                onClick={() => setManagingUser(null)}
+                onClick={closeUserInboundsModal}
                 className="btn-secondary px-3.5 py-1.5 text-xs"
               >
                 取消

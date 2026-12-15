@@ -32,17 +32,19 @@ import {
   UserAdminView,
 } from '../api/client'
 import { CodeBlock } from '../components/CodeBlock'
+import { ConfirmFn } from '../components/ConfirmDialog'
 import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
 
 interface Props {
   currentUserId: number
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
+  onConfirm: ConfirmFn
 }
 
 type AdminSubTab = 'users' | 'nodes' | 'servers'
 
-export function AdminPage({ currentUserId, onNotice }: Props) {
+export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null)
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
   const [loadingOnline, setLoadingOnline] = useState(false)
@@ -85,16 +87,19 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   const [managingUserInbounds, setManagingUserInbounds] = useState<number[]>([])
   const [savingUserInbounds, setSavingUserInbounds] = useState(false)
 
-  const loadOverview = useCallback(async () => {
-    try {
-      const res = await api.getAdminOverview()
-      setData(res)
-    } catch (e) {
-      onNotice(e instanceof Error ? e.message : '加载管理员总览失败', 'err')
-    } finally {
-      setLoading(false)
-    }
-  }, [onNotice])
+  const loadOverview = useCallback(
+    async (opts?: { refreshXray?: boolean }) => {
+      try {
+        const res = await api.getAdminOverview(opts)
+        setData(res)
+      } catch (e) {
+        onNotice(e instanceof Error ? e.message : '加载管理员总览失败', 'err')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [onNotice],
+  )
 
   const loadOnline = useCallback(async () => {
     setLoadingOnline(true)
@@ -109,10 +114,11 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   }, [])
 
   useEffect(() => {
-    void loadOverview()
+    void loadOverview({ refreshXray: true })
   }, [loadOverview])
 
-  // Real-time SSE stream with Page Visibility pause/resume (zero polling when tab is hidden or toggled off)
+  // Multiplexed real-time Admin SSE stream (online status + sync/traffic/audit refresh events)
+  // with Page Visibility pause/resume (zero polling when tab is hidden or toggled off).
   useEffect(() => {
     if (!autoRefreshOnline) {
       setStreamState('paused')
@@ -126,6 +132,15 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
 
     let es: EventSource | null = null
     let disposed = false
+    let refreshTimer: number | null = null
+
+    const scheduleOverviewRefresh = () => {
+      if (disposed || refreshTimer !== null) return
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        if (!disposed) void loadOverview({ refreshXray: false })
+      }, 250)
+    }
 
     const closeStream = () => {
       if (es) {
@@ -153,6 +168,18 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           // Ignore malformed event payload
         }
       })
+      source.addEventListener('refresh', (evt) => {
+        if (disposed) return
+        try {
+          const ev = JSON.parse((evt as MessageEvent).data) as { reason?: string; target?: string }
+          if (ev.reason === 'jit_register' && ev.target) {
+            onNotice(`新用户 ${ev.target} 已完成首次登录开通`, 'ok')
+          }
+        } catch {
+          // Ignore malformed metadata; still refresh overview
+        }
+        scheduleOverviewRefresh()
+      })
       source.onerror = () => {
         if (!disposed) setStreamState('reconnecting')
       }
@@ -163,6 +190,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         closeStream()
         setStreamState('paused')
       } else {
+        scheduleOverviewRefresh()
         connectStream()
       }
     }
@@ -177,9 +205,12 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
     return () => {
       disposed = true
       document.removeEventListener('visibilitychange', handleVisibility)
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
       closeStream()
     }
-  }, [autoRefreshOnline, loadOnline])
+  }, [autoRefreshOnline, loadOnline, loadOverview, onNotice])
 
   const handleSyncNow = async () => {
     setSyncing(true)
@@ -194,7 +225,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         const removed = res.sync_report.results.reduce((s, r) => s + r.removed, 0)
         onNotice(`Xray 同步与流量采集完成（+${added} / ~${updated} / -${removed}）`, 'ok')
       }
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
       await loadOnline()
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '同步失败', 'err')
@@ -274,18 +305,24 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         onNotice('节点模板已创建', 'ok')
       }
       setShowNodeForm(false)
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存节点模板失败', 'err')
     }
   }
 
   const handleDeleteNode = async (n: AdminNode) => {
-    if (!window.confirm(`确认删除节点模板「${n.name}」？`)) return
+    const ok = await onConfirm({
+      title: `确认删除节点模板「${n.name}」？`,
+      description: '删除后该模板将立即从所有用户的 Mihomo 订阅中移除，且不可恢复。',
+      confirmLabel: '确认删除',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await api.deleteNode(n.id)
       onNotice('节点模板已删除', 'ok')
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除节点模板失败', 'err')
     }
@@ -312,7 +349,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
       if (patch.flow !== undefined) {
         setEditingFlowInboundId(null)
       }
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '更新 Inbound 失败', 'err')
     } finally {
@@ -321,15 +358,17 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   }
 
   const handleBindAllUsersToInbound = async (ib: ServerInbound) => {
-    if (
-      !window.confirm(
-        `确认将当前全部已启用用户批量绑定到「${ib.server_name} / ${ib.inbound_tag}」？${
-          ib.enabled && ib.server_enabled ? '\n保存后将立即同步至 Xray。' : '\n（当前该 Inbound 或节点未启用，启用后将自动同步至 Xray）'
-        }`,
-      )
-    ) {
-      return
-    }
+    const ok = await onConfirm({
+      title: `一键绑定全员至「${ib.inbound_tag}」？`,
+      description: `将当前所有已启用用户批量绑定到 ${ib.server_name} / ${ib.inbound_tag}（已绑定用户自动跳过）。`,
+      details:
+        ib.enabled && ib.server_enabled
+          ? ['保存后将立即通过 gRPC 同步至该 Xray 入站', '依赖此 Inbound 的节点模板将对符合条件的用户立即生效']
+          : ['当前该 Inbound 或所属节点未启用，绑定记录将先保存在数据库中', '启用节点与该 Inbound 后将自动同步至 Xray'],
+      confirmLabel: '确认绑定全员',
+      tone: 'accent',
+    })
+    if (!ok) return
     setBusyInboundId(ib.id)
     try {
       const res = await api.bindAllUsersToInbound(ib.id)
@@ -338,7 +377,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
       } else {
         onNotice(`已为 ${ib.inbound_tag} 批量新增绑定 ${res.added_bindings} 名用户`, 'ok')
       }
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '批量绑定失败', 'err')
     } finally {
@@ -347,18 +386,23 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   }
 
   const handleDeleteInbound = async (ib: ServerInbound) => {
-    if (
-      !window.confirm(
-        `确认删除残留 Inbound 记录「${ib.server_name} / ${ib.inbound_tag}」？\n关联的用户绑定（${ib.bound_user_count} 人）与节点模板依赖（${ib.dependent_node_count} 条）也将一并清理。`,
-      )
-    ) {
-      return
-    }
+    const ok = await onConfirm({
+      title: `确认删除残留 Inbound「${ib.inbound_tag}」？`,
+      description: `将从数据库移除 ${ib.server_name} / ${ib.inbound_tag} 的历史记录。`,
+      details: [
+        `级联清理该 Inbound 的用户绑定（当前 ${ib.bound_user_count} 人）`,
+        `级联清理节点模板对该 Inbound 的依赖（当前 ${ib.dependent_node_count} 条模板）`,
+        '不会修改 Xray 服务端配置或运行状态',
+      ],
+      confirmLabel: '确认删除残留',
+      tone: 'danger',
+    })
+    if (!ok) return
     setBusyInboundId(ib.id)
     try {
       await api.deleteInbound(ib.id)
       onNotice(`已删除 Inbound 记录 ${ib.inbound_tag}`, 'ok')
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除 Inbound 记录失败', 'err')
     } finally {
@@ -399,7 +443,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         onNotice(serverForm.enabled ? 'Xray 节点已新增并自动探测 Inbound' : 'Xray 节点已新增（默认禁用，启用后将自动发现 Inbound）', 'ok')
       }
       setShowServerForm(false)
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存 Xray 节点失败', 'err')
     }
@@ -408,14 +452,19 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   const handleQuickToggleServer = async (sv: ServerInfo, field: 'enabled' | 'auto_bind_new_users') => {
     const nextEnabled = field === 'enabled' ? !sv.enabled : sv.enabled
     const nextAutoBind = field === 'auto_bind_new_users' ? !sv.auto_bind_new_users : sv.auto_bind_new_users
-    if (
-      field === 'enabled' &&
-      !nextEnabled &&
-      !window.confirm(
-        `确认禁用 Xray 节点「${sv.name}」？\n禁用后将停止对该节点的全部 gRPC 探测/同步/采集，依赖此节点 Inbound 的 Mihomo 模板也将从订阅中隐藏（Xray 运行状态保持不动）。`,
-      )
-    ) {
-      return
+    if (field === 'enabled' && !nextEnabled) {
+      const ok = await onConfirm({
+        title: `确认停用 Xray 节点「${sv.name}」？`,
+        description: `停用后，面板将彻底停止与 ${sv.grpc_addr} 的一切 gRPC 通信。`,
+        details: [
+          '停止该节点的 Inbound 自动发现、用户同步、流量采集与在线查询',
+          '所有依赖此节点下任意 Inbound 的 Mihomo 模板将从订阅中隐藏',
+          '远程 Xray 进程当前内存中的状态保持不动，重新启用后立即恢复对账',
+        ],
+        confirmLabel: '确认停用节点',
+        tone: 'warn',
+      })
+      if (!ok) return
     }
     setBusyServerId(sv.id)
     try {
@@ -429,7 +478,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         onNotice(
           nextEnabled
             ? `已启用 Xray 节点「${sv.name}」并完成 Inbound 自动发现`
-            : `已禁用 Xray 节点「${sv.name}」`,
+            : `已停用 Xray 节点「${sv.name}」`,
           'ok',
         )
       } else {
@@ -438,7 +487,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
           'ok',
         )
       }
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '更新节点开关失败', 'err')
     } finally {
@@ -447,22 +496,61 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
   }
 
   const handleDeleteServer = async (sv: ServerInfo) => {
-    if (
-      !window.confirm(
-        `确认删除 Xray 节点「${sv.name}」？\n将级联删除其名下所有持久化 Inbound 记录、用户绑定及模板依赖关系（不会修改远程 Xray 本身）。`,
-      )
-    ) {
-      return
-    }
+    const ok = await onConfirm({
+      title: `确认删除 Xray 节点「${sv.name}」？`,
+      description: `将删除节点记录 ${sv.grpc_addr} 及其全部关联数据，此操作不可恢复。`,
+      details: [
+        '级联删除该节点名下所有持久化 Inbound 记录',
+        '级联清理对应的用户 Inbound 绑定与节点模板依赖关系',
+        '不会修改远程 Xray 进程本身',
+      ],
+      confirmLabel: '确认删除节点',
+      tone: 'danger',
+    })
+    if (!ok) return
     setBusyServerId(sv.id)
     try {
       await api.deleteServer(sv.id)
       onNotice(`已删除 Xray 节点「${sv.name}」`, 'ok')
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除 Xray 节点失败', 'err')
     } finally {
       setBusyServerId(null)
+    }
+  }
+
+  const handleAdminResetUserUUID = async (u: UserAdminView) => {
+    const ok = await onConfirm({
+      title: `强制重置 ${u.email} 的 UUID？`,
+      description: '旧 UUID 将立即失效，新 UUID 会实时推送至该用户已绑定的启用 Xray 入站。',
+      confirmLabel: '确认重置 UUID',
+      tone: 'warn',
+    })
+    if (!ok) return
+    try {
+      const res = await api.adminResetUserUUID(u.id)
+      onNotice(res.sync_warning || `已重置 ${u.email} 的 UUID`, res.sync_warning ? 'warn' : 'ok')
+      await loadOverview({ refreshXray: false })
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : '重置失败', 'err')
+    }
+  }
+
+  const handleAdminResetUserSubToken = async (u: UserAdminView) => {
+    const ok = await onConfirm({
+      title: `强制重置 ${u.email} 的订阅链接 Token？`,
+      description: '旧订阅链接将立即失效并返回 404，该用户需更新客户端订阅 URL。',
+      confirmLabel: '确认重置 Token',
+      tone: 'warn',
+    })
+    if (!ok) return
+    try {
+      await api.adminResetUserSubToken(u.id)
+      onNotice(`已重置 ${u.email} 的订阅 Token`, 'ok')
+      await loadOverview({ refreshXray: false })
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : '重置失败', 'err')
     }
   }
 
@@ -491,7 +579,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
         )
       }
       setManagingUser(null)
-      await loadOverview()
+      await loadOverview({ refreshXray: false })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存用户 Inbound 绑定失败', 'err')
     } finally {
@@ -704,7 +792,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                   <h3 className="text-sm font-semibold">实时在线用户与活跃 IP</h3>
                   <span
                     className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    title="通过 SSE 每 3 秒共享采样，数据变化即时推送，切至后台自动暂停"
+                    title="通过单条 SSE 实时推送在线状态、节点对账、流量采集与审计动态，切至后台自动暂停"
                     style={
                       streamState === 'live'
                         ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)', border: '1px solid var(--ok-border)' }
@@ -934,7 +1022,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                           try {
                             const res = await api.toggleUser(u.id, !u.enabled)
                             onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
-                            await loadOverview()
+                            await loadOverview({ refreshXray: false })
                           } catch (e) {
                             onNotice(e instanceof Error ? e.message : '操作失败', 'err')
                           }
@@ -951,7 +1039,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                           try {
                             await api.setUserRole(u.id, nextRole)
                             onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
-                            await loadOverview()
+                            await loadOverview({ refreshXray: false })
                           } catch (e) {
                             onNotice(e instanceof Error ? e.message : '操作失败', 'err')
                           }
@@ -963,16 +1051,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          if (!window.confirm(`强制重置 ${u.email} 的 UUID？`)) return
-                          try {
-                            const res = await api.adminResetUserUUID(u.id)
-                            onNotice(res.sync_warning || `已重置 ${u.email} 的 UUID`, res.sync_warning ? 'warn' : 'ok')
-                            await loadOverview()
-                          } catch (e) {
-                            onNotice(e instanceof Error ? e.message : '重置失败', 'err')
-                          }
-                        }}
+                        onClick={() => void handleAdminResetUserUUID(u)}
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                         style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
                       >
@@ -980,16 +1059,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          if (!window.confirm(`强制重置 ${u.email} 的订阅链接 Token？`)) return
-                          try {
-                            await api.adminResetUserSubToken(u.id)
-                            onNotice(`已重置 ${u.email} 的订阅 Token`, 'ok')
-                            await loadOverview()
-                          } catch (e) {
-                            onNotice(e instanceof Error ? e.message : '重置失败', 'err')
-                          }
-                        }}
+                        onClick={() => void handleAdminResetUserSubToken(u)}
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                       >
                         重置 Token
@@ -1120,7 +1190,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                                 try {
                                   const res = await api.toggleUser(u.id, !u.enabled)
                                   onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
-                                  await loadOverview()
+                                  await loadOverview({ refreshXray: false })
                                 } catch (e) {
                                   onNotice(e instanceof Error ? e.message : '操作失败', 'err')
                                 }
@@ -1138,7 +1208,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                                 try {
                                   await api.setUserRole(u.id, nextRole)
                                   onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
-                                  await loadOverview()
+                                  await loadOverview({ refreshXray: false })
                                 } catch (e) {
                                   onNotice(e instanceof Error ? e.message : '操作失败', 'err')
                                 }
@@ -1150,16 +1220,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                             </button>
                             <button
                               type="button"
-                              onClick={async () => {
-                                if (!window.confirm(`强制重置 ${u.email} 的 UUID？`)) return
-                                try {
-                                  const res = await api.adminResetUserUUID(u.id)
-                                  onNotice(res.sync_warning || `已重置 ${u.email} 的 UUID`, res.sync_warning ? 'warn' : 'ok')
-                                  await loadOverview()
-                                } catch (e) {
-                                  onNotice(e instanceof Error ? e.message : '重置失败', 'err')
-                                }
-                              }}
+                              onClick={() => void handleAdminResetUserUUID(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                               style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
                             >
@@ -1167,16 +1228,7 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                             </button>
                             <button
                               type="button"
-                              onClick={async () => {
-                                if (!window.confirm(`强制重置 ${u.email} 的订阅链接 Token？`)) return
-                                try {
-                                  await api.adminResetUserSubToken(u.id)
-                                  onNotice(`已重置 ${u.email} 的订阅 Token`, 'ok')
-                                  await loadOverview()
-                                } catch (e) {
-                                  onNotice(e instanceof Error ? e.message : '重置失败', 'err')
-                                }
-                              }}
+                              onClick={() => void handleAdminResetUserSubToken(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                             >
                               重置 Token
@@ -1989,16 +2041,22 @@ export function AdminPage({ currentUserId, onNotice }: Props) {
                                     <button
                                       type="button"
                                       disabled={inboundBusy}
-                                      onClick={() => {
-                                        if (
-                                          ib.enabled &&
-                                          !window.confirm(
-                                            `确认停用 Inbound「${ib.inbound_tag}」？\n停用后会主动从 Xray 该入站移除全部面板托管用户（u_*），依赖它的节点模板也将从订阅中隐藏。`,
-                                          )
-                                        ) {
-                                          return
+                                      onClick={async () => {
+                                        if (ib.enabled) {
+                                          const ok = await onConfirm({
+                                            title: `确认停用 Inbound「${ib.inbound_tag}」？`,
+                                            description: `将停用 ${ib.server_name} 上的 ${ib.inbound_tag}（${ib.protocol.toUpperCase()}）入站。`,
+                                            details: [
+                                              '主动从 Xray 该入站移除全部面板托管用户（u_*），静态配置用户不受影响',
+                                              `依赖此 Inbound 的 Mihomo 节点模板（当前 ${ib.dependent_node_count} 条）将从订阅中隐藏`,
+                                              `已绑定的用户记录（当前 ${ib.bound_user_count} 人）会保留，重新启用后自动回放`,
+                                            ],
+                                            confirmLabel: '确认停用 Inbound',
+                                            tone: 'warn',
+                                          })
+                                          if (!ok) return
                                         }
-                                        void handleUpdateInbound(
+                                        await handleUpdateInbound(
                                           ib,
                                           { enabled: !ib.enabled },
                                           ib.enabled

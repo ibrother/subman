@@ -264,8 +264,12 @@ export const api = {
       method: 'DELETE',
     }),
 
-  getAdminOverview: () =>
-    request<AdminOverviewResponse>(`/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}`),
+  getAdminOverview: (opts?: { refreshXray?: boolean }) => {
+    const refresh = opts?.refreshXray === false ? '&refresh_xray=0' : ''
+    return request<AdminOverviewResponse>(
+      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}${refresh}`,
+    )
+  },
   getAdminOnline: () => request<OnlineSnapshot>('/api/admin/online'),
   toggleUser: (id: number, enabled: boolean) =>
     request<{ sync_warning?: string }>(`/api/admin/users/${id}/toggle`, {

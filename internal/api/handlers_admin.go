@@ -124,11 +124,12 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tzOffset := parseTZOffsetMinutes(r)
 	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
+	refreshXray := r.URL.Query().Get("refresh_xray") != "0"
 
 	var discoveryErrs []string
 	var serverRuntime map[int64]xray.ServerRuntimeInfo
 	var latestXray xray.LatestReleaseInfo
-	if s.xrayMgr != nil {
+	if s.xrayMgr != nil && refreshXray {
 		discoveryErrs = s.xrayMgr.RefreshDiscoveredInbounds(ctx)
 	}
 
@@ -277,6 +278,7 @@ func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_toggle", target.Email, fmt.Sprintf("enabled=%v", req.Enabled))
+	s.events.publishAdminAndUser(targetID, "user_toggle", target.Email)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":         updated,
@@ -329,6 +331,7 @@ func (s *Server) handleAdminSetUserRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_role", target.Email, "role="+req.Role)
+	s.events.publishAdminAndUser(targetID, "user_role", target.Email)
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 }
 
@@ -355,6 +358,7 @@ func (s *Server) handleAdminResetUserUUID(w http.ResponseWriter, r *http.Request
 		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "uuid_reset", updated.Email, "admin_forced")
+	s.events.publishAdminAndUser(targetID, "uuid_reset", updated.Email)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"xray_uuid":    updated.XrayUUID,
 		"sync_warning": syncWarning,
@@ -383,6 +387,7 @@ func (s *Server) handleAdminResetUserSubToken(w http.ResponseWriter, r *http.Req
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "sub_token_reset", updated.Email, "admin_forced")
+	s.events.publishAdminAndUser(targetID, "sub_token_reset", updated.Email)
 	writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
 }
 
@@ -438,6 +443,7 @@ func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Reque
 	}
 
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_inbounds", target.Email, fmt.Sprintf("inbounds=%d", len(boundIDs)))
+	s.events.publishAdminAndUser(targetID, "user_inbounds", target.Email)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"inbound_ids":           boundIDs,
 		"accessible_node_count": accessibleCount,
@@ -518,6 +524,7 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, fmt.Sprintf("protocol=%s inbounds=%d", node.Protocol, len(node.InboundIDs)))
+	s.events.publishAdminAndAllUsers("node_create", node.Name)
 	writeJSON(w, http.StatusCreated, node)
 }
 
@@ -566,6 +573,7 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v inbounds=%d", node.Enabled, len(node.InboundIDs)))
+	s.events.publishAdminAndAllUsers("node_update", node.Name)
 	writeJSON(w, http.StatusOK, node)
 }
 
@@ -590,6 +598,7 @@ func (s *Server) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_delete", existing.Name, "protocol="+existing.Protocol)
+	s.events.publishAdminAndAllUsers("node_delete", existing.Name)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -640,6 +649,7 @@ func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request
 		res := s.xrayMgr.SyncServer(r.Context(), updated.ServerID)
 		syncRes = &res
 	}
+	s.events.publishAdminAndAllUsers("inbound_update", fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"inbound":     updated,
 		"sync_result": syncRes,
@@ -671,6 +681,7 @@ func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_delete", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag), "removed stale record")
+	s.events.publishAdminAndAllUsers("inbound_delete", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag))
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -707,6 +718,7 @@ func (s *Server) handleAdminBindAllUsersToInbound(w http.ResponseWriter, r *http
 	if err != nil {
 		updated = existing
 	}
+	s.events.publishAdminAndAllUsers("inbound_bind_all", fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"inbound":        updated,
 		"added_bindings": added,
@@ -748,6 +760,7 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
+	s.events.publishAdminAndAllUsers("server_create", sv.Name)
 	writeJSON(w, http.StatusCreated, sv)
 }
 
@@ -798,6 +811,7 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
+	s.events.publishAdminAndAllUsers("server_update", sv.Name)
 	writeJSON(w, http.StatusOK, sv)
 }
 
@@ -825,6 +839,7 @@ func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request)
 		s.xrayMgr.CloseClient(existing.GRPCAddr)
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_delete", existing.Name, "grpc="+existing.GRPCAddr)
+	s.events.publishAdminAndAllUsers("server_delete", existing.Name)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -833,6 +848,7 @@ func (s *Server) handleAdminXraySync(w http.ResponseWriter, r *http.Request) {
 	rep := s.xrayMgr.SyncAll(r.Context())
 	statsErr := s.xrayMgr.CollectStatsAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "xray_resync", "manual", fmt.Sprintf("servers=%d", len(rep.Results)))
+	s.events.publishAdminAndAllUsers("xray_sync", "manual")
 
 	resp := map[string]any{
 		"sync_report": rep,

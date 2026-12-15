@@ -303,7 +303,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .toast-enter,
-  .toast-exit {
+  .toast-exit,
+  .confirm-backdrop-enter,
+  .confirm-backdrop-exit,
+  .confirm-panel-enter,
+  .confirm-panel-exit {
     animation-duration: 120ms;
   }
   @keyframes toast-in-mobile {
@@ -322,4 +326,61 @@
     from { opacity: 1; }
     to { opacity: 0; }
   }
+  @keyframes confirm-panel-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes confirm-panel-out {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
+}
+
+/* Theme-matched ConfirmDialog non-linear animations */
+@keyframes confirm-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes confirm-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes confirm-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes confirm-panel-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+  }
+}
+
+.confirm-backdrop-enter {
+  animation: confirm-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.confirm-backdrop-exit {
+  animation: confirm-backdrop-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.confirm-panel-enter {
+  animation: confirm-panel-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.confirm-panel-exit {
+  animation: confirm-panel-out 150ms cubic-bezier(0.4, 0, 1, 1) both;
 }

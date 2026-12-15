@@ -59,6 +59,10 @@ type Manager struct {
 
 	mu      sync.Mutex
 	clients map[string]Client
+
+	cbMu    sync.RWMutex
+	onSync  func(SyncReport)
+	onStats func()
 }
 
 func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logger *slog.Logger) *Manager {
@@ -78,6 +82,15 @@ func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logg
 
 func (m *Manager) SetXrayBinPath(binPath string) {
 	m.versions = NewVersionTracker(binPath)
+}
+
+// SetEventCallbacks registers optional hooks invoked when periodic sync detects
+// drift/health changes or when periodic stats collection persists new counters.
+func (m *Manager) SetEventCallbacks(onSync func(SyncReport), onStats func()) {
+	m.cbMu.Lock()
+	m.onSync = onSync
+	m.onStats = onStats
+	m.cbMu.Unlock()
 }
 
 func (m *Manager) GetLatestXrayRelease(ctx context.Context) LatestReleaseInfo {
@@ -152,7 +165,9 @@ func (m *Manager) getClientLocked(addr string) (Client, error) {
 func (m *Manager) Start(ctx context.Context) {
 	// Initial startup replay & stats poll.
 	report := m.SyncAll(ctx)
+	lastErrByServer := make(map[int64]string, len(report.Results))
 	for _, r := range report.Results {
+		lastErrByServer[r.ServerID] = r.Error
 		if r.Error != "" {
 			m.logger.Warn("initial xray sync failed", "server", r.ServerName, "err", r.Error)
 		} else {
@@ -172,16 +187,39 @@ func (m *Manager) Start(ctx context.Context) {
 				return
 			case <-syncTicker.C:
 				rep := m.SyncAll(ctx)
+				changed := len(rep.Results) != len(lastErrByServer)
+				nextErrs := make(map[int64]string, len(rep.Results))
 				for _, r := range rep.Results {
+					nextErrs[r.ServerID] = r.Error
+					if prev, ok := lastErrByServer[r.ServerID]; !ok || prev != r.Error {
+						changed = true
+					}
 					if r.Error != "" {
 						m.logger.Warn("periodic xray sync error", "server", r.ServerName, "err", r.Error)
 					} else if r.Added > 0 || r.Updated > 0 || r.Removed > 0 {
+						changed = true
 						m.logger.Info("xray reconciled drift", "server", r.ServerName, "added", r.Added, "updated", r.Updated, "removed", r.Removed)
+					}
+				}
+				lastErrByServer = nextErrs
+				if changed {
+					m.cbMu.RLock()
+					cb := m.onSync
+					m.cbMu.RUnlock()
+					if cb != nil {
+						cb(rep)
 					}
 				}
 			case <-statsTicker.C:
 				if err := m.CollectStatsAll(ctx); err != nil {
 					m.logger.Warn("periodic xray stats collection error", "err", err)
+				} else {
+					m.cbMu.RLock()
+					cb := m.onStats
+					m.cbMu.RUnlock()
+					if cb != nil {
+						cb()
+					}
 				}
 			}
 		}

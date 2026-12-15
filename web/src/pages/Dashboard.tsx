@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { AlertTriangle, KeyRound, RefreshCw, Server, ShieldCheck } from 'lucide-react'
 import { api, formatBytes, getBrowserTimezone, MeResponse } from '../api/client'
 import { CodeBlock } from '../components/CodeBlock'
+import { ConfirmFn } from '../components/ConfirmDialog'
 import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
 
@@ -10,20 +11,26 @@ interface Props {
   onRefresh: () => Promise<void>
   onGoKeys: () => void
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
+  onConfirm: ConfirmFn
 }
 
-export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
+export function Dashboard({ me, onRefresh, onGoKeys, onNotice, onConfirm }: Props) {
   const [resettingUUID, setResettingUUID] = useState(false)
   const [resettingToken, setResettingToken] = useState(false)
 
   const handleResetUUID = async () => {
-    if (
-      !window.confirm(
-        '确认重置你的 Xray UUID？\n重置后会通过 gRPC 立即同步到你已绑定的 Xray 入站，旧 UUID 将立刻失效，Mihomo 客户端需重新拉取订阅。',
-      )
-    ) {
-      return
-    }
+    const ok = await onConfirm({
+      title: '确认重置你的 Xray UUID？',
+      description: '旧 UUID 将立即从服务端注销，请确认可以随时刷新客户端订阅。',
+      details: [
+        '通过 gRPC 立即同步至你已绑定的启用 Xray 入站',
+        '旧 UUID 下的现有代理连接将立刻失效',
+        'Mihomo 客户端需重新拉取加密订阅以获取新 UUID',
+      ],
+      confirmLabel: '确认重置 UUID',
+      tone: 'danger',
+    })
+    if (!ok) return
     setResettingUUID(true)
     try {
       const res = await api.resetMyUUID()
@@ -41,9 +48,17 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
   }
 
   const handleResetSubToken = async () => {
-    if (!window.confirm('确认重置订阅链接 Token？旧订阅链接将立即失效，需更新各设备 proxy-providers 中的 url。')) {
-      return
-    }
+    const ok = await onConfirm({
+      title: '确认重置订阅链接 Token？',
+      description: '将生成全新的 256-bit 随机订阅链接。',
+      details: [
+        '旧订阅链接将立即失效并返回 404',
+        '需要同步更新各设备 Mihomo proxy-providers 中的 url 字段',
+      ],
+      confirmLabel: '确认重置链接',
+      tone: 'warn',
+    })
+    if (!ok) return
     setResettingToken(true)
     try {
       await api.resetMySubToken()

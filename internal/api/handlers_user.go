@@ -125,6 +125,7 @@ func (s *Server) handleResetMyUUID(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "uuid_reset", user.Email, "self-service")
+	s.events.publishAdminAndUser(user.ID, "uuid_reset", user.Email)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"xray_uuid":    updated.XrayUUID,
@@ -146,6 +147,7 @@ func (s *Server) handleResetMySubToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "sub_token_reset", user.Email, "self-service")
+	s.events.publishAdminAndUser(user.ID, "sub_token_reset", user.Email)
 
 	subURL := s.publicBaseURL(r) + "/sub/" + updated.SubToken
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -193,6 +195,7 @@ func (s *Server) handleAddMyKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_add", user.Email, "label="+label)
+	s.events.publishAdminAndUser(user.ID, "pubkey_add", user.Email)
 	writeJSON(w, http.StatusCreated, key)
 }
 
@@ -212,5 +215,6 @@ func (s *Server) handleDeleteMyKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_delete", user.Email, fmt.Sprintf("key_id=%d", keyID))
+	s.events.publishAdminAndUser(user.ID, "pubkey_delete", user.Email)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }

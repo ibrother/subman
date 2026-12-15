@@ -437,10 +437,144 @@ func TestAdminOnlineSSEStream(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if srv.onlineHub.subscriberCount() == 0 {
+		if srv.onlineHub.subscriberCount() == 0 && srv.events.adminSubscriberCount() == 0 {
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("expected subscriberCount to return to 0 after disconnect, got %d", srv.onlineHub.subscriberCount())
+	t.Fatalf("expected subscriber counts to return to 0 after disconnect, got online=%d events=%d",
+		srv.onlineHub.subscriberCount(), srv.events.adminSubscriberCount())
+}
+
+func TestMultiplexedAdminAndUserSSEStreams(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	defer srv.Close()
+
+	// Fast deterministic online hub so admin stream never dials fake gRPC.
+	srv.onlineHub = newOnlineHub(func(ctx context.Context) xray.OnlineSnapshot {
+		return xray.OnlineSnapshot{Timestamp: time.Now().UTC(), Users: []xray.OnlineUser{}}
+	}, time.Hour)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Provision Alice and Bob via /api/me first.
+	for _, email := range []string{"alice@example.com", "bob@example.com"} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/me", nil)
+		req.Header.Set("X-Dev-User-Email", email)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("provision %s: err=%v resp=%v", email, err, resp)
+		}
+		_ = resp.Body.Close()
+	}
+	alice, err := st.GetUserByEmail(context.Background(), "alice@example.com")
+	if err != nil {
+		t.Fatalf("get alice: %v", err)
+	}
+	bob, err := st.GetUserByEmail(context.Background(), "bob@example.com")
+	if err != nil {
+		t.Fatalf("get bob: %v", err)
+	}
+
+	readEvent := func(ctx context.Context, scanner *bufio.Scanner) (string, string) {
+		type res struct {
+			ev, data string
+		}
+		ch := make(chan res, 1)
+		go func() {
+			var ev, data string
+			for scanner.Scan() {
+				line := scanner.Text()
+				if strings.HasPrefix(line, "event: ") {
+					ev = strings.TrimPrefix(line, "event: ")
+				} else if strings.HasPrefix(line, "data: ") {
+					data = strings.TrimPrefix(line, "data: ")
+					ch <- res{ev: ev, data: data}
+					return
+				}
+			}
+			ch <- res{}
+		}()
+		select {
+		case r := <-ch:
+			return r.ev, r.data
+		case <-ctx.Done():
+			return "", ""
+		}
+	}
+
+	// 1. Connect Admin multiplexed SSE stream and Alice's /api/me/stream.
+	streamCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	adminReq, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/admin/online/stream", nil)
+	adminResp, err := http.DefaultClient.Do(adminReq)
+	if err != nil || adminResp.StatusCode != http.StatusOK {
+		t.Fatalf("connect admin stream: err=%v resp=%v", err, adminResp)
+	}
+	defer adminResp.Body.Close()
+	adminScanner := bufio.NewScanner(adminResp.Body)
+	if ev, _ := readEvent(streamCtx, adminScanner); ev != "online" {
+		t.Fatalf("expected initial admin 'online' event, got %q", ev)
+	}
+
+	aliceReq, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/me/stream", nil)
+	aliceReq.Header.Set("X-Dev-User-Email", "alice@example.com")
+	aliceResp, err := http.DefaultClient.Do(aliceReq)
+	if err != nil || aliceResp.StatusCode != http.StatusOK {
+		t.Fatalf("connect alice stream: err=%v resp=%v", err, aliceResp)
+	}
+	defer aliceResp.Body.Close()
+	aliceScanner := bufio.NewScanner(aliceResp.Body)
+	if ev, data := readEvent(streamCtx, aliceScanner); ev != "ready" || !strings.Contains(data, fmt.Sprintf(`"user_id":%d`, alice.ID)) {
+		t.Fatalf("expected initial alice 'ready' event, got ev=%q data=%q", ev, data)
+	}
+
+	// 2. Admin updates Alice's inbounds -> BOTH Admin SSE and Alice's /api/me/stream receive 'refresh'.
+	putReq, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d/inbounds", ts.URL, alice.ID), strings.NewReader(`{"inbound_ids":[]}`))
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT alice inbounds: err=%v resp=%v", err, putResp)
+	}
+	_ = putResp.Body.Close()
+
+	if ev, data := readEvent(streamCtx, adminScanner); ev != "refresh" || !strings.Contains(data, `"reason":"user_inbounds"`) {
+		t.Fatalf("expected admin multiplexed 'refresh' event for user_inbounds, got ev=%q data=%q", ev, data)
+	}
+	if ev, data := readEvent(streamCtx, aliceScanner); ev != "refresh" || !strings.Contains(data, `"reason":"user_inbounds"`) {
+		t.Fatalf("expected alice 'refresh' event for user_inbounds, got ev=%q data=%q", ev, data)
+	}
+
+	// 3. Global broadcast reaches all connected users (e.g. stats_collected).
+	bobReq, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/me/stream", nil)
+	bobReq.Header.Set("X-Dev-User-Email", "bob@example.com")
+	bobResp, err := http.DefaultClient.Do(bobReq)
+	if err != nil || bobResp.StatusCode != http.StatusOK {
+		t.Fatalf("connect bob stream: err=%v resp=%v", err, bobResp)
+	}
+	defer bobResp.Body.Close()
+	bobScanner := bufio.NewScanner(bobResp.Body)
+	if ev, _ := readEvent(streamCtx, bobScanner); ev != "ready" {
+		t.Fatalf("expected bob 'ready' event, got %q", ev)
+	}
+
+	srv.events.publishAdminAndAllUsers("stats_collected", "")
+	if ev, data := readEvent(streamCtx, bobScanner); ev != "refresh" || !strings.Contains(data, `"reason":"stats_collected"`) {
+		t.Fatalf("expected bob 'refresh' event for stats_collected, got ev=%q data=%q", ev, data)
+	}
+
+	// 4. Disconnect all streams and verify zero subscriber leaks.
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.events.adminSubscriberCount() == 0 &&
+			srv.events.userSubscriberCount(alice.ID) == 0 &&
+			srv.events.userSubscriberCount(bob.ID) == 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected all SSE subscribers cleaned up, got admin=%d alice=%d bob=%d",
+		srv.events.adminSubscriberCount(), srv.events.userSubscriberCount(alice.ID), srv.events.userSubscriberCount(bob.ID))
 }

@@ -34,6 +34,7 @@ type Server struct {
 	verifier    *auth.Verifier
 	subVerifier *auth.Verifier
 	onlineHub   *onlineHub
+	events      *eventBus
 	webFS       fs.FS
 	build       BuildInfo
 	logger      *slog.Logger
@@ -68,6 +69,17 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		}
 		return xrayMgr.GetOnlineSnapshot(ctx)
 	}
+	events := newEventBus()
+	if xrayMgr != nil {
+		xrayMgr.SetEventCallbacks(
+			func(_ xray.SyncReport) {
+				events.publishAdminAndAllUsers("xray_sync", "")
+			},
+			func() {
+				events.publishAdminAndAllUsers("stats_collected", "")
+			},
+		)
+	}
 	return &Server{
 		cfg:         cfg,
 		store:       store,
@@ -75,6 +87,7 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		verifier:    verifier,
 		subVerifier: subVerifier,
 		onlineHub:   newOnlineHub(fetchOnline, onlinePollInterval),
+		events:      events,
 		webFS:       webFS,
 		build:       build,
 		logger:      logger,
@@ -85,6 +98,9 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 func (s *Server) Close() {
 	if s.onlineHub != nil {
 		s.onlineHub.close()
+	}
+	if s.events != nil {
+		s.events.close()
 	}
 }
 
@@ -103,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 
 	// User self-service API.
 	mux.Handle("GET /api/me", s.requireUser(s.handleGetMe))
+	mux.Handle("GET /api/me/stream", s.requireUser(s.handleUserStream))
 	mux.Handle("POST /api/me/uuid/reset", s.requireUser(s.handleResetMyUUID))
 	mux.Handle("POST /api/me/sub-token/reset", s.requireUser(s.handleResetMySubToken))
 	mux.Handle("POST /api/me/keys", s.requireUser(s.handleAddMyKey))
@@ -192,6 +209,7 @@ func (s *Server) requireUser(next http.HandlerFunc) http.Handler {
 					s.logger.Warn("jit user immediate xray sync failed (will reconcile)", "user_id", user.ID, "err", syncErr)
 				}
 			}
+			s.events.publishAdmin("jit_register", user.Email)
 		}
 
 		if !user.Enabled {
@@ -229,6 +247,7 @@ func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
 	}
 	rep := s.xrayMgr.SyncAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), nil, "xray_resync", "internal_hook", "triggered via loopback hook")
+	s.events.publishAdminAndAllUsers("xray_resync", "internal_hook")
 	writeJSON(w, http.StatusOK, rep)
 }
 

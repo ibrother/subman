@@ -191,22 +191,15 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 	ch, initial, unsubscribe := s.onlineHub.subscribe()
 	defer unsubscribe()
 
-	writeEvent := func(data []byte) bool {
-		if _, err := w.Write([]byte("event: online\ndata: ")); err != nil {
-			return false
-		}
-		if _, err := w.Write(data); err != nil {
-			return false
-		}
-		if _, err := w.Write([]byte("\n\n")); err != nil {
-			return false
-		}
-		_ = rc.Flush()
-		return true
+	var evCh chan []byte
+	if s.events != nil {
+		var unsubEvents func()
+		evCh, unsubEvents = s.events.subscribeAdmin()
+		defer unsubEvents()
 	}
 
 	if len(initial) > 0 {
-		if !writeEvent(initial) {
+		if !writeSSEFrame(w, rc, "online", initial) {
 			return
 		}
 	}
@@ -222,7 +215,14 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 			if !ok {
 				return
 			}
-			if !writeEvent(data) {
+			if !writeSSEFrame(w, rc, "online", data) {
+				return
+			}
+		case evData, ok := <-evCh:
+			if !ok {
+				return
+			}
+			if !writeSSEFrame(w, rc, "refresh", evData) {
 				return
 			}
 		case <-keepalive.C:

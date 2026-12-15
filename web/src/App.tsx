@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound, LayoutDashboard, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, MeResponse } from './api/client'
+import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { Dashboard } from './pages/Dashboard'
 import { KeysPage } from './pages/KeysPage'
@@ -25,6 +26,45 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const nextToastId = useRef(1)
   const removeTimers = useRef<Map<number, number>>(new Map())
+
+  // Global theme-matched confirmation dialog state
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmOptions | null
+    leaving: boolean
+  }>({ options: null, leaving: false })
+  const confirmResolveRef = useRef<((confirmed: boolean) => void) | null>(null)
+  const confirmExitTimerRef = useRef<number | null>(null)
+
+  const confirm: ConfirmFn = useCallback((options: ConfirmOptions) => {
+    if (confirmExitTimerRef.current !== null) {
+      window.clearTimeout(confirmExitTimerRef.current)
+      confirmExitTimerRef.current = null
+    }
+    if (confirmResolveRef.current) {
+      confirmResolveRef.current(false)
+      confirmResolveRef.current = null
+    }
+    return new Promise<boolean>((resolve) => {
+      confirmResolveRef.current = resolve
+      setConfirmState({ options, leaving: false })
+    })
+  }, [])
+
+  const resolveConfirm = useCallback((confirmed: boolean) => {
+    const resolver = confirmResolveRef.current
+    confirmResolveRef.current = null
+    if (resolver) {
+      resolver(confirmed)
+    }
+    setConfirmState((prev) => (prev.options ? { ...prev, leaving: true } : prev))
+    if (confirmExitTimerRef.current !== null) {
+      window.clearTimeout(confirmExitTimerRef.current)
+    }
+    confirmExitTimerRef.current = window.setTimeout(() => {
+      confirmExitTimerRef.current = null
+      setConfirmState({ options: null, leaving: false })
+    }, 155)
+  }, [])
 
   const toggleTheme = () => {
     setTheme((prev) => {
@@ -71,6 +111,13 @@ export function App() {
     return () => {
       timers.forEach((t) => window.clearTimeout(t))
       timers.clear()
+      if (confirmExitTimerRef.current !== null) {
+        window.clearTimeout(confirmExitTimerRef.current)
+      }
+      if (confirmResolveRef.current) {
+        confirmResolveRef.current(false)
+        confirmResolveRef.current = null
+      }
     }
   }, [])
 
@@ -89,6 +136,62 @@ export function App() {
   useEffect(() => {
     void loadMe()
   }, [loadMe])
+
+  // Real-time user SSE stream (/api/me/stream) with visibility pause/resume and debounced refresh.
+  const userId = me?.user.id ?? 0
+  useEffect(() => {
+    if (!userId || typeof EventSource === 'undefined') return
+
+    let es: EventSource | null = null
+    let disposed = false
+    let refreshTimer: number | null = null
+
+    const scheduleRefresh = () => {
+      if (disposed || refreshTimer !== null) return
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        if (!disposed) void loadMe()
+      }, 250)
+    }
+
+    const closeStream = () => {
+      if (es) {
+        es.close()
+        es = null
+      }
+    }
+
+    const connectStream = () => {
+      if (disposed || es || document.hidden) return
+      const source = new EventSource('/api/me/stream', { withCredentials: true })
+      es = source
+      source.addEventListener('refresh', () => {
+        scheduleRefresh()
+      })
+    }
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        closeStream()
+      } else {
+        scheduleRefresh()
+        connectStream()
+      }
+    }
+
+    if (!document.hidden) {
+      connectStream()
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', handleVisibility)
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      closeStream()
+    }
+  }, [userId, loadMe])
 
   if (loading) {
     return (
@@ -282,15 +385,28 @@ export function App() {
 
       <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
         {tab === 'dashboard' && (
-          <Dashboard me={me} onRefresh={loadMe} onGoKeys={() => setTab('keys')} onNotice={showNotice} />
+          <Dashboard
+            me={me}
+            onRefresh={loadMe}
+            onGoKeys={() => setTab('keys')}
+            onNotice={showNotice}
+            onConfirm={confirm}
+          />
         )}
-        {tab === 'keys' && <KeysPage me={me} onRefresh={loadMe} onNotice={showNotice} />}
+        {tab === 'keys' && (
+          <KeysPage me={me} onRefresh={loadMe} onNotice={showNotice} onConfirm={confirm} />
+        )}
         {tab === 'admin' && me.user.role === 'admin' && (
-          <AdminPage currentUserId={me.user.id} onNotice={showNotice} />
+          <AdminPage currentUserId={me.user.id} onNotice={showNotice} onConfirm={confirm} />
         )}
       </main>
 
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
+      <ConfirmDialog
+        options={confirmState.options}
+        leaving={confirmState.leaving}
+        onResolve={resolveConfirm}
+      />
     </div>
   )
 }

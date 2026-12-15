@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { api, formatDateTime, MeResponse } from '../api/client'
 import { CodeBlock } from '../components/CodeBlock'
+import { ConfirmFn } from '../components/ConfirmDialog'
 import { CopyButton } from '../components/CopyButton'
 import {
   AgePQKeyPair,
@@ -27,9 +28,10 @@ interface Props {
   me: MeResponse
   onRefresh: () => Promise<void>
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
+  onConfirm: ConfirmFn
 }
 
-export function KeysPage({ me, onRefresh, onNotice }: Props) {
+export function KeysPage({ me, onRefresh, onNotice, onConfirm }: Props) {
   // Manual public key binding form
   const [label, setLabel] = useState('')
   const [pubKey, setPubKey] = useState('')
@@ -123,9 +125,17 @@ export function KeysPage({ me, onRefresh, onNotice }: Props) {
   }
 
   const handleDelete = async (id: number, keyLabel: string) => {
-    if (!window.confirm(`确认删除设备公钥「${keyLabel}」？删除后该设备将无法解密后续拉取的新订阅。`)) {
-      return
-    }
+    const ok = await onConfirm({
+      title: `确认删除设备公钥「${keyLabel}」？`,
+      description: '移除后，服务端将不再为该设备公钥加密订阅内容。',
+      details: [
+        '该设备将无法解密后续拉取的新订阅密文',
+        '若这是你的最后一把公钥，订阅链接将自动返回 404 直到绑定新公钥',
+      ],
+      confirmLabel: '确认删除公钥',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await api.deleteMyKey(id)
       onNotice('已移除设备公钥', 'ok')

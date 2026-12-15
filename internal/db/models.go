@@ -6,14 +6,15 @@ import (
 )
 
 type Server struct {
-	ID         int64      `json:"id"`
-	Name       string     `json:"name"`
-	GRPCAddr   string     `json:"grpc_addr"`
-	Enabled    bool       `json:"enabled"`
-	LastSeenAt *time.Time `json:"last_seen_at"`
-	LastError  string     `json:"last_error"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	ID               int64      `json:"id"`
+	Name             string     `json:"name"`
+	GRPCAddr         string     `json:"grpc_addr"`
+	Enabled          bool       `json:"enabled"`
+	AutoBindNewUsers bool       `json:"auto_bind_new_users"`
+	LastSeenAt       *time.Time `json:"last_seen_at"`
+	LastError        string     `json:"last_error"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type Node struct {
@@ -23,15 +24,32 @@ type Node struct {
 	MihomoYAMLTemplate string    `json:"mihomo_yaml_template"`
 	SortOrder          int       `json:"sort_order"`
 	Enabled            bool      `json:"enabled"`
+	InboundIDs         []int64   `json:"inbound_ids"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }
 
-type InboundSetting struct {
-	ServerID   int64     `json:"server_id"`
-	InboundTag string    `json:"inbound_tag"`
-	Flow       string    `json:"flow"`
-	UpdatedAt  time.Time `json:"updated_at"`
+type ServerInbound struct {
+	ID                 int64      `json:"id"`
+	ServerID           int64      `json:"server_id"`
+	ServerName         string     `json:"server_name"`
+	ServerEnabled      bool       `json:"server_enabled"`
+	InboundTag         string     `json:"inbound_tag"`
+	Protocol           string     `json:"protocol"`
+	Flow               string     `json:"flow"`
+	Enabled            bool       `json:"enabled"`
+	AutoBindNewUsers   bool       `json:"auto_bind_new_users"`
+	PresentInXray      bool       `json:"present_in_xray"`
+	BoundUserCount     int        `json:"bound_user_count"`
+	DependentNodeCount int        `json:"dependent_node_count"`
+	LastSeenAt         *time.Time `json:"last_seen_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+type DiscoveredInboundInput struct {
+	Tag      string
+	Protocol string
 }
 
 type User struct {
@@ -61,12 +79,14 @@ type UserPublicKey struct {
 
 type UserAdminView struct {
 	User
-	PublicKeyCount int   `json:"public_key_count"`
-	TotalUplink    int64 `json:"total_uplink_bytes"`
-	TotalDownlink  int64 `json:"total_downlink_bytes"`
-	MonthUplink    int64 `json:"month_uplink_bytes"`
-	MonthDownlink  int64 `json:"month_downlink_bytes"`
-	IsSeedAdmin    bool  `json:"is_seed_admin"`
+	PublicKeyCount      int     `json:"public_key_count"`
+	InboundIDs          []int64 `json:"inbound_ids"`
+	AccessibleNodeCount int     `json:"accessible_node_count"`
+	TotalUplink         int64   `json:"total_uplink_bytes"`
+	TotalDownlink       int64   `json:"total_downlink_bytes"`
+	MonthUplink         int64   `json:"month_uplink_bytes"`
+	MonthDownlink       int64   `json:"month_downlink_bytes"`
+	IsSeedAdmin         bool    `json:"is_seed_admin"`
 }
 
 type TrafficTotals struct {

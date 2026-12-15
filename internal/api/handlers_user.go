@@ -46,7 +46,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		daily = []db.DailyTrafficPoint{}
 	}
 
-	nodes, err := s.store.ListNodes(r.Context(), true)
+	nodes, err := s.store.ListAccessibleNodesForUser(r.Context(), user.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取可用节点失败")
 		return

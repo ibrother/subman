@@ -51,23 +51,28 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("delete pubkey: %v", err)
 	}
 
-	// Nodes CRUD (pure Mihomo templates).
+	// Discover & persist server inbounds, then create Mihomo node template bound to an inbound.
+	inbounds, err := st.SyncDiscoveredInbounds(ctx, servers[0].ID, servers[0].AutoBindNewUsers, []DiscoveredInboundInput{
+		{Tag: "vless-reality", Protocol: "vless"},
+	})
+	if err != nil || len(inbounds) != 1 || inbounds[0].Enabled || !inbounds[0].AutoBindNewUsers {
+		t.Fatalf("unexpected synced inbounds: %+v err=%v", inbounds, err)
+	}
+	ib, err := st.UpdateServerInbound(ctx, inbounds[0].ID, "xtls-rprx-vision", true, true)
+	if err != nil || ib.Flow != "xtls-rprx-vision" || !ib.Enabled {
+		t.Fatalf("update server inbound: %+v err=%v", ib, err)
+	}
+
 	node, err := st.CreateNode(ctx, Node{
 		Name:               "JP-Reality",
 		Protocol:           "vless",
 		MihomoYAMLTemplate: "name: JP-Reality\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}\n",
 		SortOrder:          1,
 		Enabled:            true,
+		InboundIDs:         []int64{ib.ID},
 	})
-	if err != nil || node.ID == 0 {
+	if err != nil || node.ID == 0 || len(node.InboundIDs) != 1 || node.InboundIDs[0] != ib.ID {
 		t.Fatalf("create node: %+v err=%v", node, err)
-	}
-	if err := st.UpsertInboundFlow(ctx, servers[0].ID, "vless-reality", "xtls-rprx-vision"); err != nil {
-		t.Fatalf("upsert inbound flow: %v", err)
-	}
-	flows, err := st.ListInboundSettingsByServer(ctx, servers[0].ID)
-	if err != nil || flows["vless-reality"] != "xtls-rprx-vision" {
-		t.Fatalf("unexpected inbound settings: %+v err=%v", flows, err)
 	}
 
 	// Traffic deltas accumulation (hourly UTC buckets + timezone-aware rollups).
@@ -110,9 +115,9 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("unexpected UTC+8 daily series: %+v err=%v", dailyCST, err)
 	}
 
-	inbounds, err := st.ListInboundTrafficSummary(ctx, "2026-12-13", "2026-12", 480)
-	if err != nil || len(inbounds) != 1 || inbounds[0].TodayDownlink != 2500 || inbounds[0].TotalDownlink != 7500 {
-		t.Fatalf("unexpected inbound summary: %+v err=%v", inbounds, err)
+	inbTraffic, err := st.ListInboundTrafficSummary(ctx, "2026-12-13", "2026-12", 480)
+	if err != nil || len(inbTraffic) != 1 || inbTraffic[0].TodayDownlink != 2500 || inbTraffic[0].TotalDownlink != 7500 {
+		t.Fatalf("unexpected inbound summary: %+v err=%v", inbTraffic, err)
 	}
 
 	// Audit log.
@@ -166,5 +171,165 @@ func TestStoreLifecycle(t *testing.T) {
 		if name == "idx_user_public_keys_fetch_hash" {
 			t.Fatalf("expected index idx_user_public_keys_fetch_hash to be dropped by migration 005")
 		}
+	}
+}
+
+func TestInboundAccessControlModel(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "acl.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Create two servers: svA enabled + auto-bind ON, svB enabled + auto-bind OFF.
+	svA, err := st.CreateServer(ctx, "jp-a", "127.0.0.1:10085", true, true)
+	if err != nil {
+		t.Fatalf("create svA: %v", err)
+	}
+	svB, err := st.CreateServer(ctx, "sg-b", "127.0.0.1:10086", true, false)
+	if err != nil {
+		t.Fatalf("create svB: %v", err)
+	}
+
+	ibsA, err := st.SyncDiscoveredInbounds(ctx, svA.ID, svA.AutoBindNewUsers, []DiscoveredInboundInput{
+		{Tag: "up-vless", Protocol: "vless"},
+		{Tag: "down-vless", Protocol: "vless"},
+		{Tag: "disabled-ib", Protocol: "vmess"},
+	})
+	if err != nil || len(ibsA) != 3 {
+		t.Fatalf("sync svA inbounds: %+v err=%v", ibsA, err)
+	}
+	// Brand-new inbounds default to enabled=false and inherit auto_bind from server.
+	for _, ib := range ibsA {
+		if ib.Enabled || !ib.AutoBindNewUsers || !ib.PresentInXray {
+			t.Fatalf("unexpected initial inbound state on svA: %+v", ib)
+		}
+	}
+	ibsB, err := st.SyncDiscoveredInbounds(ctx, svB.ID, svB.AutoBindNewUsers, []DiscoveredInboundInput{
+		{Tag: "sg-vless", Protocol: "vless"},
+	})
+	if err != nil || len(ibsB) != 1 || ibsB[0].AutoBindNewUsers {
+		t.Fatalf("unexpected initial inbound on svB: %+v err=%v", ibsB, err)
+	}
+
+	byTag := map[string]ServerInbound{}
+	for _, ib := range ibsA {
+		byTag[ib.InboundTag] = ib
+	}
+	// Enable up-vless (autoBind=true) and down-vless (autoBind=false); leave disabled-ib disabled.
+	upIB, err := st.UpdateServerInbound(ctx, byTag["up-vless"].ID, "xtls-rprx-vision", true, true)
+	if err != nil {
+		t.Fatalf("enable up-vless: %v", err)
+	}
+	downIB, err := st.UpdateServerInbound(ctx, byTag["down-vless"].ID, "", true, false)
+	if err != nil {
+		t.Fatalf("enable down-vless: %v", err)
+	}
+	// Even if svB's inbound enables auto_bind=true, svB.AutoBindNewUsers=false blocks auto-bind (AND gate).
+	sgIB, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, true)
+	if err != nil {
+		t.Fatalf("enable sg-vless: %v", err)
+	}
+
+	// Create 3 templates:
+	// 1. Single-inbound template (upIB)
+	// 2. Split uplink/downlink template (upIB + downIB)
+	// 3. Legacy 0-dependency template (must never render)
+	singleNode, err := st.CreateNode(ctx, Node{
+		Name: "JP-Single", Protocol: "vless", MihomoYAMLTemplate: "name: JP-Single\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
+		SortOrder: 1, Enabled: true, InboundIDs: []int64{upIB.ID},
+	})
+	if err != nil {
+		t.Fatalf("create single node: %v", err)
+	}
+	splitNode, err := st.CreateNode(ctx, Node{
+		Name: "JP-Split", Protocol: "vless", MihomoYAMLTemplate: "name: JP-Split\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
+		SortOrder: 2, Enabled: true, InboundIDs: []int64{upIB.ID, downIB.ID},
+	})
+	if err != nil {
+		t.Fatalf("create split node: %v", err)
+	}
+	_, err = st.CreateNode(ctx, Node{
+		Name: "Legacy-Unbound", Protocol: "vless", MihomoYAMLTemplate: "name: Legacy-Unbound\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
+		SortOrder: 3, Enabled: true, InboundIDs: nil,
+	})
+	if err != nil {
+		t.Fatalf("create legacy node: %v", err)
+	}
+
+	alice, _, err := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-a")
+	if err != nil {
+		t.Fatalf("provision alice: %v", err)
+	}
+	bob, _, err := st.GetOrProvisionUser(ctx, "bob@example.com", false, "22222222-2222-4222-8222-222222222222", "tok-b")
+	if err != nil {
+		t.Fatalf("provision bob: %v", err)
+	}
+	_, _ = st.SetUserEnabled(ctx, bob.ID, false)
+
+	// Strict AND gate: only upIB qualifies (svA enabled+autoBind AND upIB enabled+autoBind).
+	autoIDs, err := st.AutoBindNewUserInbounds(ctx, alice.ID)
+	if err != nil || len(autoIDs) != 1 || autoIDs[0] != upIB.ID {
+		t.Fatalf("expected auto-bind ONLY to upIB (%d), got %+v err=%v", upIB.ID, autoIDs, err)
+	}
+
+	// Alice has upIB only -> singleNode accessible, splitNode NOT accessible, legacy NOT accessible.
+	acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID)
+	if err != nil || len(acc) != 1 || acc[0].ID != singleNode.ID {
+		t.Fatalf("expected only singleNode accessible, got %+v err=%v", acc, err)
+	}
+
+	// Bind all enabled users to downIB (should bind Alice, skip disabled Bob).
+	added, err := st.BindAllEnabledUsersToInbound(ctx, downIB.ID)
+	if err != nil || added != 1 {
+		t.Fatalf("expected 1 added binding for downIB, got %d err=%v", added, err)
+	}
+	// Now Alice has both upIB and downIB -> both singleNode and splitNode accessible!
+	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
+	if err != nil || len(acc) != 2 || acc[1].ID != splitNode.ID {
+		t.Fatalf("expected singleNode + splitNode accessible, got %+v err=%v", acc, err)
+	}
+
+	// Soft-missing in Xray (present_in_xray=0) preserves bindings and does NOT hide nodes.
+	_, err = st.SyncDiscoveredInbounds(ctx, svA.ID, svA.AutoBindNewUsers, []DiscoveredInboundInput{
+		{Tag: "up-vless", Protocol: "vless"},
+	})
+	if err != nil {
+		t.Fatalf("re-sync svA without down-vless: %v", err)
+	}
+	downAfter, err := st.GetServerInbound(ctx, downIB.ID)
+	if err != nil || downAfter.PresentInXray || downAfter.BoundUserCount != 1 {
+		t.Fatalf("expected soft-marked absent inbound preserving binding, got %+v err=%v", downAfter, err)
+	}
+	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
+	if err != nil || len(acc) != 2 {
+		t.Fatalf("expected soft-absent inbound to still allow node rendering until disabled/deleted, got %+v err=%v", acc, err)
+	}
+
+	// Disabling downIB hides splitNode immediately.
+	if _, err := st.UpdateServerInbound(ctx, downIB.ID, "", false, false); err != nil {
+		t.Fatalf("disable downIB: %v", err)
+	}
+	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
+	if err != nil || len(acc) != 1 || acc[0].ID != singleNode.ID {
+		t.Fatalf("expected splitNode hidden when downIB disabled, got %+v err=%v", acc, err)
+	}
+
+	// Disabling svA hides singleNode too.
+	if _, err := st.UpdateServer(ctx, svA.ID, svA.Name, svA.GRPCAddr, false, svA.AutoBindNewUsers); err != nil {
+		t.Fatalf("disable svA: %v", err)
+	}
+	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
+	if err != nil || len(acc) != 0 {
+		t.Fatalf("expected 0 accessible nodes when svA disabled, got %+v err=%v", acc, err)
+	}
+
+	// Delete svB cascades sgIB cleanly.
+	if err := st.DeleteServer(ctx, svB.ID); err != nil {
+		t.Fatalf("delete svB: %v", err)
+	}
+	if _, err := st.GetServerInbound(ctx, sgIB.ID); err != ErrNotFound {
+		t.Fatalf("expected sgIB cascaded on server delete, got err=%v", err)
 	}
 }

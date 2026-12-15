@@ -50,7 +50,7 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 		pubStrings = append(pubStrings, k.PublicKey)
 	}
 
-	nodes, err := s.store.ListNodes(r.Context(), true)
+	nodes, err := s.store.ListAccessibleNodesForUser(r.Context(), user.ID)
 	if err != nil {
 		s.logger.Error("list enabled nodes for subscription", "err", err)
 		w.WriteHeader(http.StatusInternalServerError)

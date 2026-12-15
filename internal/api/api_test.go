@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,10 +48,38 @@ func setupTestAPI(t *testing.T) (*Server, *db.Store) {
 }
 
 func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
-	srv, _ := setupTestAPI(t)
+	srv, st := setupTestAPI(t)
 	h := srv.Handler()
+	ctx := context.Background()
 
-	// 1. Seed admin JIT login & create node.
+	// Seed two persisted inbounds on default local server:
+	// - vless-up: enabled + auto_bind=true
+	// - vless-down: enabled + auto_bind=false
+	servers, err := st.ListServers(ctx)
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("list servers: %+v err=%v", servers, err)
+	}
+	persisted, err := st.SyncDiscoveredInbounds(ctx, servers[0].ID, true, []db.DiscoveredInboundInput{
+		{Tag: "vless-up", Protocol: "vless"},
+		{Tag: "vless-down", Protocol: "vless"},
+	})
+	if err != nil || len(persisted) != 2 {
+		t.Fatalf("seed inbounds: %+v err=%v", persisted, err)
+	}
+	ibByTag := map[string]db.ServerInbound{}
+	for _, ib := range persisted {
+		ibByTag[ib.InboundTag] = ib
+	}
+	upIB, err := st.UpdateServerInbound(ctx, ibByTag["vless-up"].ID, "xtls-rprx-vision", true, true)
+	if err != nil {
+		t.Fatalf("enable vless-up: %v", err)
+	}
+	downIB, err := st.UpdateServerInbound(ctx, ibByTag["vless-down"].ID, "", true, false)
+	if err != nil {
+		t.Fatalf("enable vless-down: %v", err)
+	}
+
+	// 1. Seed admin JIT login & test node creation validation + single/split inbound dependencies.
 	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -58,20 +87,52 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		t.Fatalf("GET /api/me admin: %d %s", rec.Code, rec.Body.String())
 	}
 
-	nodeBody := `{
+	// Reject node template with empty inbound_ids.
+	badNodeBody := `{
+		"name": "Missing-Deps",
+		"mihomo_yaml_template": "name: Missing-Deps\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}",
+		"sort_order": 1,
+		"enabled": true,
+		"inbound_ids": []
+	}`
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(badNodeBody))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when inbound_ids empty, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Create single-inbound template (JP-Reality -> vless-up) and split dual-inbound template (JP-Split -> vless-up + vless-down).
+	singleBody := fmt.Sprintf(`{
 		"name": "JP-Reality",
 		"mihomo_yaml_template": "name: JP-Reality\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}",
 		"sort_order": 1,
-		"enabled": true
-	}`
-	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(nodeBody))
+		"enabled": true,
+		"inbound_ids": [%d]
+	}`, upIB.ID)
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(singleBody))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/admin/nodes: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/admin/nodes single: %d %s", rec.Code, rec.Body.String())
+	}
+
+	splitBody := fmt.Sprintf(`{
+		"name": "JP-Split",
+		"mihomo_yaml_template": "name: JP-Split\ntype: vless\nserver: jp.example.com\nport: 8443\nuuid: {{UUID}}",
+		"sort_order": 2,
+		"enabled": true,
+		"inbound_ids": [%d, %d]
+	}`, upIB.ID, downIB.ID)
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(splitBody))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/admin/nodes split: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 2. Normal user JIT login via X-Dev-User-Email header.
+	// Auto-bind AND gate binds Alice ONLY to vless-up -> enabled_nodes contains ONLY JP-Reality (NOT JP-Split).
 	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	req.Header.Set("X-Dev-User-Email", "alice@example.com")
 	rec = httptest.NewRecorder()
@@ -88,10 +149,16 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		SubURL                   string `json:"sub_url"`
 		SubCFServiceTokenEnabled bool   `json:"sub_cf_service_token_enabled"`
 		ProviderSnippet          string `json:"provider_snippet"`
+		EnabledNodes             []struct {
+			Name string `json:"name"`
+		} `json:"enabled_nodes"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &meResp)
 	if meResp.User.Role != "user" || meResp.SubURL == "" || !meResp.SubCFServiceTokenEnabled {
 		t.Fatalf("unexpected alice /api/me: %+v", meResp)
+	}
+	if len(meResp.EnabledNodes) != 1 || meResp.EnabledNodes[0].Name != "JP-Reality" {
+		t.Fatalf("expected only JP-Reality auto-accessible on JIT, got %+v", meResp.EnabledNodes)
 	}
 	if !strings.Contains(meResp.ProviderSnippet, "CF-Access-Client-Id") || !strings.Contains(meResp.ProviderSnippet, "testclient.access") {
 		t.Fatalf("expected CF Service Token auto-filled in provider_snippet, got:\n%s", meResp.ProviderSnippet)
@@ -161,9 +228,80 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 			t.Fatalf("decrypt sub with %s: %v", name, err)
 		}
 		plain, _ := io.ReadAll(r)
-		if !strings.Contains(string(plain), meResp.User.XrayUUID) || !strings.Contains(string(plain), "proxies:") {
-			t.Fatalf("unexpected decrypted YAML for %s: %s", name, string(plain))
+		text := string(plain)
+		if !strings.Contains(text, meResp.User.XrayUUID) || !strings.Contains(text, "JP-Reality") || strings.Contains(text, "JP-Split") {
+			t.Fatalf("unexpected decrypted YAML for %s (should have JP-Reality only): %s", name, text)
 		}
+	}
+
+	// 5.5. Admin binds Alice to BOTH vless-up + vless-down -> JP-Split now renders in encrypted subscription.
+	bindBody := fmt.Sprintf(`{"inbound_ids":[%d,%d]}`, upIB.ID, downIB.ID)
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", meResp.User.ID), strings.NewReader(bindBody))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/admin/users/%d/inbounds: %d %s", meResp.User.ID, rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, subPath, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET sub after binding downIB: %d", rec.Code)
+	}
+	decReader, err := age.Decrypt(armor.NewReader(bytes.NewReader(rec.Body.Bytes())), pq1)
+	if err != nil {
+		t.Fatalf("decrypt sub after binding downIB: %v", err)
+	}
+	plainBoth, _ := io.ReadAll(decReader)
+	if !strings.Contains(string(plainBoth), "JP-Reality") || !strings.Contains(string(plainBoth), "JP-Split") {
+		t.Fatalf("expected both JP-Reality and JP-Split after binding both inbounds, got:\n%s", string(plainBoth))
+	}
+
+	// 5.6. Admin disables vless-down -> JP-Split disappears immediately from subscription.
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", downIB.ID), strings.NewReader(`{"flow":"","enabled":false,"auto_bind_new_users":false}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/admin/inbounds/%d: %d %s", downIB.ID, rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, subPath, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	decReader, err = age.Decrypt(armor.NewReader(bytes.NewReader(rec.Body.Bytes())), pq1)
+	if err != nil {
+		t.Fatalf("decrypt sub after disabling downIB: %v", err)
+	}
+	plainAfterDisable, _ := io.ReadAll(decReader)
+	if !strings.Contains(string(plainAfterDisable), "JP-Reality") || strings.Contains(string(plainAfterDisable), "JP-Split") {
+		t.Fatalf("expected JP-Split hidden after disabling downIB, got:\n%s", string(plainAfterDisable))
+	}
+
+	// 5.7. Delete live inbound on enabled server is rejected (400); bind-all-users succeeds; create+delete server succeeds.
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/inbounds/%d", downIB.ID), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting live inbound on enabled server, got %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/inbounds/%d/bind-all-users", downIB.ID), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST bind-all-users: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/servers", strings.NewReader(`{"name":"temp-jp","grpc_addr":"127.0.0.1:19998","enabled":false,"auto_bind_new_users":false}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/admin/servers: %d %s", rec.Code, rec.Body.String())
+	}
+	var createdSv db.Server
+	_ = json.Unmarshal(rec.Body.Bytes(), &createdSv)
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/servers/%d", createdSv.ID), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/admin/servers/%d: %d %s", createdSv.ID, rec.Code, rec.Body.String())
 	}
 
 	// Admin online users endpoint returns 200 for admin and 403 for normal user.

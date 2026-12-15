@@ -64,6 +64,7 @@ export interface ServerInfo {
   name: string
   grpc_addr: string
   enabled: boolean
+  auto_bind_new_users: boolean
   last_seen_at: string | null
   last_error: string
   created_at: string
@@ -77,16 +78,27 @@ export interface AdminNode {
   mihomo_yaml_template: string
   sort_order: number
   enabled: boolean
+  inbound_ids: number[]
   created_at: string
   updated_at: string
 }
 
-export interface DiscoveredInbound {
+export interface ServerInbound {
+  id: number
   server_id: number
   server_name: string
-  tag: string
+  server_enabled: boolean
+  inbound_tag: string
   protocol: string
   flow: string
+  enabled: boolean
+  auto_bind_new_users: boolean
+  present_in_xray: boolean
+  bound_user_count: number
+  dependent_node_count: number
+  last_seen_at: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface UserAdminView {
@@ -99,6 +111,8 @@ export interface UserAdminView {
   created_at: string
   last_login_at: string | null
   public_key_count: number
+  inbound_ids: number[]
+  accessible_node_count: number
   total_uplink_bytes: number
   total_downlink_bytes: number
   month_uplink_bytes: number
@@ -154,6 +168,8 @@ export interface LatestReleaseInfo {
 
 export interface AdminOverviewResponse {
   servers: ServerInfo[]
+  server_inbounds: ServerInbound[]
+  discovery_errors?: string[]
   server_runtime: Record<string, ServerRuntimeInfo>
   xray_latest_release: LatestReleaseInfo
   nodes: AdminNode[]
@@ -163,8 +179,6 @@ export interface AdminOverviewResponse {
   inbound_traffic: InboundTrafficSummary[]
   audit_logs: AuditLog[]
   node_presets: NodePreset[]
-  discovered_inbounds: DiscoveredInbound[]
-  discovered_inbounds_errors?: string[]
 }
 
 export interface OnlineIP {
@@ -271,11 +285,20 @@ export const api = {
     request(`/api/admin/users/${id}/reset-sub-token`, {
       method: 'POST',
     }),
+  setUserInbounds: (id: number, inbound_ids: number[]) =>
+    request<{ inbound_ids: number[]; accessible_node_count: number; sync_warning?: string }>(
+      `/api/admin/users/${id}/inbounds`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ inbound_ids }),
+      },
+    ),
   createNode: (payload: {
     name: string
     mihomo_yaml_template: string
     sort_order: number
     enabled: boolean
+    inbound_ids: number[]
   }) =>
     request<AdminNode>('/api/admin/nodes', {
       method: 'POST',
@@ -288,6 +311,7 @@ export const api = {
       mihomo_yaml_template: string
       sort_order: number
       enabled: boolean
+      inbound_ids: number[]
     },
   ) =>
     request<AdminNode>(`/api/admin/nodes/${id}`, {
@@ -298,20 +322,55 @@ export const api = {
     request<{ deleted: boolean }>(`/api/admin/nodes/${id}`, {
       method: 'DELETE',
     }),
-  setInboundFlow: (payload: { server_id: number; inbound_tag: string; flow: string }) =>
-    request('/api/admin/inbounds/flow', {
+  updateInbound: (
+    id: number,
+    payload: { flow: string; enabled: boolean; auto_bind_new_users: boolean },
+  ) =>
+    request<{
+      inbound: ServerInbound
+      sync_result?: { server_name: string; added: number; updated: number; removed: number; error?: string }
+    }>(`/api/admin/inbounds/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  createServer: (payload: { name: string; grpc_addr: string; enabled: boolean }) =>
+  deleteInbound: (id: number) =>
+    request<{ deleted: boolean }>(`/api/admin/inbounds/${id}`, {
+      method: 'DELETE',
+    }),
+  bindAllUsersToInbound: (id: number) =>
+    request<{
+      inbound: ServerInbound
+      added_bindings: number
+      sync_result?: { server_name: string; added: number; updated: number; removed: number; error?: string }
+    }>(`/api/admin/inbounds/${id}/bind-all-users`, {
+      method: 'POST',
+    }),
+  createServer: (payload: {
+    name: string
+    grpc_addr: string
+    enabled: boolean
+    auto_bind_new_users: boolean
+  }) =>
     request<ServerInfo>('/api/admin/servers', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateServer: (id: number, payload: { name: string; grpc_addr: string; enabled: boolean }) =>
+  updateServer: (
+    id: number,
+    payload: {
+      name: string
+      grpc_addr: string
+      enabled: boolean
+      auto_bind_new_users: boolean
+    },
+  ) =>
     request<ServerInfo>(`/api/admin/servers/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  deleteServer: (id: number) =>
+    request<{ deleted: boolean }>(`/api/admin/servers/${id}`, {
+      method: 'DELETE',
     }),
   triggerXraySync: () =>
     request<{

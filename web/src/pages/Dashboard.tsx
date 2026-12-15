@@ -19,7 +19,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
   const handleResetUUID = async () => {
     if (
       !window.confirm(
-        '确认重置你的 Xray UUID？\n重置后会通过 gRPC 立即同步到全部受支持的 Xray 入站，旧 UUID 将立刻失效，Mihomo 客户端需重新拉取订阅。',
+        '确认重置你的 Xray UUID？\n重置后会通过 gRPC 立即同步到你已绑定的 Xray 入站，旧 UUID 将立刻失效，Mihomo 客户端需重新拉取订阅。',
       )
     ) {
       return
@@ -137,7 +137,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
             <div className="min-w-0">
               <h3 className="text-sm font-semibold">Xray 专属 UUID</h3>
               <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                通过 gRPC 自动同步至全部受支持入站，重置后旧 UUID 立刻失效
+                通过 gRPC 自动同步至你已绑定的启用入站，重置后旧 UUID 立刻失效
               </p>
             </div>
             <span
@@ -254,7 +254,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice }: Props) {
           </div>
           {me.enabled_nodes.length === 0 ? (
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              管理员尚未配置可用节点模板
+              暂无可用节点（管理员尚未配置模板，或尚未为你绑定对应 Inbound）
             </p>
           ) : (
             <ul className="space-y-2">

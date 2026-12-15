@@ -125,6 +125,13 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	tzOffset := parseTZOffsetMinutes(r)
 	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
 
+	var discoveryErrs []string
+	var serverRuntime map[int64]xray.ServerRuntimeInfo
+	var latestXray xray.LatestReleaseInfo
+	if s.xrayMgr != nil {
+		discoveryErrs = s.xrayMgr.RefreshDiscoveredInbounds(ctx)
+	}
+
 	servers, err := s.store.ListServers(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取服务器列表失败")
@@ -132,6 +139,25 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	if servers == nil {
 		servers = []db.Server{}
+	}
+
+	serverInbounds, err := s.store.ListServerInbounds(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取 Inbound 列表失败")
+		return
+	}
+	if serverInbounds == nil {
+		serverInbounds = []db.ServerInbound{}
+	}
+
+	if s.xrayMgr != nil {
+		serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers)
+		relCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		latestXray = s.xrayMgr.GetLatestXrayRelease(relCtx)
+		cancel()
+	}
+	if serverRuntime == nil {
+		serverRuntime = map[int64]xray.ServerRuntimeInfo{}
 	}
 
 	nodes, err := s.store.ListNodes(ctx, false)
@@ -187,38 +213,20 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		auditLogs = []db.AuditLog{}
 	}
 
-	var discoveredInbounds []xray.DiscoveredInbound
-	var discoveredErrs []string
-	var serverRuntime map[int64]xray.ServerRuntimeInfo
-	var latestXray xray.LatestReleaseInfo
-	if s.xrayMgr != nil {
-		discoveredInbounds, discoveredErrs = s.xrayMgr.ListDiscoveredInbounds(ctx)
-		serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers)
-		relCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		latestXray = s.xrayMgr.GetLatestXrayRelease(relCtx)
-		cancel()
-	}
-	if discoveredInbounds == nil {
-		discoveredInbounds = []xray.DiscoveredInbound{}
-	}
-	if serverRuntime == nil {
-		serverRuntime = map[int64]xray.ServerRuntimeInfo{}
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers":                    servers,
-		"server_runtime":             serverRuntime,
-		"xray_latest_release":        latestXray,
-		"nodes":                      nodes,
-		"users":                      users,
-		"global_traffic_totals":      globalTotals,
-		"global_traffic_daily":       globalDaily,
-		"tz_offset_minutes":          tzOffset,
-		"inbound_traffic":            inboundTraffic,
-		"audit_logs":                 auditLogs,
-		"node_presets":               defaultNodePresets,
-		"discovered_inbounds":        discoveredInbounds,
-		"discovered_inbounds_errors": discoveredErrs,
+		"servers":               servers,
+		"server_inbounds":       serverInbounds,
+		"discovery_errors":      discoveryErrs,
+		"server_runtime":        serverRuntime,
+		"xray_latest_release":   latestXray,
+		"nodes":                 nodes,
+		"users":                 users,
+		"global_traffic_totals": globalTotals,
+		"global_traffic_daily":  globalDaily,
+		"tz_offset_minutes":     tzOffset,
+		"inbound_traffic":       inboundTraffic,
+		"audit_logs":            auditLogs,
+		"node_presets":          defaultNodePresets,
 	})
 }
 
@@ -378,26 +386,106 @@ func (s *Server) handleAdminResetUserSubToken(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
 }
 
-type nodeRequest struct {
-	Name               string `json:"name"`
-	MihomoYAMLTemplate string `json:"mihomo_yaml_template"`
-	SortOrder          int    `json:"sort_order"`
-	Enabled            bool   `json:"enabled"`
+func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	targetID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
+		return
+	}
+	var req struct {
+		InboundIDs []int64 `json:"inbound_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+
+	target, err := s.store.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+
+	if err := s.store.SetUserInbounds(r.Context(), targetID, req.InboundIDs); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "更新用户 Inbound 绑定失败")
+		return
+	}
+
+	var syncWarning string
+	if s.xrayMgr != nil {
+		if err := s.xrayMgr.SyncUser(r.Context(), target, false); err != nil {
+			syncWarning = "绑定已保存，但 Xray 同步部分失败，后台将自动对账补偿"
+		}
+	}
+
+	boundIDs, err := s.store.ListUserInboundIDs(r.Context(), targetID)
+	if err != nil {
+		boundIDs = []int64{}
+	}
+	accessible, err := s.store.ListAccessibleNodesForUser(r.Context(), targetID)
+	accessibleCount := 0
+	if err == nil {
+		accessibleCount = len(accessible)
+	}
+
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_inbounds", target.Email, fmt.Sprintf("inbounds=%d", len(boundIDs)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"inbound_ids":           boundIDs,
+		"accessible_node_count": accessibleCount,
+		"sync_warning":          syncWarning,
+	})
 }
 
-func validateNodeRequest(req nodeRequest) (name, protocol string, err error) {
+type nodeRequest struct {
+	Name               string  `json:"name"`
+	MihomoYAMLTemplate string  `json:"mihomo_yaml_template"`
+	SortOrder          int     `json:"sort_order"`
+	Enabled            bool    `json:"enabled"`
+	InboundIDs         []int64 `json:"inbound_ids"`
+}
+
+func dedupePositiveIDs(ids []int64) []int64 {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func validateNodeRequest(req nodeRequest) (name, protocol string, inboundIDs []int64, err error) {
 	yamlName, yamlProto, err := sub.ParseNodeTemplateMeta(req.MihomoYAMLTemplate)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	name = strings.TrimSpace(req.Name)
 	if name == "" {
 		name = yamlName
 	}
 	if name == "" {
-		return "", "", errors.New("节点名称不能为空（或在 YAML 中填写 name 字段）")
+		return "", "", nil, errors.New("节点名称不能为空（或在 YAML 中填写 name 字段）")
 	}
-	return name, yamlProto, nil
+	inboundIDs = dedupePositiveIDs(req.InboundIDs)
+	if len(inboundIDs) == 0 {
+		return "", "", nil, errors.New("请至少勾选 1 个依赖的 Inbound")
+	}
+	return name, yamlProto, inboundIDs, nil
 }
 
 func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
@@ -407,7 +495,7 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	name, proto, err := validateNodeRequest(req)
+	name, proto, inboundIDs, err := validateNodeRequest(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -419,12 +507,17 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		MihomoYAMLTemplate: req.MihomoYAMLTemplate,
 		SortOrder:          req.SortOrder,
 		Enabled:            req.Enabled,
+		InboundIDs:         inboundIDs,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "创建节点模板失败: "+err.Error())
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, "protocol="+node.Protocol)
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, fmt.Sprintf("protocol=%s inbounds=%d", node.Protocol, len(node.InboundIDs)))
 	writeJSON(w, http.StatusCreated, node)
 }
 
@@ -440,9 +533,18 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	name, proto, err := validateNodeRequest(req)
+	name, proto, inboundIDs, err := validateNodeRequest(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if _, err := s.store.GetNode(r.Context(), nodeID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "节点模板不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询节点模板失败")
 		return
 	}
 
@@ -453,16 +555,17 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		MihomoYAMLTemplate: req.MihomoYAMLTemplate,
 		SortOrder:          req.SortOrder,
 		Enabled:            req.Enabled,
+		InboundIDs:         inboundIDs,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "节点模板不存在")
+			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "更新节点模板失败: "+err.Error())
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v", node.Enabled))
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v inbounds=%d", node.Enabled, len(node.InboundIDs)))
 	writeJSON(w, http.StatusOK, node)
 }
 
@@ -490,37 +593,132 @@ func (s *Server) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-func (s *Server) handleAdminSetInboundFlow(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
+	inboundID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 Inbound ID")
+		return
+	}
 	var req struct {
-		ServerID   int64  `json:"server_id"`
-		InboundTag string `json:"inbound_tag"`
-		Flow       string `json:"flow"`
+		Flow             string `json:"flow"`
+		Enabled          bool   `json:"enabled"`
+		AutoBindNewUsers bool   `json:"auto_bind_new_users"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if req.ServerID <= 0 || strings.TrimSpace(req.InboundTag) == "" {
-		writeError(w, http.StatusBadRequest, "server_id 与 inbound_tag 不能为空")
+
+	existing, err := s.store.GetServerInbound(r.Context(), inboundID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "Inbound 不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询 Inbound 失败")
 		return
 	}
-	if err := s.store.UpsertInboundFlow(r.Context(), req.ServerID, req.InboundTag, req.Flow); err != nil {
-		writeError(w, http.StatusInternalServerError, "保存 Inbound flow 配置失败")
+
+	flow := ""
+	if existing.Protocol == "vless" {
+		flow = strings.TrimSpace(req.Flow)
+	}
+	updated, err := s.store.UpdateServerInbound(r.Context(), inboundID, flow, req.Enabled, req.AutoBindNewUsers)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "保存 Inbound 配置失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_flow", req.InboundTag, "flow="+strings.TrimSpace(req.Flow))
-	var rep xray.SyncReport
-	if s.xrayMgr != nil {
-		rep = s.xrayMgr.SyncAll(r.Context())
+	_ = s.store.AddAuditLog(
+		r.Context(), &actor.ID, "inbound_update",
+		fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag),
+		fmt.Sprintf("enabled=%v auto_bind=%v flow=%s", updated.Enabled, updated.AutoBindNewUsers, updated.Flow),
+	)
+
+	var syncRes *xray.ServerSyncResult
+	if s.xrayMgr != nil && updated.ServerEnabled {
+		res := s.xrayMgr.SyncServer(r.Context(), updated.ServerID)
+		syncRes = &res
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "sync_report": rep})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"inbound":     updated,
+		"sync_result": syncRes,
+	})
+}
+
+func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	inboundID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 Inbound ID")
+		return
+	}
+	existing, err := s.store.GetServerInbound(r.Context(), inboundID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "Inbound 不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询 Inbound 失败")
+		return
+	}
+	if existing.ServerEnabled && existing.PresentInXray {
+		writeError(w, http.StatusBadRequest, "该 Inbound 当前仍在 Xray 中在线，请先将其禁用或在 Xray 配置中移除后再删除记录")
+		return
+	}
+	if err := s.store.DeleteServerInbound(r.Context(), inboundID); err != nil {
+		writeError(w, http.StatusInternalServerError, "删除 Inbound 记录失败")
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_delete", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag), "removed stale record")
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleAdminBindAllUsersToInbound(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	inboundID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 Inbound ID")
+		return
+	}
+	existing, err := s.store.GetServerInbound(r.Context(), inboundID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "Inbound 不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询 Inbound 失败")
+		return
+	}
+
+	added, err := s.store.BindAllEnabledUsersToInbound(r.Context(), inboundID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "批量绑定用户失败")
+		return
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_bind_all", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag), fmt.Sprintf("added=%d", added))
+
+	var syncRes *xray.ServerSyncResult
+	if s.xrayMgr != nil && existing.ServerEnabled && existing.Enabled {
+		res := s.xrayMgr.SyncServer(r.Context(), existing.ServerID)
+		syncRes = &res
+	}
+	updated, err := s.store.GetServerInbound(r.Context(), inboundID)
+	if err != nil {
+		updated = existing
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"inbound":        updated,
+		"added_bindings": added,
+		"sync_result":    syncRes,
+	})
 }
 
 type serverRequest struct {
-	Name     string `json:"name"`
-	GRPCAddr string `json:"grpc_addr"`
-	Enabled  bool   `json:"enabled"`
+	Name             string `json:"name"`
+	GRPCAddr         string `json:"grpc_addr"`
+	Enabled          bool   `json:"enabled"`
+	AutoBindNewUsers bool   `json:"auto_bind_new_users"`
 }
 
 func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request) {
@@ -534,7 +732,7 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
 		return
 	}
-	sv, err := s.store.CreateServer(r.Context(), req.Name, req.GRPCAddr, req.Enabled)
+	sv, err := s.store.CreateServer(r.Context(), req.Name, req.GRPCAddr, req.Enabled, req.AutoBindNewUsers)
 	if err != nil {
 		if errors.Is(err, db.ErrDuplicate) {
 			writeError(w, http.StatusConflict, "服务器名称已存在")
@@ -543,7 +741,13 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "创建服务器失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, "grpc="+sv.GRPCAddr)
+	if sv.Enabled && s.xrayMgr != nil {
+		_ = s.xrayMgr.SyncServer(r.Context(), sv.ID)
+		if refreshed, err := s.store.GetServer(r.Context(), sv.ID); err == nil {
+			sv = refreshed
+		}
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
 	writeJSON(w, http.StatusCreated, sv)
 }
 
@@ -563,12 +767,18 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
 		return
 	}
-	sv, err := s.store.UpdateServer(r.Context(), svID, req.Name, req.GRPCAddr, req.Enabled)
+	existing, err := s.store.GetServer(r.Context(), svID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "服务器不存在")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "查询服务器失败")
+		return
+	}
+
+	sv, err := s.store.UpdateServer(r.Context(), svID, req.Name, req.GRPCAddr, req.Enabled, req.AutoBindNewUsers)
+	if err != nil {
 		if errors.Is(err, db.ErrDuplicate) {
 			writeError(w, http.StatusConflict, "服务器名称已存在")
 			return
@@ -576,8 +786,46 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "更新服务器失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("grpc=%s enabled=%v", sv.GRPCAddr, sv.Enabled))
+	if s.xrayMgr != nil {
+		if existing.GRPCAddr != sv.GRPCAddr || !sv.Enabled {
+			s.xrayMgr.CloseClient(existing.GRPCAddr)
+		}
+		if sv.Enabled {
+			_ = s.xrayMgr.SyncServer(r.Context(), sv.ID)
+			if refreshed, err := s.store.GetServer(r.Context(), sv.ID); err == nil {
+				sv = refreshed
+			}
+		}
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
 	writeJSON(w, http.StatusOK, sv)
+}
+
+func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	svID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的服务器 ID")
+		return
+	}
+	existing, err := s.store.GetServer(r.Context(), svID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "服务器不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询服务器失败")
+		return
+	}
+	if err := s.store.DeleteServer(r.Context(), svID); err != nil {
+		writeError(w, http.StatusInternalServerError, "删除服务器失败")
+		return
+	}
+	if s.xrayMgr != nil {
+		s.xrayMgr.CloseClient(existing.GRPCAddr)
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_delete", existing.Name, "grpc="+existing.GRPCAddr)
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 func (s *Server) handleAdminXraySync(w http.ResponseWriter, r *http.Request) {

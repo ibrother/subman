@@ -35,14 +35,6 @@ type OnlineSnapshot struct {
 	Errors           []string     `json:"errors,omitempty"`
 }
 
-type DiscoveredInbound struct {
-	ServerID   int64  `json:"server_id"`
-	ServerName string `json:"server_name"`
-	Tag        string `json:"tag"`
-	Protocol   string `json:"protocol"`
-	Flow       string `json:"flow"`
-}
-
 type ServerSyncResult struct {
 	ServerID   int64  `json:"server_id"`
 	ServerName string `json:"server_name"`
@@ -132,6 +124,19 @@ func (m *Manager) Close() {
 	}
 }
 
+func (m *Manager) CloseClient(grpcAddr string) {
+	addr := strings.TrimSpace(grpcAddr)
+	if addr == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.clients[addr]; ok {
+		_ = c.Close()
+		delete(m.clients, addr)
+	}
+}
+
 func (m *Manager) getClientLocked(addr string) (Client, error) {
 	if c, ok := m.clients[addr]; ok {
 		return c, nil
@@ -186,6 +191,8 @@ func (m *Manager) Start(ctx context.Context) {
 // SyncAll idempotently reconciles all enabled Xray servers' inbounds against DB state.
 // Only users with panel-managed emails (`u_<id>`) are added/updated/removed; static
 // users defined manually in Xray config.json are never touched.
+// Disabled servers are skipped completely (no gRPC calls).
+// Disabled inbounds on enabled servers actively have all panel-managed `u_*` users removed.
 func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -196,44 +203,56 @@ func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 		m.logger.Error("list servers for sync", "err", err)
 		return report
 	}
-	enabledUsers, err := m.store.ListUsers(ctx, true)
+	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx)
 	if err != nil {
-		m.logger.Error("list users for sync", "err", err)
+		m.logger.Error("list bound users for sync", "err", err)
 		return report
-	}
-
-	desiredByEmail := make(map[string]db.User, len(enabledUsers))
-	for _, u := range enabledUsers {
-		desiredByEmail[u.XrayEmail()] = u
 	}
 
 	for _, sv := range servers {
 		if !sv.Enabled {
 			continue
 		}
-		res := m.syncServerLocked(ctx, sv, desiredByEmail)
+		res := m.syncServerLocked(ctx, sv, usersByInbound)
 		report.Results = append(report.Results, res)
 	}
 	return report
 }
 
-type inboundSpec struct {
-	Tag      string
-	Protocol string
-	Flow     string
+// SyncServer discovers and reconciles a single enabled Xray server immediately.
+// If the server is disabled, it performs no gRPC calls and returns an empty result.
+func (m *Manager) SyncServer(ctx context.Context, serverID int64) ServerSyncResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sv, err := m.store.GetServer(ctx, serverID)
+	if err != nil {
+		return ServerSyncResult{ServerID: serverID, Error: err.Error()}
+	}
+	if !sv.Enabled {
+		return ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name}
+	}
+	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx)
+	if err != nil {
+		return ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name, Error: err.Error()}
+	}
+	return m.syncServerLocked(ctx, sv, usersByInbound)
 }
 
-func (m *Manager) discoverSupportedInboundsLocked(ctx context.Context, sv db.Server, client Client) ([]inboundSpec, error) {
+func effectiveFlow(ib db.ServerInbound) string {
+	if ib.Protocol == "vless" {
+		return strings.TrimSpace(ib.Flow)
+	}
+	return ""
+}
+
+func (m *Manager) discoverAndPersistInboundsLocked(ctx context.Context, sv db.Server, client Client) ([]db.ServerInbound, error) {
 	allInbounds, err := client.ListInbounds(ctx)
 	if err != nil {
 		return nil, err
 	}
-	flowOverrides, err := m.store.ListInboundSettingsByServer(ctx, sv.ID)
-	if err != nil {
-		return nil, err
-	}
 
-	inbounds := make([]inboundSpec, 0, len(allInbounds))
+	liveInputs := make([]db.DiscoveredInboundInput, 0, len(allInbounds))
 	seenTag := make(map[string]struct{}, len(allInbounds))
 	for _, ib := range allInbounds {
 		if ib.Protocol != "vless" && ib.Protocol != "vmess" {
@@ -243,31 +262,38 @@ func (m *Manager) discoverSupportedInboundsLocked(ctx context.Context, sv db.Ser
 			continue
 		}
 		seenTag[ib.Tag] = struct{}{}
-		flow := ""
-		if ib.Protocol == "vless" {
-			flow = flowOverrides[ib.Tag]
-		}
-		inbounds = append(inbounds, inboundSpec{
+		liveInputs = append(liveInputs, db.DiscoveredInboundInput{
 			Tag:      ib.Tag,
 			Protocol: ib.Protocol,
-			Flow:     flow,
 		})
 	}
-	sort.Slice(inbounds, func(i, j int) bool { return inbounds[i].Tag < inbounds[j].Tag })
-	return inbounds, nil
+
+	persisted, err := m.store.SyncDiscoveredInbounds(ctx, sv.ID, sv.AutoBindNewUsers, liveInputs)
+	if err != nil {
+		return nil, err
+	}
+
+	live := make([]db.ServerInbound, 0, len(liveInputs))
+	for _, ib := range persisted {
+		if ib.PresentInXray {
+			live = append(live, ib)
+		}
+	}
+	return live, nil
 }
 
-// ListDiscoveredInbounds queries all enabled Xray servers via ListInbounds and returns supported proxy inbounds.
-func (m *Manager) ListDiscoveredInbounds(ctx context.Context) ([]DiscoveredInbound, []string) {
+// RefreshDiscoveredInbounds queries all enabled Xray servers via ListInbounds and persists
+// discovered supported inbounds (vless/vmess) into server_inbounds.
+// Disabled servers are untouched.
+func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
-		return []DiscoveredInbound{}, []string{err.Error()}
+		return []string{err.Error()}
 	}
 
-	out := []DiscoveredInbound{}
 	var errs []string
 	for _, sv := range servers {
 		if !sv.Enabled {
@@ -276,27 +302,20 @@ func (m *Manager) ListDiscoveredInbounds(ctx context.Context) ([]DiscoveredInbou
 		client, err := m.getClientLocked(sv.GRPCAddr)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", sv.Name, err))
+			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
 			continue
 		}
-		inbounds, err := m.discoverSupportedInboundsLocked(ctx, sv, client)
-		if err != nil {
+		if _, err := m.discoverAndPersistInboundsLocked(ctx, sv, client); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", sv.Name, err))
+			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
 			continue
 		}
-		for _, ib := range inbounds {
-			out = append(out, DiscoveredInbound{
-				ServerID:   sv.ID,
-				ServerName: sv.Name,
-				Tag:        ib.Tag,
-				Protocol:   ib.Protocol,
-				Flow:       ib.Flow,
-			})
-		}
+		_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
 	}
-	return out, errs
+	return errs
 }
 
-func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, desiredByEmail map[string]db.User) ServerSyncResult {
+func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, usersByInbound map[int64]map[string]db.User) ServerSyncResult {
 	res := ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name}
 
 	client, err := m.getClientLocked(sv.GRPCAddr)
@@ -306,7 +325,7 @@ func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, desiredByE
 		return res
 	}
 
-	inbounds, err := m.discoverSupportedInboundsLocked(ctx, sv, client)
+	inbounds, err := m.discoverAndPersistInboundsLocked(ctx, sv, client)
 	if err != nil {
 		res.Error = err.Error()
 		_ = m.store.UpdateServerHealth(ctx, sv.ID, false, res.Error)
@@ -322,9 +341,9 @@ func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, desiredByE
 	anyReachable := true
 
 	for _, ib := range inbounds {
-		currentUsers, err := client.GetInboundUsers(ctx, ib.Tag)
+		currentUsers, err := client.GetInboundUsers(ctx, ib.InboundTag)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("inbound %s: %v", ib.Tag, err))
+			errs = append(errs, fmt.Sprintf("inbound %s: %v", ib.InboundTag, err))
 			continue
 		}
 
@@ -335,36 +354,43 @@ func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, desiredByE
 			}
 		}
 
-		// 1. Remove panel-managed users that are disabled or deleted.
+		// Disabled inbounds actively purge all panel-managed `u_*` users while preserving static Xray users.
+		var desired map[string]db.User
+		if ib.Enabled {
+			desired = usersByInbound[ib.ID]
+		}
+
+		// 1. Remove panel-managed users that are disabled, unbound, or on a disabled inbound.
 		for email := range present {
-			if _, ok := desiredByEmail[email]; !ok {
-				if err := client.RemoveUser(ctx, ib.Tag, email); err != nil {
-					errs = append(errs, fmt.Sprintf("remove %s from %s: %v", email, ib.Tag, err))
+			if _, ok := desired[email]; !ok {
+				if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
+					errs = append(errs, fmt.Sprintf("remove %s from %s: %v", email, ib.InboundTag, err))
 				} else {
 					res.Removed++
 				}
 			}
 		}
 
-		// 2. Add missing users or replace users whose UUID/flow drifted.
-		for email, want := range desiredByEmail {
+		// 2. Add missing bound users or replace users whose UUID/flow drifted.
+		wantFlow := effectiveFlow(ib)
+		for email, want := range desired {
 			cur, exists := present[email]
 			if !exists {
-				if err := client.AddUser(ctx, ib.Tag, email, ib.Protocol, want.XrayUUID, ib.Flow); err != nil {
-					errs = append(errs, fmt.Sprintf("add %s to %s: %v", email, ib.Tag, err))
+				if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, want.XrayUUID, wantFlow); err != nil {
+					errs = append(errs, fmt.Sprintf("add %s to %s: %v", email, ib.InboundTag, err))
 				} else {
 					res.Added++
 				}
 				continue
 			}
-			flowMismatch := ib.Protocol == "vless" && cur.Flow != ib.Flow
+			flowMismatch := ib.Protocol == "vless" && cur.Flow != wantFlow
 			if cur.UUID != want.XrayUUID || flowMismatch {
-				if err := client.RemoveUser(ctx, ib.Tag, email); err != nil {
-					errs = append(errs, fmt.Sprintf("replace-remove %s on %s: %v", email, ib.Tag, err))
+				if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
+					errs = append(errs, fmt.Sprintf("replace-remove %s on %s: %v", email, ib.InboundTag, err))
 					continue
 				}
-				if err := client.AddUser(ctx, ib.Tag, email, ib.Protocol, want.XrayUUID, ib.Flow); err != nil {
-					errs = append(errs, fmt.Sprintf("replace-add %s on %s: %v", email, ib.Tag, err))
+				if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, want.XrayUUID, wantFlow); err != nil {
+					errs = append(errs, fmt.Sprintf("replace-add %s on %s: %v", email, ib.InboundTag, err))
 					continue
 				}
 				res.Updated++
@@ -377,7 +403,7 @@ func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, desiredByE
 	return res
 }
 
-// SyncUser immediately pushes a single user's state (add/replace/remove) to all supported Xray inbounds.
+// SyncUser immediately pushes a single user's bound state (add/replace/remove) across all enabled Xray servers.
 func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -386,6 +412,15 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 	if err != nil {
 		return err
 	}
+	boundIDs, err := m.store.ListUserInboundIDs(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	boundSet := make(map[int64]bool, len(boundIDs))
+	for _, id := range boundIDs {
+		boundSet[id] = true
+	}
+
 	email := user.XrayEmail()
 	var errs []string
 
@@ -400,7 +435,7 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 			continue
 		}
 
-		inbounds, err := m.discoverSupportedInboundsLocked(ctx, sv, client)
+		inbounds, err := m.discoverAndPersistInboundsLocked(ctx, sv, client)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("list inbounds %s: %v", sv.Name, err))
 			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
@@ -409,15 +444,16 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 
 		serverOK := true
 		for _, ib := range inbounds {
-			if !user.Enabled || removeFirst {
-				if err := client.RemoveUser(ctx, ib.Tag, email); err != nil {
-					errs = append(errs, fmt.Sprintf("%s/%s remove: %v", sv.Name, ib.Tag, err))
+			shouldHave := user.Enabled && ib.Enabled && boundSet[ib.ID]
+			if !shouldHave || removeFirst {
+				if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
+					errs = append(errs, fmt.Sprintf("%s/%s remove: %v", sv.Name, ib.InboundTag, err))
 					serverOK = false
 				}
 			}
-			if user.Enabled {
-				if err := client.AddUser(ctx, ib.Tag, email, ib.Protocol, user.XrayUUID, ib.Flow); err != nil {
-					errs = append(errs, fmt.Sprintf("%s/%s add: %v", sv.Name, ib.Tag, err))
+			if shouldHave {
+				if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, user.XrayUUID, effectiveFlow(ib)); err != nil {
+					errs = append(errs, fmt.Sprintf("%s/%s add: %v", sv.Name, ib.InboundTag, err))
 					serverOK = false
 				}
 			}

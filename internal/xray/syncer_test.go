@@ -296,41 +296,88 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 		t.Fatalf("ensure server: %v", err)
 	}
 	servers, _ := store.ListServers(ctx)
-	// Explicit flow setting (never auto-guessed).
-	if err := store.UpsertInboundFlow(ctx, servers[0].ID, "vless-reality", "xtls-rprx-vision"); err != nil {
-		t.Fatalf("set inbound flow: %v", err)
-	}
 
 	alice, _, err := store.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok1")
 	if err != nil {
 		t.Fatalf("create alice: %v", err)
 	}
 
+	// Pre-seed a stale panel-managed user on vless-xhttp to prove disabled inbounds purge u_* while keeping static users.
+	fake.mu.Lock()
+	fake.users["vless-xhttp"]["u_999"] = InboundUser{Email: "u_999", UUID: "99999999-9999-4999-8999-999999999999"}
+	fake.mu.Unlock()
+
 	mgr := NewManager(store, 15*time.Second, 60*time.Second, nil)
 	defer mgr.Close()
 
-	// 0. Discover supported inbounds (api dokodemo skipped, 2 vless inbounds found).
-	discovered, errs := mgr.ListDiscoveredInbounds(ctx)
-	if len(errs) != 0 || len(discovered) != 2 {
-		t.Fatalf("expected 2 discovered inbounds, got %+v errs=%v", discovered, errs)
+	// 0. Discover supported inbounds (api dokodemo skipped, 2 vless inbounds persisted as disabled by default).
+	errs := mgr.RefreshDiscoveredInbounds(ctx)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected discovery errors: %v", errs)
+	}
+	persisted, err := store.ListServerInboundsByServer(ctx, servers[0].ID)
+	if err != nil || len(persisted) != 2 {
+		t.Fatalf("expected 2 persisted inbounds, got %+v err=%v", persisted, err)
+	}
+	ibByTag := map[string]db.ServerInbound{}
+	for _, ib := range persisted {
+		if ib.Enabled {
+			t.Fatalf("expected newly discovered inbound %s to default to disabled", ib.InboundTag)
+		}
+		ibByTag[ib.InboundTag] = ib
 	}
 
-	// 1. Initial sync adds Alice to BOTH supported inbounds even with 0 node templates in DB.
+	// 1. SyncAll while both inbounds are disabled: adds 0, purges stale u_999, keeps static-admin@local.
 	rep := mgr.SyncAll(ctx)
-	if len(rep.Results) != 1 || rep.Results[0].Error != "" || rep.Results[0].Added != 2 {
-		t.Fatalf("unexpected initial sync report: %+v", rep)
+	if len(rep.Results) != 1 || rep.Results[0].Error != "" || rep.Results[0].Added != 0 || rep.Results[0].Removed != 1 {
+		t.Fatalf("unexpected disabled-inbound sync report: %+v", rep)
 	}
 	if _, ok := fake.users["vless-reality"]["static-admin@local"]; !ok {
 		t.Fatalf("static user was unexpectedly removed")
 	}
+	if _, ok := fake.users["vless-xhttp"]["u_999"]; ok {
+		t.Fatalf("stale panel user on disabled inbound was not removed")
+	}
+
+	// 2. Enable both inbounds (explicit flow on vless-reality only), bind Alice ONLY to vless-reality.
+	ibReality, err := store.UpdateServerInbound(ctx, ibByTag["vless-reality"].ID, "xtls-rprx-vision", true, true)
+	if err != nil {
+		t.Fatalf("enable vless-reality: %v", err)
+	}
+	ibXHTTP, err := store.UpdateServerInbound(ctx, ibByTag["vless-xhttp"].ID, "", true, false)
+	if err != nil {
+		t.Fatalf("enable vless-xhttp: %v", err)
+	}
+	if err := store.SetUserInbounds(ctx, alice.ID, []int64{ibReality.ID}); err != nil {
+		t.Fatalf("bind alice to vless-reality: %v", err)
+	}
+
+	rep = mgr.SyncAll(ctx)
+	if len(rep.Results) != 1 || rep.Results[0].Error != "" || rep.Results[0].Added != 1 {
+		t.Fatalf("expected Alice added ONLY to bound vless-reality, got %+v", rep)
+	}
 	if fake.users["vless-reality"][alice.XrayEmail()].Flow != "xtls-rprx-vision" {
 		t.Fatalf("expected explicit flow on vless-reality")
+	}
+	if _, exists := fake.users["vless-xhttp"][alice.XrayEmail()]; exists {
+		t.Fatalf("unbound inbound vless-xhttp should not contain Alice")
+	}
+
+	// Bind Alice to vless-xhttp as well -> SyncUser pushes immediately.
+	if err := store.SetUserInbounds(ctx, alice.ID, []int64{ibReality.ID, ibXHTTP.ID}); err != nil {
+		t.Fatalf("bind alice to both inbounds: %v", err)
+	}
+	if err := mgr.SyncUser(ctx, alice, false); err != nil {
+		t.Fatalf("sync user bind: %v", err)
+	}
+	if _, exists := fake.users["vless-xhttp"][alice.XrayEmail()]; !exists {
+		t.Fatalf("expected Alice pushed to newly bound vless-xhttp")
 	}
 	if fake.users["vless-xhttp"][alice.XrayEmail()].Flow != "" {
 		t.Fatalf("expected empty flow on vless-xhttp without override")
 	}
 
-	// 2. Simulate UUID reset in DB + SyncUser(removeFirst=true) updates BOTH inbounds.
+	// 3. Simulate UUID reset in DB + SyncUser(removeFirst=true) updates BOTH bound inbounds.
 	alice, err = store.UpdateUserUUID(ctx, alice.ID, "22222222-2222-4222-8222-222222222222", true)
 	if err != nil {
 		t.Fatalf("update uuid: %v", err)
@@ -345,11 +392,26 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 		t.Fatalf("expected updated uuid %s on vless-xhttp, got %s", alice.XrayUUID, got)
 	}
 
-	// 3. Simulate Xray restart -> SyncAll replays Alice to BOTH inbounds automatically.
+	// 4. Simulate Xray restart -> SyncAll replays Alice to BOTH bound inbounds automatically.
 	fake.simulateRestart()
 	rep = mgr.SyncAll(ctx)
 	if rep.Results[0].Added != 2 || rep.Results[0].Error != "" {
 		t.Fatalf("expected replay to 2 inbounds after restart, got %+v", rep)
+	}
+
+	// 4.2. Disable vless-xhttp -> SyncServer actively removes Alice from vless-xhttp while keeping vless-reality.
+	if _, err := store.UpdateServerInbound(ctx, ibXHTTP.ID, "", false, false); err != nil {
+		t.Fatalf("disable vless-xhttp: %v", err)
+	}
+	svRes := mgr.SyncServer(ctx, servers[0].ID)
+	if svRes.Error != "" || svRes.Removed != 1 {
+		t.Fatalf("expected 1 removal when disabling vless-xhttp, got %+v", svRes)
+	}
+	if _, exists := fake.users["vless-xhttp"][alice.XrayEmail()]; exists {
+		t.Fatalf("disabled inbound vless-xhttp still contains Alice")
+	}
+	if _, exists := fake.users["vless-reality"][alice.XrayEmail()]; !exists {
+		t.Fatalf("enabled inbound vless-reality unexpectedly lost Alice")
 	}
 
 	// 4. Stats collection + atomic reset accumulation.
@@ -397,5 +459,14 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	}
 	if _, exists := fake.users["vless-reality"][alice.XrayEmail()]; exists {
 		t.Fatalf("disabled user still present in xray")
+	}
+
+	// 6. Disable server -> SyncAll skips it completely (0 results).
+	if _, err := store.UpdateServer(ctx, servers[0].ID, servers[0].Name, servers[0].GRPCAddr, false, false); err != nil {
+		t.Fatalf("disable server: %v", err)
+	}
+	rep = mgr.SyncAll(ctx)
+	if len(rep.Results) != 0 {
+		t.Fatalf("expected disabled server to be skipped during SyncAll, got %+v", rep)
 	}
 }

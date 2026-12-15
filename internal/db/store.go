@@ -26,7 +26,7 @@ func isConstraintErr(err error) bool {
 
 func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, grpc_addr, enabled, last_seen_at, last_error, created_at, updated_at
+		SELECT id, name, grpc_addr, enabled, auto_bind_new_users, last_seen_at, last_error, created_at, updated_at
 		FROM servers ORDER BY id ASC
 	`)
 	if err != nil {
@@ -37,13 +37,14 @@ func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 	var out []Server
 	for rows.Next() {
 		var sv Server
-		var enabled int
+		var enabled, autoBind int
 		var lastSeen sql.NullString
 		var createdAt, updatedAt string
-		if err := rows.Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &lastSeen, &sv.LastError, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind, &lastSeen, &sv.LastError, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		sv.Enabled = enabled != 0
+		sv.AutoBindNewUsers = autoBind != 0
 		sv.LastSeenAt = parseTimePtr(lastSeen)
 		sv.CreatedAt = parseTime(createdAt)
 		sv.UpdatedAt = parseTime(updatedAt)
@@ -54,13 +55,13 @@ func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 
 func (s *Store) GetServer(ctx context.Context, id int64) (Server, error) {
 	var sv Server
-	var enabled int
+	var enabled, autoBind int
 	var lastSeen sql.NullString
 	var createdAt, updatedAt string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, grpc_addr, enabled, last_seen_at, last_error, created_at, updated_at
+		SELECT id, name, grpc_addr, enabled, auto_bind_new_users, last_seen_at, last_error, created_at, updated_at
 		FROM servers WHERE id = ?
-	`, id).Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &lastSeen, &sv.LastError, &createdAt, &updatedAt)
+	`, id).Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind, &lastSeen, &sv.LastError, &createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sv, ErrNotFound
 	}
@@ -68,18 +69,19 @@ func (s *Store) GetServer(ctx context.Context, id int64) (Server, error) {
 		return sv, err
 	}
 	sv.Enabled = enabled != 0
+	sv.AutoBindNewUsers = autoBind != 0
 	sv.LastSeenAt = parseTimePtr(lastSeen)
 	sv.CreatedAt = parseTime(createdAt)
 	sv.UpdatedAt = parseTime(updatedAt)
 	return sv, nil
 }
 
-func (s *Store) CreateServer(ctx context.Context, name, grpcAddr string, enabled bool) (Server, error) {
+func (s *Store) CreateServer(ctx context.Context, name, grpcAddr string, enabled, autoBindNewUsers bool) (Server, error) {
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO servers (name, grpc_addr, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), now, now)
+		INSERT INTO servers (name, grpc_addr, enabled, auto_bind_new_users, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), boolToInt(autoBindNewUsers), now, now)
 	if err != nil {
 		if isConstraintErr(err) {
 			return Server{}, ErrDuplicate
@@ -93,12 +95,12 @@ func (s *Store) CreateServer(ctx context.Context, name, grpcAddr string, enabled
 	return s.GetServer(ctx, id)
 }
 
-func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr string, enabled bool) (Server, error) {
+func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr string, enabled, autoBindNewUsers bool) (Server, error) {
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE servers SET name = ?, grpc_addr = ?, enabled = ?, updated_at = ?
+		UPDATE servers SET name = ?, grpc_addr = ?, enabled = ?, auto_bind_new_users = ?, updated_at = ?
 		WHERE id = ?
-	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), now, id)
+	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), boolToInt(autoBindNewUsers), now, id)
 	if err != nil {
 		if isConstraintErr(err) {
 			return Server{}, ErrDuplicate
@@ -110,6 +112,18 @@ func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr strin
 		return Server{}, ErrNotFound
 	}
 	return s.GetServer(ctx, id)
+}
+
+func (s *Store) DeleteServer(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) UpdateServerHealth(ctx context.Context, id int64, seen bool, lastErr string) error {
@@ -126,7 +140,43 @@ func (s *Store) UpdateServerHealth(ctx context.Context, id int64, seen bool, las
 	return err
 }
 
-// --- Nodes (pure Mihomo node YAML templates) ---
+// --- Nodes (Mihomo node YAML templates + required Inbound dependencies) ---
+
+func dedupePositiveIDs(ids []int64) []int64 {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func (s *Store) listNodeInboundIDMap(ctx context.Context) (map[int64][]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT node_id, inbound_id FROM node_inbounds ORDER BY node_id ASC, inbound_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[int64][]int64)
+	for rows.Next() {
+		var nodeID, inboundID int64
+		if err := rows.Scan(&nodeID, &inboundID); err != nil {
+			return nil, err
+		}
+		out[nodeID] = append(out[nodeID], inboundID)
+	}
+	return out, rows.Err()
+}
 
 func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error) {
 	q := `
@@ -155,11 +205,82 @@ func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error)
 			return nil, err
 		}
 		n.Enabled = enabled != 0
+		n.InboundIDs = []int64{}
 		n.CreatedAt = parseTime(createdAt)
 		n.UpdatedAt = parseTime(updatedAt)
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	depMap, err := s.listNodeInboundIDMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if deps, ok := depMap[out[i].ID]; ok {
+			out[i].InboundIDs = deps
+		}
+	}
+	return out, nil
+}
+
+// ListAccessibleNodesForUser returns enabled Mihomo node templates that have >= 1 bound inbound
+// and for which EVERY dependent inbound is enabled, belongs to an enabled server, and is bound to userID (logical ALL).
+func (s *Store) ListAccessibleNodesForUser(ctx context.Context, userID int64) ([]Node, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT n.id, n.name, n.protocol, n.mihomo_yaml_template, n.sort_order, n.enabled, n.created_at, n.updated_at
+		FROM nodes n
+		WHERE n.enabled = 1
+		  AND EXISTS (SELECT 1 FROM node_inbounds ni WHERE ni.node_id = n.id)
+		  AND NOT EXISTS (
+		    SELECT 1
+		    FROM node_inbounds ni
+		    JOIN server_inbounds si ON si.id = ni.inbound_id
+		    JOIN servers sv ON sv.id = si.server_id
+		    LEFT JOIN user_inbounds ui ON ui.inbound_id = si.id AND ui.user_id = ?
+		    WHERE ni.node_id = n.id
+		      AND (sv.enabled = 0 OR si.enabled = 0 OR ui.user_id IS NULL)
+		  )
+		ORDER BY n.sort_order ASC, n.id ASC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Node
+	for rows.Next() {
+		var n Node
+		var enabled int
+		var createdAt, updatedAt string
+		if err := rows.Scan(
+			&n.ID, &n.Name, &n.Protocol, &n.MihomoYAMLTemplate, &n.SortOrder, &enabled, &createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		n.Enabled = enabled != 0
+		n.InboundIDs = []int64{}
+		n.CreatedAt = parseTime(createdAt)
+		n.UpdatedAt = parseTime(updatedAt)
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	depMap, err := s.listNodeInboundIDMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if deps, ok := depMap[out[i].ID]; ok {
+			out[i].InboundIDs = deps
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
@@ -180,14 +301,40 @@ func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 		return n, err
 	}
 	n.Enabled = enabled != 0
+	n.InboundIDs = []int64{}
 	n.CreatedAt = parseTime(createdAt)
 	n.UpdatedAt = parseTime(updatedAt)
-	return n, nil
+
+	rows, err := s.db.QueryContext(ctx, `SELECT inbound_id FROM node_inbounds WHERE node_id = ? ORDER BY inbound_id ASC`, id)
+	if err != nil {
+		return n, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ibID int64
+		if err := rows.Scan(&ibID); err != nil {
+			return n, err
+		}
+		n.InboundIDs = append(n.InboundIDs, ibID)
+	}
+	return n, rows.Err()
 }
 
 func (s *Store) CreateNode(ctx context.Context, n Node) (Node, error) {
+	inboundIDs := dedupePositiveIDs(n.InboundIDs)
 	now := nowRFC3339()
-	res, err := s.db.ExecContext(ctx, `
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := verifyInboundsExistTx(ctx, tx, inboundIDs); err != nil {
+		return Node{}, err
+	}
+
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO nodes (name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`, strings.TrimSpace(n.Name), strings.ToLower(strings.TrimSpace(n.Protocol)),
@@ -199,12 +346,32 @@ func (s *Store) CreateNode(ctx context.Context, n Node) (Node, error) {
 	if err != nil {
 		return Node{}, err
 	}
+	for _, ibID := range inboundIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO node_inbounds (node_id, inbound_id) VALUES (?, ?)`, id, ibID); err != nil {
+			return Node{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, err
+	}
 	return s.GetNode(ctx, id)
 }
 
 func (s *Store) UpdateNode(ctx context.Context, n Node) (Node, error) {
+	inboundIDs := dedupePositiveIDs(n.InboundIDs)
 	now := nowRFC3339()
-	res, err := s.db.ExecContext(ctx, `
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := verifyInboundsExistTx(ctx, tx, inboundIDs); err != nil {
+		return Node{}, err
+	}
+
+	res, err := tx.ExecContext(ctx, `
 		UPDATE nodes
 		SET name = ?, protocol = ?, mihomo_yaml_template = ?, sort_order = ?, enabled = ?, updated_at = ?
 		WHERE id = ?
@@ -216,6 +383,17 @@ func (s *Store) UpdateNode(ctx context.Context, n Node) (Node, error) {
 	aff, _ := res.RowsAffected()
 	if aff == 0 {
 		return Node{}, ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM node_inbounds WHERE node_id = ?`, n.ID); err != nil {
+		return Node{}, err
+	}
+	for _, ibID := range inboundIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO node_inbounds (node_id, inbound_id) VALUES (?, ?)`, n.ID, ibID); err != nil {
+			return Node{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, err
 	}
 	return s.GetNode(ctx, n.ID)
 }
@@ -232,38 +410,386 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 	return nil
 }
 
-// --- Optional explicit Inbound flow overrides ---
+// --- Server Inbounds & User Bindings ---
 
-func (s *Store) ListInboundSettingsByServer(ctx context.Context, serverID int64) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT inbound_tag, flow FROM inbound_settings WHERE server_id = ?
-	`, serverID)
+func verifyInboundsExistTx(ctx context.Context, tx *sql.Tx, inboundIDs []int64) error {
+	for _, id := range inboundIDs {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM server_inbounds WHERE id = ?`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return fmt.Errorf("%w: inbound %d", ErrNotFound, id)
+		}
+	}
+	return nil
+}
+
+const serverInboundSelectSQL = `
+	SELECT
+		si.id, si.server_id, sv.name, sv.enabled,
+		si.inbound_tag, si.protocol, si.flow,
+		si.enabled, si.auto_bind_new_users, si.present_in_xray,
+		COALESCE((SELECT COUNT(1) FROM user_inbounds ui WHERE ui.inbound_id = si.id), 0) AS bound_users,
+		COALESCE((SELECT COUNT(1) FROM node_inbounds ni WHERE ni.inbound_id = si.id), 0) AS dep_nodes,
+		si.last_seen_at, si.created_at, si.updated_at
+	FROM server_inbounds si
+	JOIN servers sv ON sv.id = si.server_id
+`
+
+func scanServerInbound(scanner interface{ Scan(...any) error }) (ServerInbound, error) {
+	var ib ServerInbound
+	var svEnabled, enabled, autoBind, present int
+	var lastSeen sql.NullString
+	var createdAt, updatedAt string
+	err := scanner.Scan(
+		&ib.ID, &ib.ServerID, &ib.ServerName, &svEnabled,
+		&ib.InboundTag, &ib.Protocol, &ib.Flow,
+		&enabled, &autoBind, &present,
+		&ib.BoundUserCount, &ib.DependentNodeCount,
+		&lastSeen, &createdAt, &updatedAt,
+	)
+	if err != nil {
+		return ib, err
+	}
+	ib.ServerEnabled = svEnabled != 0
+	ib.Enabled = enabled != 0
+	ib.AutoBindNewUsers = autoBind != 0
+	ib.PresentInXray = present != 0
+	ib.LastSeenAt = parseTimePtr(lastSeen)
+	ib.CreatedAt = parseTime(createdAt)
+	ib.UpdatedAt = parseTime(updatedAt)
+	return ib, nil
+}
+
+func (s *Store) ListServerInbounds(ctx context.Context) ([]ServerInbound, error) {
+	rows, err := s.db.QueryContext(ctx, serverInboundSelectSQL+` ORDER BY si.server_id ASC, si.inbound_tag ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := make(map[string]string)
+	var out []ServerInbound
 	for rows.Next() {
-		var tag, flow string
-		if err := rows.Scan(&tag, &flow); err != nil {
+		ib, err := scanServerInbound(rows)
+		if err != nil {
 			return nil, err
 		}
-		out[tag] = flow
+		out = append(out, ib)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) UpsertInboundFlow(ctx context.Context, serverID int64, inboundTag, flow string) error {
+func (s *Store) ListServerInboundsByServer(ctx context.Context, serverID int64) ([]ServerInbound, error) {
+	rows, err := s.db.QueryContext(ctx, serverInboundSelectSQL+` WHERE si.server_id = ? ORDER BY si.inbound_tag ASC`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ServerInbound
+	for rows.Next() {
+		ib, err := scanServerInbound(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ib)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetServerInbound(ctx context.Context, id int64) (ServerInbound, error) {
+	ib, err := scanServerInbound(s.db.QueryRowContext(ctx, serverInboundSelectSQL+` WHERE si.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ib, ErrNotFound
+	}
+	return ib, err
+}
+
+// SyncDiscoveredInbounds upserts live Xray inbounds for an enabled server.
+// Brand-new inbounds default to enabled=false and inherit defaultAutoBind from the parent server.
+// Previously known inbounds missing from live are soft-marked present_in_xray=0 (preserving bindings).
+func (s *Store) SyncDiscoveredInbounds(ctx context.Context, serverID int64, defaultAutoBind bool, live []DiscoveredInboundInput) ([]ServerInbound, error) {
 	now := nowRFC3339()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO inbound_settings (server_id, inbound_tag, flow, updated_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(server_id, inbound_tag) DO UPDATE SET
-			flow = excluded.flow,
-			updated_at = excluded.updated_at
-	`, serverID, strings.TrimSpace(inboundTag), strings.TrimSpace(flow), now)
-	return err
+	liveSet := make(map[string]string, len(live))
+	for _, item := range live {
+		tag := strings.TrimSpace(item.Tag)
+		if tag == "" {
+			continue
+		}
+		liveSet[tag] = strings.ToLower(strings.TrimSpace(item.Protocol))
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for tag, proto := range liveSet {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO server_inbounds (
+				server_id, inbound_tag, protocol, flow, enabled, auto_bind_new_users, present_in_xray, last_seen_at, created_at, updated_at
+			)
+			VALUES (?, ?, ?, '', 0, ?, 1, ?, ?, ?)
+			ON CONFLICT(server_id, inbound_tag) DO UPDATE SET
+				protocol = excluded.protocol,
+				present_in_xray = 1,
+				last_seen_at = excluded.last_seen_at,
+				updated_at = excluded.updated_at
+		`, serverID, tag, proto, boolToInt(defaultAutoBind), now, now, now); err != nil {
+			return nil, err
+		}
+	}
+
+	// Soft-mark any existing rows on this server that were not returned by Xray ListInbounds.
+	existingRows, err := tx.QueryContext(ctx, `SELECT id, inbound_tag FROM server_inbounds WHERE server_id = ?`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	var absentIDs []int64
+	for existingRows.Next() {
+		var id int64
+		var tag string
+		if err := existingRows.Scan(&id, &tag); err != nil {
+			_ = existingRows.Close()
+			return nil, err
+		}
+		if _, ok := liveSet[tag]; !ok {
+			absentIDs = append(absentIDs, id)
+		}
+	}
+	_ = existingRows.Close()
+
+	for _, id := range absentIDs {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE server_inbounds SET present_in_xray = 0, updated_at = ? WHERE id = ?
+		`, now, id); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.ListServerInboundsByServer(ctx, serverID)
+}
+
+func (s *Store) UpdateServerInbound(ctx context.Context, id int64, flow string, enabled, autoBindNewUsers bool) (ServerInbound, error) {
+	now := nowRFC3339()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE server_inbounds
+		SET flow = ?, enabled = ?, auto_bind_new_users = ?, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(flow), boolToInt(enabled), boolToInt(autoBindNewUsers), now, id)
+	if err != nil {
+		return ServerInbound{}, err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return ServerInbound{}, ErrNotFound
+	}
+	return s.GetServerInbound(ctx, id)
+}
+
+func (s *Store) DeleteServerInbound(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM server_inbounds WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ListUserInboundIDs(ctx context.Context, userID int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT inbound_id FROM user_inbounds WHERE user_id = ? ORDER BY inbound_id ASC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAllUserInboundIDs(ctx context.Context) (map[int64][]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id, inbound_id FROM user_inbounds ORDER BY user_id ASC, inbound_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[int64][]int64)
+	for rows.Next() {
+		var uid, ibID int64
+		if err := rows.Scan(&uid, &ibID); err != nil {
+			return nil, err
+		}
+		out[uid] = append(out[uid], ibID)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetUserInbounds(ctx context.Context, userID int64, inboundIDs []int64) error {
+	ids := dedupePositiveIDs(inboundIDs)
+	now := nowRFC3339()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var userExists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM users WHERE id = ?`, userID).Scan(&userExists); err != nil {
+		return err
+	}
+	if userExists == 0 {
+		return ErrNotFound
+	}
+	if err := verifyInboundsExistTx(ctx, tx, ids); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_inbounds WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	for _, ibID := range ids {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO user_inbounds (user_id, inbound_id, created_at) VALUES (?, ?, ?)
+		`, userID, ibID, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AutoBindNewUserInbounds binds a newly provisioned user to all inbounds matching the AND gate:
+// server.enabled=1 AND server.auto_bind_new_users=1 AND inbound.enabled=1 AND inbound.auto_bind_new_users=1.
+func (s *Store) AutoBindNewUserInbounds(ctx context.Context, userID int64) ([]int64, error) {
+	now := nowRFC3339()
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT si.id
+		FROM server_inbounds si
+		JOIN servers sv ON sv.id = si.server_id
+		WHERE sv.enabled = 1
+		  AND sv.auto_bind_new_users = 1
+		  AND si.enabled = 1
+		  AND si.auto_bind_new_users = 1
+		ORDER BY si.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO user_inbounds (user_id, inbound_id, created_at) VALUES (?, ?, ?)
+		`, userID, id, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// BindAllEnabledUsersToInbound binds every currently enabled user to inboundID (idempotent).
+func (s *Store) BindAllEnabledUsersToInbound(ctx context.Context, inboundID int64) (int, error) {
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM server_inbounds WHERE id = ?`, inboundID).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if exists == 0 {
+		return 0, ErrNotFound
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO user_inbounds (user_id, inbound_id, created_at)
+		SELECT id, ?, ? FROM users WHERE enabled = 1
+	`, inboundID, nowRFC3339())
+	if err != nil {
+		return 0, err
+	}
+	aff, _ := res.RowsAffected()
+	return int(aff), nil
+}
+
+// ListEnabledUsersByInbound returns map[inboundID] -> map[xrayEmail]User for all enabled users bound to each inbound.
+func (s *Store) ListEnabledUsersByInbound(ctx context.Context) (map[int64]map[string]User, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ui.inbound_id, u.id, u.email, u.role, u.enabled, u.xray_uuid, u.uuid_reset_at, u.sub_token, u.created_at, u.updated_at, u.last_login_at
+		FROM user_inbounds ui
+		JOIN users u ON u.id = ui.user_id
+		WHERE u.enabled = 1
+		ORDER BY ui.inbound_id ASC, u.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[int64]map[string]User)
+	for rows.Next() {
+		var ibID int64
+		var u User
+		var enabled int
+		var uuidResetAt, lastLoginAt sql.NullString
+		var createdAt, updatedAt string
+		if err := rows.Scan(
+			&ibID, &u.ID, &u.Email, &u.Role, &enabled, &u.XrayUUID, &uuidResetAt,
+			&u.SubToken, &createdAt, &updatedAt, &lastLoginAt,
+		); err != nil {
+			return nil, err
+		}
+		u.Enabled = enabled != 0
+		u.UUIDResetAt = parseTimePtr(uuidResetAt)
+		u.CreatedAt = parseTime(createdAt)
+		u.UpdatedAt = parseTime(updatedAt)
+		u.LastLoginAt = parseTimePtr(lastLoginAt)
+
+		if out[ibID] == nil {
+			out[ibID] = make(map[string]User)
+		}
+		out[ibID][u.XrayEmail()] = u
+	}
+	return out, rows.Err()
 }
 
 // --- Users ---
@@ -501,9 +1027,26 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 		v.LastLoginAt = parseTimePtr(lastLoginAt)
 		// Never expose other users' sub_token in admin list view.
 		v.SubToken = ""
+		v.InboundIDs = []int64{}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	ibMap, err := s.ListAllUserInboundIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if ids, ok := ibMap[out[i].ID]; ok {
+			out[i].InboundIDs = ids
+		}
+		accNodes, err := s.ListAccessibleNodesForUser(ctx, out[i].ID)
+		if err == nil {
+			out[i].AccessibleNodeCount = len(accNodes)
+		}
+	}
+	return out, nil
 }
 
 // --- Public Keys ---

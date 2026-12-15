@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-gh-pages
@@ -16,6 +16,7 @@ env:
   FEDORA_VER: "45"
   KEEP_VERSIONS: "2"
   NFPM_VERSION: "2.49.2"
+  NFPM_SHA256: "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
 
 jobs:
   # Stage 1 (Parallel): Frontend build + Go unit tests run concurrently on separate runners
@@ -23,8 +24,8 @@ jobs:
     name: Build Frontend
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -32,10 +33,10 @@ jobs:
       - name: Build embedded frontend
         working-directory: web
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
           npm run build
       - name: Upload web/dist artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-dist
           path: web/dist
@@ -53,8 +54,8 @@ jobs:
             echo "::error::Missing repository secret GPG_PRIVATE_KEY. Add your ASCII-armored GPG private key under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -77,22 +78,26 @@ jobs:
           - goarch: arm64
             rpm_arch: aarch64
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Download embedded web/dist
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web-dist
           path: web/dist
 
-      - name: Download prebuilt nfpm binary
+      - name: Download and verify prebuilt nfpm binary
         run: |
+          NFPM_TGZ="${RUNNER_TEMP}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
           curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin nfpm
+            -o "${NFPM_TGZ}"
+          echo "${NFPM_SHA256}  ${NFPM_TGZ}" | sha256sum -c -
+          sudo tar -xz -C /usr/local/bin -f "${NFPM_TGZ}" nfpm
+          rm -f "${NFPM_TGZ}"
           nfpm --version
 
       - name: Build static Go binary (${{ matrix.goarch }})
@@ -173,7 +178,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/gpg-private.asc"
 
       - name: Upload architecture artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.goarch }}
           path: dist/out/*
@@ -184,8 +189,10 @@ jobs:
     name: Publish gh-pages Repos & GitHub Release
     needs: [test, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -195,7 +202,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg
 
       - name: Download amd64 & arm64 artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-*
           merge-multiple: true

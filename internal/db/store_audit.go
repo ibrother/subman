@@ -19,7 +19,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT a.id, a.actor_user_id, COALESCE(u.email, 'system'), a.action, a.target, a.detail, a.created_at
 		FROM audit_logs a
 		LEFT JOIN users u ON u.id = a.actor_user_id

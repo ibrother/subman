@@ -10,7 +10,7 @@ import (
 // --- Nodes (Mihomo node YAML templates + required Inbound dependencies) ---
 
 func (s *Store) listNodeInboundIDMap(ctx context.Context) (map[int64][]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT node_id, inbound_id FROM node_inbounds ORDER BY node_id ASC, inbound_id ASC
 	`)
 	if err != nil {
@@ -39,7 +39,7 @@ func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error)
 	}
 	q += ` ORDER BY sort_order ASC, id ASC`
 
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.readDB.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error)
 // ListAccessibleNodesForUser returns enabled Mihomo node templates that have >= 1 bound inbound
 // and for which EVERY dependent inbound is enabled, belongs to an enabled server, and is bound to userID (logical ALL).
 func (s *Store) ListAccessibleNodesForUser(ctx context.Context, userID int64) ([]Node, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT n.id, n.name, n.protocol, n.mihomo_yaml_template, n.sort_order, n.enabled, n.created_at, n.updated_at
 		FROM nodes n
 		WHERE n.enabled = 1
@@ -138,7 +138,7 @@ func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 	var n Node
 	var enabled int
 	var createdAt, updatedAt string
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at
 		FROM nodes
 		WHERE id = ?
@@ -156,7 +156,7 @@ func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 	n.CreatedAt = parseTime(createdAt)
 	n.UpdatedAt = parseTime(updatedAt)
 
-	rows, err := s.db.QueryContext(ctx, `SELECT inbound_id FROM node_inbounds WHERE node_id = ? ORDER BY inbound_id ASC`, id)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT inbound_id FROM node_inbounds WHERE node_id = ? ORDER BY inbound_id ASC`, id)
 	if err != nil {
 		return n, err
 	}

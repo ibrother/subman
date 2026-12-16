@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
+
+const loginTouchInterval = 5 * time.Minute
 
 // --- Users ---
 
@@ -33,7 +36,7 @@ func scanUser(scanner interface{ Scan(...any) error }) (User, error) {
 const userSelectCols = `id, email, role, enabled, xray_uuid, uuid_reset_at, sub_token, created_at, updated_at, last_login_at`
 
 func (s *Store) GetUserByID(ctx context.Context, id int64) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userSelectCols+` FROM users WHERE id = ?`, id))
+	u, err := scanUser(s.readDB.QueryRowContext(ctx, `SELECT `+userSelectCols+` FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -41,7 +44,7 @@ func (s *Store) GetUserByID(ctx context.Context, id int64) (User, error) {
 }
 
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userSelectCols+` FROM users WHERE email = ?`, strings.ToLower(strings.TrimSpace(email))))
+	u, err := scanUser(s.readDB.QueryRowContext(ctx, `SELECT `+userSelectCols+` FROM users WHERE email = ?`, strings.ToLower(strings.TrimSpace(email))))
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -49,7 +52,7 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) 
 }
 
 func (s *Store) GetUserBySubToken(ctx context.Context, token string) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userSelectCols+` FROM users WHERE sub_token = ?`, token))
+	u, err := scanUser(s.readDB.QueryRowContext(ctx, `SELECT `+userSelectCols+` FROM users WHERE sub_token = ?`, token))
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -62,7 +65,7 @@ func (s *Store) ListUsers(ctx context.Context, enabledOnly bool) ([]User, error)
 		q += ` WHERE enabled = 1`
 	}
 	q += ` ORDER BY id ASC`
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.readDB.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -87,12 +90,17 @@ func (s *Store) GetOrProvisionUser(ctx context.Context, email string, isSeedAdmi
 
 	u, err := s.GetUserByEmail(ctx, norm)
 	if err == nil {
-		// Enforce seed admin role + enabled state; update last_login_at.
+		// Enforce seed admin role + enabled state; throttle last_login_at writes to avoid
+		// turning every read-only API request into a SQLite write transaction.
 		role := u.Role
 		enabled := u.Enabled
 		if isSeedAdmin {
 			role = "admin"
 			enabled = true
+		}
+		needsTouch := u.LastLoginAt == nil || time.Since(*u.LastLoginAt) >= loginTouchInterval
+		if role == u.Role && enabled == u.Enabled && !needsTouch {
+			return u, false, nil
 		}
 		if _, err := s.db.ExecContext(ctx, `
 			UPDATE users SET role = ?, enabled = ?, last_login_at = ?, updated_at = ?
@@ -216,18 +224,88 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
 	return nil
 }
 
+func (s *Store) listEligibleNodeInboundReqs(ctx context.Context) ([][]int64, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT n.id, ni.inbound_id, CASE WHEN sv.enabled = 1 AND si.enabled = 1 THEN 1 ELSE 0 END AS ib_active
+		FROM nodes n
+		JOIN node_inbounds ni ON ni.node_id = n.id
+		JOIN server_inbounds si ON si.id = ni.inbound_id
+		JOIN servers sv ON sv.id = si.server_id
+		WHERE n.enabled = 1
+		ORDER BY n.id ASC, ni.inbound_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type nodeReq struct {
+		ids     []int64
+		blocked bool
+	}
+	byNode := make(map[int64]*nodeReq)
+	for rows.Next() {
+		var nodeID, ibID int64
+		var active int
+		if err := rows.Scan(&nodeID, &ibID, &active); err != nil {
+			return nil, err
+		}
+		nr := byNode[nodeID]
+		if nr == nil {
+			nr = &nodeReq{}
+			byNode[nodeID] = nr
+		}
+		if active == 0 {
+			nr.blocked = true
+		} else {
+			nr.ids = append(nr.ids, ibID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([][]int64, 0, len(byNode))
+	for _, nr := range byNode {
+		if !nr.blocked && len(nr.ids) > 0 {
+			out = append(out, nr.ids)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOffsetMinutes int) ([]UserAdminView, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT
 			u.id, u.email, u.role, u.enabled, u.xray_uuid, u.uuid_reset_at,
 			u.sub_token, u.created_at, u.updated_at, u.last_login_at,
-			COALESCE((SELECT COUNT(1) FROM user_public_keys k WHERE k.user_id = u.id), 0) AS pk_count,
-			COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id), 0) + COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_archive a WHERE a.user_id = u.id), 0) AS tot_up,
-			COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id), 0) + COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_archive a WHERE a.user_id = u.id), 0) AS tot_down,
-			COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id AND date(replace(t.hour_utc, 'T', ' ') || ':00:00', ?) LIKE ?), 0) AS mon_up,
-			COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id AND date(replace(t.hour_utc, 'T', ' ') || ':00:00', ?) LIKE ?), 0) AS mon_down
+			COALESCE(pk.cnt, 0) AS pk_count,
+			COALESCE(th.tot_up, 0) + COALESCE(ta.arch_up, 0) AS tot_up,
+			COALESCE(th.tot_down, 0) + COALESCE(ta.arch_down, 0) AS tot_down,
+			COALESCE(th.mon_up, 0) AS mon_up,
+			COALESCE(th.mon_down, 0) AS mon_down
 		FROM users u
+		LEFT JOIN (
+			SELECT user_id, COUNT(1) AS cnt
+			FROM user_public_keys
+			GROUP BY user_id
+		) pk ON pk.user_id = u.id
+		LEFT JOIN (
+			SELECT
+				user_id,
+				SUM(uplink_bytes) AS tot_up,
+				SUM(downlink_bytes) AS tot_down,
+				SUM(CASE WHEN date(replace(hour_utc, 'T', ' ') || ':00:00', ?) LIKE ? THEN uplink_bytes ELSE 0 END) AS mon_up,
+				SUM(CASE WHEN date(replace(hour_utc, 'T', ' ') || ':00:00', ?) LIKE ? THEN downlink_bytes ELSE 0 END) AS mon_down
+			FROM user_traffic_hourly
+			GROUP BY user_id
+		) th ON th.user_id = u.id
+		LEFT JOIN (
+			SELECT user_id, SUM(uplink_bytes) AS arch_up, SUM(downlink_bytes) AS arch_down
+			FROM user_traffic_archive
+			GROUP BY user_id
+		) ta ON ta.user_id = u.id
 		ORDER BY u.id ASC
 	`, offsetMod, monthPrefix+"%", offsetMod, monthPrefix+"%")
 	if err != nil {
@@ -261,18 +339,45 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(out) == 0 {
+		return out, nil
+	}
+
 	ibMap, err := s.ListAllUserInboundIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
+	nodeReqs, err := s.listEligibleNodeInboundReqs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	for i := range out {
-		if ids, ok := ibMap[out[i].ID]; ok {
+		ids := ibMap[out[i].ID]
+		if len(ids) > 0 {
 			out[i].InboundIDs = ids
 		}
-		accNodes, err := s.ListAccessibleNodesForUser(ctx, out[i].ID)
-		if err == nil {
-			out[i].AccessibleNodeCount = len(accNodes)
+		if len(ids) == 0 || len(nodeReqs) == 0 {
+			continue
 		}
+		boundSet := make(map[int64]struct{}, len(ids))
+		for _, id := range ids {
+			boundSet[id] = struct{}{}
+		}
+		acc := 0
+		for _, reqs := range nodeReqs {
+			allBound := true
+			for _, reqID := range reqs {
+				if _, ok := boundSet[reqID]; !ok {
+					allBound = false
+					break
+				}
+			}
+			if allBound {
+				acc++
+			}
+		}
+		out[i].AccessibleNodeCount = acc
 	}
 	return out, nil
 }
@@ -280,7 +385,7 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 // --- Public Keys ---
 
 func (s *Store) ListUserPublicKeys(ctx context.Context, userID int64) ([]UserPublicKey, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, user_id, label, public_key, created_at
 		FROM user_public_keys
 		WHERE user_id = ?

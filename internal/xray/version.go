@@ -60,11 +60,13 @@ type VersionTracker struct {
 	releaseURL  string
 	httpClient  *http.Client
 
-	mu             sync.Mutex
-	localVer       string
-	localVerAt     time.Time
-	latestRel      LatestReleaseInfo
-	latestRelAt    time.Time
+	mu               sync.Mutex
+	localVer         string
+	localVerNote     string
+	localVerAt       time.Time
+	latestRel        LatestReleaseInfo
+	latestRelAt      time.Time
+	latestRefreshing bool
 }
 
 func NewVersionTracker(xrayBinPath string) *VersionTracker {
@@ -77,10 +79,10 @@ func NewVersionTracker(xrayBinPath string) *VersionTracker {
 
 func (vt *VersionTracker) DetectLocalVersion(ctx context.Context) (string, string) {
 	vt.mu.Lock()
-	if vt.localVer != "" && time.Since(vt.localVerAt) < 5*time.Minute {
-		v := vt.localVer
+	if !vt.localVerAt.IsZero() && time.Since(vt.localVerAt) < 5*time.Minute {
+		v, note := vt.localVer, vt.localVerNote
 		vt.mu.Unlock()
-		return v, ""
+		return v, note
 	}
 	vt.mu.Unlock()
 
@@ -113,29 +115,68 @@ func (vt *VersionTracker) DetectLocalVersion(ctx context.Context) (string, strin
 		if parsed := ParseXrayVersionOutput(string(out)); parsed != "" {
 			vt.mu.Lock()
 			vt.localVer = parsed
+			vt.localVerNote = ""
 			vt.localVerAt = time.Now()
 			vt.mu.Unlock()
 			return parsed, ""
 		}
 	}
 
-	return "", "未在本机找到 xray 可执行文件（可通过 XRAY_BIN_PATH 指定路径）"
+	const notFoundNote = "未在本机找到 xray 可执行文件（可通过 XRAY_BIN_PATH 指定路径）"
+	vt.mu.Lock()
+	vt.localVer = ""
+	vt.localVerNote = notFoundNote
+	vt.localVerAt = time.Now()
+	vt.mu.Unlock()
+	return "", notFoundNote
+}
+
+func (vt *VersionTracker) isLatestCacheFreshLocked() bool {
+	if vt.latestRel.Version != "" && time.Since(vt.latestRelAt) < 30*time.Minute {
+		return true
+	}
+	if vt.latestRel.Error != "" && time.Since(vt.latestRelAt) < 2*time.Minute {
+		return true
+	}
+	return false
+}
+
+// GetLatestReleaseAsync implements Stale-While-Revalidate (SWR): it returns cached release info
+// immediately (0ms) without blocking HTTP handlers, and kicks off a single background refresh
+// whenever the cache is empty or stale.
+func (vt *VersionTracker) GetLatestReleaseAsync() LatestReleaseInfo {
+	vt.mu.Lock()
+	cached := vt.latestRel
+	fresh := vt.isLatestCacheFreshLocked()
+	if !fresh && !vt.latestRefreshing {
+		vt.latestRefreshing = true
+		go func() {
+			defer func() {
+				vt.mu.Lock()
+				vt.latestRefreshing = false
+				vt.mu.Unlock()
+			}()
+			bgCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			_ = vt.fetchAndCacheLatestRelease(bgCtx)
+		}()
+	}
+	vt.mu.Unlock()
+	return cached
 }
 
 func (vt *VersionTracker) GetLatestRelease(ctx context.Context) LatestReleaseInfo {
 	vt.mu.Lock()
-	if vt.latestRel.Version != "" && time.Since(vt.latestRelAt) < 30*time.Minute {
-		cached := vt.latestRel
-		vt.mu.Unlock()
-		return cached
-	}
-	// Avoid hammering GitHub API on repeated failures (backoff 2 minutes).
-	if vt.latestRel.Error != "" && time.Since(vt.latestRelAt) < 2*time.Minute {
+	if vt.isLatestCacheFreshLocked() {
 		cached := vt.latestRel
 		vt.mu.Unlock()
 		return cached
 	}
 	vt.mu.Unlock()
+	return vt.fetchAndCacheLatestRelease(ctx)
+}
+
+func (vt *VersionTracker) fetchAndCacheLatestRelease(ctx context.Context) LatestReleaseInfo {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, vt.releaseURL, nil)
 	if err != nil {

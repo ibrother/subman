@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"subman/internal/crypto"
 	"subman/internal/db"
@@ -152,10 +150,8 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.xrayMgr != nil {
-		serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers)
-		relCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		latestXray = s.xrayMgr.GetLatestXrayRelease(relCtx)
-		cancel()
+		serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers, refreshXray)
+		latestXray = s.xrayMgr.GetLatestXrayReleaseAsync()
 	}
 	if serverRuntime == nil {
 		serverRuntime = map[int64]xray.ServerRuntimeInfo{}

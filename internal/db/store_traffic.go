@@ -170,7 +170,7 @@ func (s *Store) CompactHistory(ctx context.Context, retainDays, maxAuditLogs int
 func (s *Store) GetUserTrafficTotals(ctx context.Context, userID int64, today, monthPrefix string, tzOffsetMinutes int) (TrafficTotals, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
 	var t TrafficTotals
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(CASE WHEN local_date = ? THEN uplink_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN local_date = ? THEN downlink_bytes ELSE 0 END), 0),
@@ -196,7 +196,8 @@ func (s *Store) GetUserTrafficTotals(ctx context.Context, userID int64, today, m
 
 func (s *Store) GetUserDailyTraffic(ctx context.Context, userID int64, sinceDate string, tzOffsetMinutes int) ([]DailyTrafficPoint, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
-	rows, err := s.db.QueryContext(ctx, `
+	minHourUTC := minHourUTCForLocalDate(sinceDate)
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT local_date, SUM(uplink_bytes), SUM(downlink_bytes)
 		FROM (
 			SELECT
@@ -204,12 +205,12 @@ func (s *Store) GetUserDailyTraffic(ctx context.Context, userID int64, sinceDate
 				uplink_bytes,
 				downlink_bytes
 			FROM user_traffic_hourly
-			WHERE user_id = ?
+			WHERE user_id = ? AND hour_utc >= ?
 		)
 		WHERE local_date >= ?
 		GROUP BY local_date
 		ORDER BY local_date ASC
-	`, offsetMod, userID, sinceDate)
+	`, offsetMod, userID, minHourUTC, sinceDate)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +230,7 @@ func (s *Store) GetUserDailyTraffic(ctx context.Context, userID int64, sinceDate
 func (s *Store) GetGlobalTrafficTotals(ctx context.Context, today, monthPrefix string, tzOffsetMinutes int) (TrafficTotals, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
 	var t TrafficTotals
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(CASE WHEN local_date = ? THEN uplink_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN local_date = ? THEN downlink_bytes ELSE 0 END), 0),
@@ -254,7 +255,8 @@ func (s *Store) GetGlobalTrafficTotals(ctx context.Context, today, monthPrefix s
 
 func (s *Store) GetGlobalDailyTraffic(ctx context.Context, sinceDate string, tzOffsetMinutes int) ([]DailyTrafficPoint, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
-	rows, err := s.db.QueryContext(ctx, `
+	minHourUTC := minHourUTCForLocalDate(sinceDate)
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT local_date, SUM(uplink_bytes), SUM(downlink_bytes)
 		FROM (
 			SELECT
@@ -262,11 +264,12 @@ func (s *Store) GetGlobalDailyTraffic(ctx context.Context, sinceDate string, tzO
 				uplink_bytes,
 				downlink_bytes
 			FROM user_traffic_hourly
+			WHERE hour_utc >= ?
 		)
 		WHERE local_date >= ?
 		GROUP BY local_date
 		ORDER BY local_date ASC
-	`, offsetMod, sinceDate)
+	`, offsetMod, minHourUTC, sinceDate)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +288,7 @@ func (s *Store) GetGlobalDailyTraffic(ctx context.Context, sinceDate string, tzO
 
 func (s *Store) ListInboundTrafficSummary(ctx context.Context, today, monthPrefix string, tzOffsetMinutes int) ([]InboundTrafficSummary, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT
 			t.server_id, sv.name, t.inbound_tag,
 			COALESCE(SUM(CASE WHEN t.local_date = ? THEN t.uplink_bytes ELSE 0 END), 0),
@@ -372,6 +375,16 @@ func DatesForTZOffset(offsetMinutes, lookbackDays int) (today, monthPrefix, sinc
 
 func sqliteOffsetModifier(offsetMinutes int) string {
 	return fmt.Sprintf("%+d minutes", ClampTZOffsetMinutes(offsetMinutes))
+}
+
+// minHourUTCForLocalDate returns a safe UTC hour lower bound (sinceDate - 1 day) for index pushdown
+// across all valid timezones (UTC-12 to UTC+14).
+func minHourUTCForLocalDate(sinceDate string) string {
+	t, err := time.Parse("2006-01-02", strings.TrimSpace(sinceDate))
+	if err != nil {
+		return ""
+	}
+	return t.AddDate(0, 0, -1).Format("2006-01-02T00")
 }
 
 func normalizeTrafficBucketUTC(bucket string) (dateUTC, hourUTC string) {

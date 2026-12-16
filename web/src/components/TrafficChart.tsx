@@ -1,4 +1,4 @@
-import { PointerEvent as ReactPointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, PointerEvent as ReactPointerEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DailyTrafficPoint, formatBytes } from '../api/client'
 
 interface Props {
@@ -85,7 +85,7 @@ function getInitialChartWidth(): number {
   return 680
 }
 
-export function TrafficChart({ points, title, tzLabel }: Props) {
+export const TrafficChart = memo(function TrafficChart({ points, title, tzLabel }: Props) {
   const uid = useId().replace(/:/g, '')
   const containerRef = useRef<HTMLDivElement | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -588,4 +588,4 @@ export function TrafficChart({ points, title, tzLabel }: Props) {
       )}
     </div>
   )
-}
+})

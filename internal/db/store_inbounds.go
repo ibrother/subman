@@ -61,7 +61,7 @@ func scanServerInbound(scanner interface{ Scan(...any) error }) (ServerInbound, 
 }
 
 func (s *Store) ListServerInbounds(ctx context.Context) ([]ServerInbound, error) {
-	rows, err := s.db.QueryContext(ctx, serverInboundSelectSQL+` ORDER BY si.server_id ASC, si.inbound_tag ASC`)
+	rows, err := s.readDB.QueryContext(ctx, serverInboundSelectSQL+` ORDER BY si.server_id ASC, si.inbound_tag ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func (s *Store) ListServerInbounds(ctx context.Context) ([]ServerInbound, error)
 }
 
 func (s *Store) ListServerInboundsByServer(ctx context.Context, serverID int64) ([]ServerInbound, error) {
-	rows, err := s.db.QueryContext(ctx, serverInboundSelectSQL+` WHERE si.server_id = ? ORDER BY si.inbound_tag ASC`, serverID)
+	rows, err := s.readDB.QueryContext(ctx, serverInboundSelectSQL+` WHERE si.server_id = ? ORDER BY si.inbound_tag ASC`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (s *Store) ListServerInboundsByServer(ctx context.Context, serverID int64) 
 }
 
 func (s *Store) GetServerInbound(ctx context.Context, id int64) (ServerInbound, error) {
-	ib, err := scanServerInbound(s.db.QueryRowContext(ctx, serverInboundSelectSQL+` WHERE si.id = ?`, id))
+	ib, err := scanServerInbound(s.readDB.QueryRowContext(ctx, serverInboundSelectSQL+` WHERE si.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ib, ErrNotFound
 	}
@@ -203,7 +203,7 @@ func (s *Store) DeleteServerInbound(ctx context.Context, id int64) error {
 }
 
 func (s *Store) ListUserInboundIDs(ctx context.Context, userID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT inbound_id FROM user_inbounds WHERE user_id = ? ORDER BY inbound_id ASC
 	`, userID)
 	if err != nil {
@@ -223,7 +223,7 @@ func (s *Store) ListUserInboundIDs(ctx context.Context, userID int64) ([]int64, 
 }
 
 func (s *Store) ListAllUserInboundIDs(ctx context.Context) (map[int64][]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT user_id, inbound_id FROM user_inbounds ORDER BY user_id ASC, inbound_id ASC
 	`)
 	if err != nil {
@@ -351,7 +351,7 @@ func (s *Store) BindAllEnabledUsersToInbound(ctx context.Context, inboundID int6
 
 // ListEnabledUsersByInbound returns map[inboundID] -> map[xrayEmail]User for all enabled users bound to each inbound.
 func (s *Store) ListEnabledUsersByInbound(ctx context.Context) (map[int64]map[string]User, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT ui.inbound_id, u.id, u.email, u.role, u.enabled, u.xray_uuid, u.uuid_reset_at, u.sub_token, u.created_at, u.updated_at, u.last_login_at
 		FROM user_inbounds ui
 		JOIN users u ON u.id = ui.user_id

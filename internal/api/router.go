@@ -80,8 +80,11 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 			func(_ xray.SyncReport) {
 				events.publishAdminAndAllUsers("xray_sync", "")
 			},
-			func() {
-				events.publishAdminAndAllUsers("stats_collected", "")
+			func(changedUserIDs []int64) {
+				events.publishAdmin("stats_collected", "")
+				for _, uid := range changedUserIDs {
+					events.publishUser(uid, "stats_collected")
+				}
 			},
 		)
 	}

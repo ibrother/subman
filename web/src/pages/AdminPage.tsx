@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -718,6 +718,43 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
     }
   }
 
+  const handleRefreshOnline = useCallback(() => {
+    void loadOnline()
+  }, [loadOnline])
+
+  const onlineByUserId = useMemo(
+    () => new Map<number, OnlineUser>((online?.users ?? []).map((u) => [u.user_id, u])),
+    [online],
+  )
+  const inboundById = useMemo(
+    () => new Map<number, ServerInbound>((data?.server_inbounds ?? []).map((ib) => [ib.id, ib])),
+    [data?.server_inbounds],
+  )
+  const inboundsByServer = useMemo(() => {
+    const m = new Map<number, ServerInbound[]>()
+    for (const ib of data?.server_inbounds ?? []) {
+      const list = m.get(ib.server_id)
+      if (list) {
+        list.push(ib)
+      } else {
+        m.set(ib.server_id, [ib])
+      }
+    }
+    return m
+  }, [data?.server_inbounds])
+  const enabledInboundsCount = useMemo(
+    () => (data?.server_inbounds ?? []).filter((ib) => ib.server_enabled && ib.enabled).length,
+    [data?.server_inbounds],
+  )
+  const readyNodesCount = useMemo(
+    () => (data?.nodes ?? []).filter((n) => n.enabled && (n.inbound_ids?.length ?? 0) > 0).length,
+    [data?.nodes],
+  )
+  const enabledUsersCount = useMemo(
+    () => (data?.users ?? []).filter((u) => u.enabled).length,
+    [data?.users],
+  )
+
   if (loading || !data) {
     return (
       <div className="space-y-4 sm:space-y-6">
@@ -758,30 +795,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
   }
 
   const gt = data.global_traffic_totals
-  const onlineByUserId = new Map<number, OnlineUser>(
-    (online?.users ?? []).map((u) => [u.user_id, u]),
-  )
   const activeRefPreset =
     data.node_presets.find((p) => p.id === selectedRefPreset) ?? data.node_presets[0]
-
-  const inboundById = new Map<number, ServerInbound>(
-    data.server_inbounds.map((ib) => [ib.id, ib]),
-  )
-  const inboundsByServer = new Map<number, ServerInbound[]>()
-  for (const ib of data.server_inbounds) {
-    const list = inboundsByServer.get(ib.server_id)
-    if (list) {
-      list.push(ib)
-    } else {
-      inboundsByServer.set(ib.server_id, [ib])
-    }
-  }
-  const enabledInboundsCount = data.server_inbounds.filter(
-    (ib) => ib.server_enabled && ib.enabled,
-  ).length
-  const readyNodesCount = data.nodes.filter(
-    (n) => n.enabled && (n.inbound_ids?.length ?? 0) > 0,
-  ).length
 
   const previewAccessibleNodesCount = (selectedIds: number[]) => {
     const selectedSet = new Set(selectedIds)
@@ -907,7 +922,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
             {formatBytes(gt.total_uplink_bytes + gt.total_downlink_bytes)}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            启用用户 {data.users.filter((u) => u.enabled).length} / {data.users.length}
+            启用用户 {enabledUsersCount} / {data.users.length}
           </p>
         </div>
 
@@ -934,7 +949,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
             autoRefreshOnline={autoRefreshOnline}
             streamState={streamState}
             onToggleAutoRefresh={setAutoRefreshOnline}
-            onRefresh={() => void loadOnline()}
+            onRefresh={handleRefreshOnline}
           />
 
           <TrafficChart

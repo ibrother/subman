@@ -19,7 +19,8 @@ import (
 var migrationFS embed.FS
 
 type Store struct {
-	db *sql.DB
+	db     *sql.DB // single-conn writer (writes, transactions, migrations)
+	readDB *sql.DB // multi-conn WAL reader (pure SELECT queries)
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -58,16 +59,48 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	store := &Store{db: sqlDB}
+	store := &Store{db: sqlDB, readDB: sqlDB}
 	if err := store.migrate(); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
+
+	// For file-backed SQLite in WAL mode, open a dedicated multi-connection read-only pool
+	// so concurrent readers never queue behind the single writer connection.
+	if dbPath != ":memory:" && !strings.Contains(dbPath, ":memory:") {
+		sep := "?"
+		if strings.Contains(dbPath, "?") {
+			sep = "&"
+		}
+		readDSN := dbPath + sep + "_pragma=query_only(ON)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
+		readDB, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			_ = sqlDB.Close()
+			return nil, fmt.Errorf("open sqlite reader: %w", err)
+		}
+		readDB.SetMaxOpenConns(4)
+		readDB.SetMaxIdleConns(4)
+		if err := readDB.Ping(); err != nil {
+			_ = readDB.Close()
+			_ = sqlDB.Close()
+			return nil, fmt.Errorf("ping sqlite reader: %w", err)
+		}
+		store.readDB = readDB
+	}
+
 	return store, nil
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = s.readDB.Close()
+	}
+	writeErr := s.db.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return readErr
 }
 
 func (s *Store) migrate() error {

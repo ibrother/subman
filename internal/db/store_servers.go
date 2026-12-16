@@ -10,7 +10,7 @@ import (
 // --- Servers ---
 
 func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, name, grpc_addr, enabled, auto_bind_new_users, last_seen_at, last_error, created_at, updated_at
 		FROM servers ORDER BY id ASC
 	`)
@@ -43,7 +43,7 @@ func (s *Store) GetServer(ctx context.Context, id int64) (Server, error) {
 	var enabled, autoBind int
 	var lastSeen sql.NullString
 	var createdAt, updatedAt string
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, name, grpc_addr, enabled, auto_bind_new_users, last_seen_at, last_error, created_at, updated_at
 		FROM servers WHERE id = ?
 	`, id).Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind, &lastSeen, &sv.LastError, &createdAt, &updatedAt)

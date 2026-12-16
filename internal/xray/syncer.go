@@ -49,6 +49,27 @@ type SyncReport struct {
 	Results   []ServerSyncResult `json:"results"`
 }
 
+const (
+	dbHeartbeatInterval = 5 * time.Minute
+	runtimeCacheTTL     = 15 * time.Second
+)
+
+type serverHealthCache struct {
+	seen        bool
+	lastErr     string
+	persistedAt time.Time
+}
+
+type serverInboundCache struct {
+	sig         string
+	persistedAt time.Time
+}
+
+type serverRuntimeCache struct {
+	info      ServerRuntimeInfo
+	fetchedAt time.Time
+}
+
 type Manager struct {
 	store         *db.Store
 	dial          func(addr string) (Client, error)
@@ -60,9 +81,14 @@ type Manager struct {
 	mu      sync.Mutex
 	clients map[string]Client
 
+	stateMu      sync.Mutex
+	healthState  map[int64]serverHealthCache
+	inboundState map[int64]serverInboundCache
+	runtimeState map[int64]serverRuntimeCache
+
 	cbMu    sync.RWMutex
 	onSync  func(SyncReport)
-	onStats func()
+	onStats func(changedUserIDs []int64)
 }
 
 func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logger *slog.Logger) *Manager {
@@ -77,6 +103,9 @@ func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logg
 		versions:      NewVersionTracker(""),
 		logger:        logger,
 		clients:       make(map[string]Client),
+		healthState:   make(map[int64]serverHealthCache),
+		inboundState:  make(map[int64]serverInboundCache),
+		runtimeState:  make(map[int64]serverRuntimeCache),
 	}
 }
 
@@ -85,8 +114,8 @@ func (m *Manager) SetXrayBinPath(binPath string) {
 }
 
 // SetEventCallbacks registers optional hooks invoked when periodic sync detects
-// drift/health changes or when periodic stats collection persists new counters.
-func (m *Manager) SetEventCallbacks(onSync func(SyncReport), onStats func()) {
+// drift/health changes or when periodic stats collection persists new traffic deltas.
+func (m *Manager) SetEventCallbacks(onSync func(SyncReport), onStats func(changedUserIDs []int64)) {
 	m.cbMu.Lock()
 	m.onSync = onSync
 	m.onStats = onStats
@@ -97,14 +126,29 @@ func (m *Manager) GetLatestXrayRelease(ctx context.Context) LatestReleaseInfo {
 	return m.versions.GetLatestRelease(ctx)
 }
 
+func (m *Manager) GetLatestXrayReleaseAsync() LatestReleaseInfo {
+	return m.versions.GetLatestReleaseAsync()
+}
+
 // ListServerRuntimeInfo collects local xray-core version (for loopback servers) and gRPC GetSysStats
-// concurrently across all configured servers so a slow remote node never blocks others.
-func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server) map[int64]ServerRuntimeInfo {
+// concurrently across all configured servers. When forceRefresh is false, recent cached results
+// (< 15s) are reused so SSE-triggered overview reloads avoid redundant gRPC calls.
+func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server, forceRefresh bool) map[int64]ServerRuntimeInfo {
 	out := make(map[int64]ServerRuntimeInfo, len(servers))
 	results := make([]ServerRuntimeInfo, len(servers))
 
 	var wg sync.WaitGroup
 	for i, sv := range servers {
+		if !forceRefresh {
+			m.stateMu.Lock()
+			cached, ok := m.runtimeState[sv.ID]
+			m.stateMu.Unlock()
+			if ok && time.Since(cached.fetchedAt) < runtimeCacheTTL {
+				results[i] = cached.info
+				continue
+			}
+		}
+
 		wg.Add(1)
 		go func(idx int, sv db.Server) {
 			defer wg.Done()
@@ -126,6 +170,9 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 					}
 				}
 			}
+			m.stateMu.Lock()
+			m.runtimeState[sv.ID] = serverRuntimeCache{info: info, fetchedAt: time.Now()}
+			m.stateMu.Unlock()
 			results[idx] = info
 		}(i, sv)
 	}
@@ -174,6 +221,9 @@ func (m *Manager) getClient(addr string) (Client, error) {
 }
 
 func (m *Manager) Start(ctx context.Context) {
+	// Warm up latest Xray release cache asynchronously on startup.
+	_ = m.versions.GetLatestReleaseAsync()
+
 	// Initial startup replay & stats poll.
 	report := m.SyncAll(ctx)
 	lastErrByServer := make(map[int64]string, len(report.Results))
@@ -222,14 +272,15 @@ func (m *Manager) Start(ctx context.Context) {
 					}
 				}
 			case <-statsTicker.C:
-				if err := m.CollectStatsAll(ctx); err != nil {
+				changedUIDs, anyDelta, err := m.collectStatsAll(ctx)
+				if err != nil {
 					m.logger.Warn("periodic xray stats collection error", "err", err)
-				} else {
+				} else if anyDelta {
 					m.cbMu.RLock()
 					cb := m.onStats
 					m.cbMu.RUnlock()
 					if cb != nil {
-						cb()
+						cb(changedUIDs)
 					}
 				}
 			}
@@ -303,14 +354,41 @@ func effectiveFlow(ib db.ServerInbound) string {
 	return ""
 }
 
-func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, client Client) ([]db.ServerInbound, error) {
+func (m *Manager) recordServerHealth(ctx context.Context, serverID int64, seen bool, lastErr string, force bool) {
+	now := time.Now()
+	m.stateMu.Lock()
+	prev, ok := m.healthState[serverID]
+	changed := !ok || prev.seen != seen || prev.lastErr != lastErr || now.Sub(prev.persistedAt) >= dbHeartbeatInterval
+	if !force && !changed {
+		m.stateMu.Unlock()
+		return
+	}
+	m.healthState[serverID] = serverHealthCache{seen: seen, lastErr: lastErr, persistedAt: now}
+	m.stateMu.Unlock()
+
+	_ = m.store.UpdateServerHealth(ctx, serverID, seen, lastErr)
+}
+
+func inboundSignature(inputs []db.DiscoveredInboundInput) string {
+	if len(inputs) == 0 {
+		return ""
+	}
+	parts := make([]string, len(inputs))
+	for i, item := range inputs {
+		parts[i] = item.Tag + "=" + item.Protocol
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ";")
+}
+
+func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, client Client, forcePersist bool) ([]db.ServerInbound, error) {
 	allInbounds, err := client.ListInbounds(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	liveInputs := make([]db.DiscoveredInboundInput, 0, len(allInbounds))
-	seenTag := make(map[string]struct{}, len(allInbounds))
+	seenTag := make(map[string]string, len(allInbounds))
 	for _, ib := range allInbounds {
 		if ib.Protocol != "vless" && ib.Protocol != "vmess" {
 			continue
@@ -318,17 +396,52 @@ func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, 
 		if _, dup := seenTag[ib.Tag]; dup {
 			continue
 		}
-		seenTag[ib.Tag] = struct{}{}
+		seenTag[ib.Tag] = ib.Protocol
 		liveInputs = append(liveInputs, db.DiscoveredInboundInput{
 			Tag:      ib.Tag,
 			Protocol: ib.Protocol,
 		})
 	}
 
+	sig := inboundSignature(liveInputs)
+	if !forcePersist {
+		m.stateMu.Lock()
+		prev, ok := m.inboundState[sv.ID]
+		m.stateMu.Unlock()
+		if ok && prev.sig == sig && time.Since(prev.persistedAt) < dbHeartbeatInterval {
+			persisted, err := m.store.ListServerInboundsByServer(ctx, sv.ID)
+			if err == nil {
+				live := make([]db.ServerInbound, 0, len(liveInputs))
+				matched := 0
+				consistent := true
+				for _, ib := range persisted {
+					wantProto, isLive := seenTag[ib.InboundTag]
+					if isLive {
+						if !ib.PresentInXray || ib.Protocol != wantProto {
+							consistent = false
+							break
+						}
+						matched++
+						live = append(live, ib)
+					} else if ib.PresentInXray {
+						consistent = false
+						break
+					}
+				}
+				if consistent && matched == len(seenTag) {
+					return live, nil
+				}
+			}
+		}
+	}
+
 	persisted, err := m.store.SyncDiscoveredInbounds(ctx, sv.ID, sv.AutoBindNewUsers, liveInputs)
 	if err != nil {
 		return nil, err
 	}
+	m.stateMu.Lock()
+	m.inboundState[sv.ID] = serverInboundCache{sig: sig, persistedAt: time.Now()}
+	m.stateMu.Unlock()
 
 	live := make([]db.ServerInbound, 0, len(liveInputs))
 	for _, ib := range persisted {
@@ -367,15 +480,15 @@ func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
 				errsByIdx[idx] = fmt.Sprintf("%s: %v", sv.Name, err)
-				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
 				return
 			}
-			if _, err := m.discoverAndPersistInbounds(ctx, sv, client); err != nil {
+			if _, err := m.discoverAndPersistInbounds(ctx, sv, client, true); err != nil {
 				errsByIdx[idx] = fmt.Sprintf("%s: %v", sv.Name, err)
-				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
 				return
 			}
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+			m.recordServerHealth(ctx, sv.ID, true, "", true)
 		}(i, sv)
 	}
 	wg.Wait()
@@ -395,19 +508,19 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server, usersByInbound m
 	client, err := m.getClient(sv.GRPCAddr)
 	if err != nil {
 		res.Error = err.Error()
-		_ = m.store.UpdateServerHealth(ctx, sv.ID, false, res.Error)
+		m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
 		return res
 	}
 
-	inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client)
+	inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client, false)
 	if err != nil {
 		res.Error = err.Error()
-		_ = m.store.UpdateServerHealth(ctx, sv.ID, false, res.Error)
+		m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
 		return res
 	}
 
 	if len(inbounds) == 0 {
-		_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+		m.recordServerHealth(ctx, sv.ID, true, "", false)
 		return res
 	}
 
@@ -473,7 +586,7 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server, usersByInbound m
 	}
 
 	res.Error = strings.Join(errs, "; ")
-	_ = m.store.UpdateServerHealth(ctx, sv.ID, anyReachable, res.Error)
+	m.recordServerHealth(ctx, sv.ID, anyReachable, res.Error, false)
 	return res
 }
 
@@ -512,14 +625,14 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
 				errsByIdx[idx] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
-				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
 
-			inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client)
+			inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client, false)
 			if err != nil {
 				errsByIdx[idx] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
-				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
 
@@ -538,7 +651,7 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 				}
 			}
 			if len(localErrs) == 0 {
-				_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+				m.recordServerHealth(ctx, sv.ID, true, "", false)
 			}
 			errsByIdx[idx] = localErrs
 		}(i, sv)
@@ -558,9 +671,14 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 // CollectStatsAll atomically reads & resets Xray StatsService counters concurrently across enabled servers
 // and accumulates them into SQLite.
 func (m *Manager) CollectStatsAll(ctx context.Context) error {
+	_, _, err := m.collectStatsAll(ctx)
+	return err
+}
+
+func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	var enabled []db.Server
 	for _, sv := range servers {
@@ -569,11 +687,16 @@ func (m *Manager) CollectStatsAll(ctx context.Context) error {
 		}
 	}
 	if len(enabled) == 0 {
-		return nil
+		return nil, false, nil
 	}
 
 	hourBucket := db.CurrentHourUTC()
-	errsByIdx := make([]string, len(enabled))
+	type serverStatsOutcome struct {
+		userIDs  []int64
+		anyDelta bool
+		err      string
+	}
+	outcomes := make([]serverStatsOutcome, len(enabled))
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Add(1)
@@ -581,16 +704,16 @@ func (m *Manager) CollectStatsAll(ctx context.Context) error {
 			defer wg.Done()
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
-				errsByIdx[idx] = fmt.Sprintf("dial %s: %v", sv.Name, err)
+				outcomes[idx].err = fmt.Sprintf("dial %s: %v", sv.Name, err)
 				return
 			}
 			stats, err := client.QueryStats(ctx, "", true)
 			if err != nil {
-				errsByIdx[idx] = fmt.Sprintf("query stats %s: %v", sv.Name, err)
-				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				outcomes[idx].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+			m.recordServerHealth(ctx, sv.ID, true, "", false)
 
 			userDeltas := make(map[int64][2]int64)
 			inboundDeltas := make(map[string][2]int64)
@@ -632,23 +755,47 @@ func (m *Manager) CollectStatsAll(ctx context.Context) error {
 				}
 			}
 
+			if len(userDeltas) == 0 && len(inboundDeltas) == 0 {
+				return
+			}
 			if err := m.store.AddTrafficDeltas(ctx, sv.ID, hourBucket, userDeltas, inboundDeltas); err != nil {
-				errsByIdx[idx] = fmt.Sprintf("persist stats %s: %v", sv.Name, err)
+				outcomes[idx].err = fmt.Sprintf("persist stats %s: %v", sv.Name, err)
+				return
+			}
+			outcomes[idx].anyDelta = true
+			if len(userDeltas) > 0 {
+				uids := make([]int64, 0, len(userDeltas))
+				for uid := range userDeltas {
+					uids = append(uids, uid)
+				}
+				outcomes[idx].userIDs = uids
 			}
 		}(i, sv)
 	}
 	wg.Wait()
 
 	var errs []string
-	for _, e := range errsByIdx {
-		if e != "" {
-			errs = append(errs, e)
+	changedSet := make(map[int64]struct{})
+	anyDelta := false
+	for _, out := range outcomes {
+		if out.err != "" {
+			errs = append(errs, out.err)
+		}
+		if out.anyDelta {
+			anyDelta = true
+		}
+		for _, uid := range out.userIDs {
+			changedSet[uid] = struct{}{}
 		}
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	changedUIDs := make([]int64, 0, len(changedSet))
+	for uid := range changedSet {
+		changedUIDs = append(changedUIDs, uid)
 	}
-	return nil
+	if len(errs) > 0 {
+		return changedUIDs, anyDelta, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return changedUIDs, anyDelta, nil
 }
 
 func extractOnlineUserEmail(entry string) string {

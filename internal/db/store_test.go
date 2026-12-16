@@ -453,3 +453,32 @@ func TestCompactHistoryPreservesTotalsAndCapsAuditLogs(t *testing.T) {
 		t.Fatalf("expected idempotent second compaction, got %+v", rep2)
 	}
 }
+
+func TestGetOrProvisionUserThrottlesLoginWrite(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "throttle.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	u1, created, err := st.GetOrProvisionUser(ctx, "user@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-1")
+	if err != nil || !created || u1.LastLoginAt == nil {
+		t.Fatalf("initial provision failed: u=%+v created=%v err=%v", u1, created, err)
+	}
+
+	// Immediate repeat auth within 5m should skip DB write (read-only path).
+	u2, created2, err := st.GetOrProvisionUser(ctx, "user@example.com", false, "22222222-2222-4222-8222-222222222222", "tok-2")
+	if err != nil || created2 {
+		t.Fatalf("second auth failed: u=%+v created=%v err=%v", u2, created2, err)
+	}
+	if !u2.UpdatedAt.Equal(u1.UpdatedAt) || u2.Role != "user" {
+		t.Fatalf("expected throttled login to preserve updated_at without DB write, got u1=%v u2=%v", u1.UpdatedAt, u2.UpdatedAt)
+	}
+
+	// Promoting to seed admin must write immediately even within 5m.
+	u3, _, err := st.GetOrProvisionUser(ctx, "user@example.com", true, "33333333-3333-4333-8333-333333333333", "tok-3")
+	if err != nil || u3.Role != "admin" {
+		t.Fatalf("expected immediate seed admin promotion, got u3=%+v err=%v", u3, err)
+	}
+}

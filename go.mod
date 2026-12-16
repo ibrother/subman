@@ -5,9 +5,9 @@ go 1.27.5
 require (
 	filippo.io/age v1.4.0
 	github.com/google/uuid v1.6.0
+	go.yaml.in/yaml/v3 v3.0.6
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
-	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )
 

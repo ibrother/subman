@@ -96,6 +96,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"dev_auth_enabled":                 s.cfg.DevAuthEnabled(),
 		"app_version":                      s.build.Version,
 		"app_commit":                       s.build.Commit,
+		"app_go_version":                   s.build.GoVersion,
 		"github_url":                       s.build.GitHubURL,
 	})
 }

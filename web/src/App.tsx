@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound, LayoutDashboard, Moon, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { Dashboard } from './pages/Dashboard'
 import { KeysPage } from './pages/KeysPage'
-import { AdminPage } from './pages/AdminPage'
+
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })))
 
 type Tab = 'dashboard' | 'keys' | 'admin'
 type Theme = 'light' | 'dark'
@@ -300,7 +301,14 @@ export function App() {
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <h1 className="text-sm font-bold tracking-tight">subman</h1>
                   <span
-                    data-tip={me.app_commit && me.app_commit !== 'none' ? `commit ${me.app_commit}` : undefined}
+                    data-tip={
+                      [
+                        me.app_commit && me.app_commit !== 'none' ? `commit ${me.app_commit}` : '',
+                        me.app_go_version || '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || undefined
+                    }
                     data-tip-pos="bottom"
                     className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
                     style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
@@ -444,7 +452,23 @@ export function App() {
           <KeysPage me={me} onRefresh={loadMe} onNotice={showNotice} onConfirm={confirm} />
         )}
         {tab === 'admin' && me.user.role === 'admin' && (
-          <AdminPage currentUserId={me.user.id} onNotice={showNotice} onConfirm={confirm} />
+          <Suspense
+            fallback={
+              <div className="space-y-4">
+                <div className="skeleton h-10 w-64" />
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                  <div className="skeleton col-span-2 h-24 sm:col-span-1" />
+                  <div className="skeleton h-24" />
+                  <div className="skeleton h-24" />
+                  <div className="skeleton h-24" />
+                  <div className="skeleton h-24" />
+                </div>
+                <div className="skeleton h-56 w-full" />
+              </div>
+            }
+          >
+            <AdminPage currentUserId={me.user.id} onNotice={showNotice} onConfirm={confirm} />
+          </Suspense>
         )}
       </main>
 

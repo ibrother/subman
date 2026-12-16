@@ -97,33 +97,42 @@ func (m *Manager) GetLatestXrayRelease(ctx context.Context) LatestReleaseInfo {
 	return m.versions.GetLatestRelease(ctx)
 }
 
-// ListServerRuntimeInfo collects local xray-core version (for loopback servers) and gRPC GetSysStats.
+// ListServerRuntimeInfo collects local xray-core version (for loopback servers) and gRPC GetSysStats
+// concurrently across all configured servers so a slow remote node never blocks others.
 func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server) map[int64]ServerRuntimeInfo {
 	out := make(map[int64]ServerRuntimeInfo, len(servers))
+	results := make([]ServerRuntimeInfo, len(servers))
 
-	for _, sv := range servers {
-		info := ServerRuntimeInfo{ServerID: sv.ID}
-		if IsLoopbackAddr(sv.GRPCAddr) {
-			ver, note := m.versions.DetectLocalVersion(ctx)
-			info.XrayVersion = ver
-			info.VersionNote = note
-		} else {
-			info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
-		}
+	var wg sync.WaitGroup
+	for i, sv := range servers {
+		wg.Add(1)
+		go func(idx int, sv db.Server) {
+			defer wg.Done()
+			info := ServerRuntimeInfo{ServerID: sv.ID}
+			if IsLoopbackAddr(sv.GRPCAddr) {
+				ver, note := m.versions.DetectLocalVersion(ctx)
+				info.XrayVersion = ver
+				info.VersionNote = note
+			} else {
+				info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
+			}
 
-		if sv.Enabled {
-			m.mu.Lock()
-			client, err := m.getClientLocked(sv.GRPCAddr)
-			m.mu.Unlock()
-			if err == nil {
-				if sys, err := client.GetSysStats(ctx); err == nil {
-					info.UptimeSec = sys.UptimeSec
-					info.AllocBytes = sys.AllocBytes
-					info.NumGoroutine = sys.NumGoroutine
+			if sv.Enabled {
+				if client, err := m.getClient(sv.GRPCAddr); err == nil {
+					if sys, err := client.GetSysStats(ctx); err == nil {
+						info.UptimeSec = sys.UptimeSec
+						info.AllocBytes = sys.AllocBytes
+						info.NumGoroutine = sys.NumGoroutine
+					}
 				}
 			}
-		}
-		out[sv.ID] = info
+			results[idx] = info
+		}(i, sv)
+	}
+	wg.Wait()
+
+	for _, info := range results {
+		out[info.ServerID] = info
 	}
 	return out
 }
@@ -150,7 +159,9 @@ func (m *Manager) CloseClient(grpcAddr string) {
 	}
 }
 
-func (m *Manager) getClientLocked(addr string) (Client, error) {
+func (m *Manager) getClient(addr string) (Client, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if c, ok := m.clients[addr]; ok {
 		return c, nil
 	}
@@ -226,15 +237,12 @@ func (m *Manager) Start(ctx context.Context) {
 	}()
 }
 
-// SyncAll idempotently reconciles all enabled Xray servers' inbounds against DB state.
+// SyncAll idempotently reconciles all enabled Xray servers' inbounds against DB state concurrently.
 // Only users with panel-managed emails (`u_<id>`) are added/updated/removed; static
 // users defined manually in Xray config.json are never touched.
 // Disabled servers are skipped completely (no gRPC calls).
 // Disabled inbounds on enabled servers actively have all panel-managed `u_*` users removed.
 func (m *Manager) SyncAll(ctx context.Context) SyncReport {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	report := SyncReport{Timestamp: time.Now().UTC()}
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
@@ -247,22 +255,33 @@ func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 		return report
 	}
 
+	var enabled []db.Server
 	for _, sv := range servers {
-		if !sv.Enabled {
-			continue
+		if sv.Enabled {
+			enabled = append(enabled, sv)
 		}
-		res := m.syncServerLocked(ctx, sv, usersByInbound)
-		report.Results = append(report.Results, res)
 	}
+	if len(enabled) == 0 {
+		return report
+	}
+
+	results := make([]ServerSyncResult, len(enabled))
+	var wg sync.WaitGroup
+	for i, sv := range enabled {
+		wg.Add(1)
+		go func(idx int, sv db.Server) {
+			defer wg.Done()
+			results[idx] = m.syncServer(ctx, sv, usersByInbound)
+		}(i, sv)
+	}
+	wg.Wait()
+	report.Results = results
 	return report
 }
 
 // SyncServer discovers and reconciles a single enabled Xray server immediately.
 // If the server is disabled, it performs no gRPC calls and returns an empty result.
 func (m *Manager) SyncServer(ctx context.Context, serverID int64) ServerSyncResult {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	sv, err := m.store.GetServer(ctx, serverID)
 	if err != nil {
 		return ServerSyncResult{ServerID: serverID, Error: err.Error()}
@@ -274,7 +293,7 @@ func (m *Manager) SyncServer(ctx context.Context, serverID int64) ServerSyncResu
 	if err != nil {
 		return ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name, Error: err.Error()}
 	}
-	return m.syncServerLocked(ctx, sv, usersByInbound)
+	return m.syncServer(ctx, sv, usersByInbound)
 }
 
 func effectiveFlow(ib db.ServerInbound) string {
@@ -284,7 +303,7 @@ func effectiveFlow(ib db.ServerInbound) string {
 	return ""
 }
 
-func (m *Manager) discoverAndPersistInboundsLocked(ctx context.Context, sv db.Server, client Client) ([]db.ServerInbound, error) {
+func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, client Client) ([]db.ServerInbound, error) {
 	allInbounds, err := client.ListInbounds(ctx)
 	if err != nil {
 		return nil, err
@@ -320,50 +339,67 @@ func (m *Manager) discoverAndPersistInboundsLocked(ctx context.Context, sv db.Se
 	return live, nil
 }
 
-// RefreshDiscoveredInbounds queries all enabled Xray servers via ListInbounds and persists
-// discovered supported inbounds (vless/vmess) into server_inbounds.
+// RefreshDiscoveredInbounds queries all enabled Xray servers via ListInbounds concurrently
+// and persists discovered supported inbounds (vless/vmess) into server_inbounds.
 // Disabled servers are untouched.
 func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
 		return []string{err.Error()}
 	}
 
-	var errs []string
+	var enabled []db.Server
 	for _, sv := range servers {
-		if !sv.Enabled {
-			continue
+		if sv.Enabled {
+			enabled = append(enabled, sv)
 		}
-		client, err := m.getClientLocked(sv.GRPCAddr)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", sv.Name, err))
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
-			continue
+	}
+	if len(enabled) == 0 {
+		return nil
+	}
+
+	errsByIdx := make([]string, len(enabled))
+	var wg sync.WaitGroup
+	for i, sv := range enabled {
+		wg.Add(1)
+		go func(idx int, sv db.Server) {
+			defer wg.Done()
+			client, err := m.getClient(sv.GRPCAddr)
+			if err != nil {
+				errsByIdx[idx] = fmt.Sprintf("%s: %v", sv.Name, err)
+				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				return
+			}
+			if _, err := m.discoverAndPersistInbounds(ctx, sv, client); err != nil {
+				errsByIdx[idx] = fmt.Sprintf("%s: %v", sv.Name, err)
+				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				return
+			}
+			_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+		}(i, sv)
+	}
+	wg.Wait()
+
+	var errs []string
+	for _, e := range errsByIdx {
+		if e != "" {
+			errs = append(errs, e)
 		}
-		if _, err := m.discoverAndPersistInboundsLocked(ctx, sv, client); err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", sv.Name, err))
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
-			continue
-		}
-		_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
 	}
 	return errs
 }
 
-func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, usersByInbound map[int64]map[string]db.User) ServerSyncResult {
+func (m *Manager) syncServer(ctx context.Context, sv db.Server, usersByInbound map[int64]map[string]db.User) ServerSyncResult {
 	res := ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name}
 
-	client, err := m.getClientLocked(sv.GRPCAddr)
+	client, err := m.getClient(sv.GRPCAddr)
 	if err != nil {
 		res.Error = err.Error()
 		_ = m.store.UpdateServerHealth(ctx, sv.ID, false, res.Error)
 		return res
 	}
 
-	inbounds, err := m.discoverAndPersistInboundsLocked(ctx, sv, client)
+	inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client)
 	if err != nil {
 		res.Error = err.Error()
 		_ = m.store.UpdateServerHealth(ctx, sv.ID, false, res.Error)
@@ -441,11 +477,8 @@ func (m *Manager) syncServerLocked(ctx context.Context, sv db.Server, usersByInb
 	return res
 }
 
-// SyncUser immediately pushes a single user's bound state (add/replace/remove) across all enabled Xray servers.
+// SyncUser immediately pushes a single user's bound state (add/replace/remove) across all enabled Xray servers concurrently.
 func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
 		return err
@@ -459,128 +492,159 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 		boundSet[id] = true
 	}
 
-	email := user.XrayEmail()
-	var errs []string
-
+	var enabled []db.Server
 	for _, sv := range servers {
-		if !sv.Enabled {
-			continue
-		}
-		client, err := m.getClientLocked(sv.GRPCAddr)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("dial %s: %v", sv.Name, err))
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
-			continue
-		}
-
-		inbounds, err := m.discoverAndPersistInboundsLocked(ctx, sv, client)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("list inbounds %s: %v", sv.Name, err))
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
-			continue
-		}
-
-		serverOK := true
-		for _, ib := range inbounds {
-			shouldHave := user.Enabled && ib.Enabled && boundSet[ib.ID]
-			if !shouldHave || removeFirst {
-				if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
-					errs = append(errs, fmt.Sprintf("%s/%s remove: %v", sv.Name, ib.InboundTag, err))
-					serverOK = false
-				}
-			}
-			if shouldHave {
-				if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, user.XrayUUID, effectiveFlow(ib)); err != nil {
-					errs = append(errs, fmt.Sprintf("%s/%s add: %v", sv.Name, ib.InboundTag, err))
-					serverOK = false
-				}
-			}
-		}
-		if serverOK {
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+		if sv.Enabled {
+			enabled = append(enabled, sv)
 		}
 	}
+	if len(enabled) == 0 {
+		return nil
+	}
 
+	email := user.XrayEmail()
+	errsByIdx := make([][]string, len(enabled))
+	var wg sync.WaitGroup
+	for i, sv := range enabled {
+		wg.Add(1)
+		go func(idx int, sv db.Server) {
+			defer wg.Done()
+			client, err := m.getClient(sv.GRPCAddr)
+			if err != nil {
+				errsByIdx[idx] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
+				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				return
+			}
+
+			inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client)
+			if err != nil {
+				errsByIdx[idx] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
+				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				return
+			}
+
+			var localErrs []string
+			for _, ib := range inbounds {
+				shouldHave := user.Enabled && ib.Enabled && boundSet[ib.ID]
+				if !shouldHave || removeFirst {
+					if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
+						localErrs = append(localErrs, fmt.Sprintf("%s/%s remove: %v", sv.Name, ib.InboundTag, err))
+					}
+				}
+				if shouldHave {
+					if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, user.XrayUUID, effectiveFlow(ib)); err != nil {
+						localErrs = append(localErrs, fmt.Sprintf("%s/%s add: %v", sv.Name, ib.InboundTag, err))
+					}
+				}
+			}
+			if len(localErrs) == 0 {
+				_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+			}
+			errsByIdx[idx] = localErrs
+		}(i, sv)
+	}
+	wg.Wait()
+
+	var errs []string
+	for _, list := range errsByIdx {
+		errs = append(errs, list...)
+	}
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
 }
 
-// CollectStatsAll atomically reads & resets Xray StatsService counters and accumulates them into SQLite.
+// CollectStatsAll atomically reads & resets Xray StatsService counters concurrently across enabled servers
+// and accumulates them into SQLite.
 func (m *Manager) CollectStatsAll(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
 		return err
 	}
-	hourBucket := db.CurrentHourUTC()
-	var errs []string
-
+	var enabled []db.Server
 	for _, sv := range servers {
-		if !sv.Enabled {
-			continue
-		}
-		client, err := m.getClientLocked(sv.GRPCAddr)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("dial %s: %v", sv.Name, err))
-			continue
-		}
-		stats, err := client.QueryStats(ctx, "", true)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("query stats %s: %v", sv.Name, err))
-			_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
-			continue
-		}
-		_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
-
-		userDeltas := make(map[int64][2]int64)
-		inboundDeltas := make(map[string][2]int64)
-
-		for _, st := range stats {
-			if st.Value <= 0 {
-				continue
-			}
-			parts := strings.Split(st.Name, ">>>")
-			if len(parts) != 4 || parts[2] != "traffic" {
-				continue
-			}
-			kind, ident, dir := parts[0], parts[1], parts[3]
-			dirIdx := -1
-			if dir == "uplink" {
-				dirIdx = 0
-			} else if dir == "downlink" {
-				dirIdx = 1
-			} else {
-				continue
-			}
-
-			switch kind {
-			case "user":
-				if !strings.HasPrefix(ident, "u_") {
-					continue
-				}
-				uid, err := strconv.ParseInt(strings.TrimPrefix(ident, "u_"), 10, 64)
-				if err != nil || uid <= 0 {
-					continue
-				}
-				pair := userDeltas[uid]
-				pair[dirIdx] += st.Value
-				userDeltas[uid] = pair
-			case "inbound":
-				pair := inboundDeltas[ident]
-				pair[dirIdx] += st.Value
-				inboundDeltas[ident] = pair
-			}
-		}
-
-		if err := m.store.AddTrafficDeltas(ctx, sv.ID, hourBucket, userDeltas, inboundDeltas); err != nil {
-			errs = append(errs, fmt.Sprintf("persist stats %s: %v", sv.Name, err))
+		if sv.Enabled {
+			enabled = append(enabled, sv)
 		}
 	}
+	if len(enabled) == 0 {
+		return nil
+	}
 
+	hourBucket := db.CurrentHourUTC()
+	errsByIdx := make([]string, len(enabled))
+	var wg sync.WaitGroup
+	for i, sv := range enabled {
+		wg.Add(1)
+		go func(idx int, sv db.Server) {
+			defer wg.Done()
+			client, err := m.getClient(sv.GRPCAddr)
+			if err != nil {
+				errsByIdx[idx] = fmt.Sprintf("dial %s: %v", sv.Name, err)
+				return
+			}
+			stats, err := client.QueryStats(ctx, "", true)
+			if err != nil {
+				errsByIdx[idx] = fmt.Sprintf("query stats %s: %v", sv.Name, err)
+				_ = m.store.UpdateServerHealth(ctx, sv.ID, false, err.Error())
+				return
+			}
+			_ = m.store.UpdateServerHealth(ctx, sv.ID, true, "")
+
+			userDeltas := make(map[int64][2]int64)
+			inboundDeltas := make(map[string][2]int64)
+
+			for _, st := range stats {
+				if st.Value <= 0 {
+					continue
+				}
+				parts := strings.Split(st.Name, ">>>")
+				if len(parts) != 4 || parts[2] != "traffic" {
+					continue
+				}
+				kind, ident, dir := parts[0], parts[1], parts[3]
+				dirIdx := -1
+				if dir == "uplink" {
+					dirIdx = 0
+				} else if dir == "downlink" {
+					dirIdx = 1
+				} else {
+					continue
+				}
+
+				switch kind {
+				case "user":
+					if !strings.HasPrefix(ident, "u_") {
+						continue
+					}
+					uid, err := strconv.ParseInt(strings.TrimPrefix(ident, "u_"), 10, 64)
+					if err != nil || uid <= 0 {
+						continue
+					}
+					pair := userDeltas[uid]
+					pair[dirIdx] += st.Value
+					userDeltas[uid] = pair
+				case "inbound":
+					pair := inboundDeltas[ident]
+					pair[dirIdx] += st.Value
+					inboundDeltas[ident] = pair
+				}
+			}
+
+			if err := m.store.AddTrafficDeltas(ctx, sv.ID, hourBucket, userDeltas, inboundDeltas); err != nil {
+				errsByIdx[idx] = fmt.Sprintf("persist stats %s: %v", sv.Name, err)
+			}
+		}(i, sv)
+	}
+	wg.Wait()
+
+	var errs []string
+	for _, e := range errsByIdx {
+		if e != "" {
+			errs = append(errs, e)
+		}
+	}
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
@@ -596,14 +660,11 @@ func extractOnlineUserEmail(entry string) string {
 	return entry
 }
 
-// GetOnlineSnapshot queries Xray StatsService across all enabled servers and returns currently
-// active panel users and IPs. It prefers the single-RPC GetUsersStats (Xray-core >= 2026-04),
+// GetOnlineSnapshot queries Xray StatsService concurrently across all enabled servers and returns
+// currently active panel users and IPs. It prefers the single-RPC GetUsersStats (Xray-core >= 2026-04),
 // then falls back to GetAllOnlineUsers pre-filtering + GetStatsOnlineIpList / GetStatsOnline
 // on older Xray-core versions.
 func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	snap := OnlineSnapshot{
 		Timestamp: time.Now().UTC(),
 		Users:     []OnlineUser{},
@@ -623,135 +684,50 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 		return snap
 	}
 
+	var enabled []db.Server
+	for _, sv := range servers {
+		if sv.Enabled {
+			enabled = append(enabled, sv)
+		}
+	}
+	if len(enabled) == 0 {
+		return snap
+	}
+
 	userByXrayEmail := make(map[string]db.User, len(users))
 	for _, u := range users {
 		userByXrayEmail[u.XrayEmail()] = u
 	}
 
+	type serverOnlineResult struct {
+		users map[int64]*OnlineUser
+		err   string
+	}
+	perServer := make([]serverOnlineResult, len(enabled))
+	var wg sync.WaitGroup
+	for i, sv := range enabled {
+		wg.Add(1)
+		go func(idx int, sv db.Server) {
+			defer wg.Done()
+			localUsers, errMsg := m.collectServerOnline(ctx, sv, users, userByXrayEmail)
+			perServer[idx] = serverOnlineResult{users: localUsers, err: errMsg}
+		}(i, sv)
+	}
+	wg.Wait()
+
 	byUser := make(map[int64]*OnlineUser, len(users))
-
-	for _, sv := range servers {
-		if !sv.Enabled {
-			continue
+	for _, res := range perServer {
+		if res.err != "" {
+			snap.Errors = append(snap.Errors, res.err)
 		}
-		client, err := m.getClientLocked(sv.GRPCAddr)
-		if err != nil {
-			snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
-			continue
-		}
-
-		// Fast path: 1 RPC per server via GetUsersStats (include_traffic=false, reset=false).
-		statsUsers, err := client.GetUsersStats(ctx, false, false)
-		if err == nil {
-			for _, us := range statsUsers {
-				u, ok := userByXrayEmail[us.Email]
-				if !ok || len(us.IPs) == 0 {
-					continue
-				}
-				var entry *OnlineUser
-				for _, ip := range us.IPs {
-					if ip.IP == "" {
-						continue
-					}
-					if entry == nil {
-						entry = byUser[u.ID]
-						if entry == nil {
-							entry = &OnlineUser{UserID: u.ID, Email: u.Email}
-							byUser[u.ID] = entry
-						}
-					}
-					entry.IPs = append(entry.IPs, OnlineIP{
-						IP:         ip.IP,
-						ServerID:   sv.ID,
-						ServerName: sv.Name,
-						LastSeenAt: ip.LastSeen,
-					})
-					entry.OnlineCount++
-				}
+		for uid, local := range res.users {
+			entry := byUser[uid]
+			if entry == nil {
+				entry = &OnlineUser{UserID: local.UserID, Email: local.Email}
+				byUser[uid] = entry
 			}
-			continue
-		}
-		if !isUnimplementedErr(err) {
-			snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
-			continue
-		}
-
-		// Fallback for older Xray-core versions without GetUsersStats:
-		// try GetAllOnlineUsers first (Xray-core >= 2025-12) to skip offline users before per-user IP queries.
-		targetUsers := users
-		onlineEntries, err := client.GetAllOnlineUsers(ctx)
-		if err == nil {
-			filtered := make([]db.User, 0, len(onlineEntries))
-			seen := make(map[int64]struct{}, len(onlineEntries))
-			for _, raw := range onlineEntries {
-				email := extractOnlineUserEmail(raw)
-				u, ok := userByXrayEmail[email]
-				if !ok {
-					continue
-				}
-				if _, dup := seen[u.ID]; dup {
-					continue
-				}
-				seen[u.ID] = struct{}{}
-				filtered = append(filtered, u)
-			}
-			if len(filtered) == 0 {
-				continue
-			}
-			targetUsers = filtered
-		} else if !isUnimplementedErr(err) {
-			snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
-			continue
-		}
-
-		ipListUnsupported := false
-		for _, u := range targetUsers {
-			statName := fmt.Sprintf("user>>>%s>>>online", u.XrayEmail())
-
-			if !ipListUnsupported {
-				ipMap, err := client.GetStatsOnlineIPList(ctx, statName)
-				if err == nil {
-					if len(ipMap) > 0 {
-						entry := byUser[u.ID]
-						if entry == nil {
-							entry = &OnlineUser{UserID: u.ID, Email: u.Email}
-							byUser[u.ID] = entry
-						}
-						for ip, ts := range ipMap {
-							entry.IPs = append(entry.IPs, OnlineIP{
-								IP:         ip,
-								ServerID:   sv.ID,
-								ServerName: sv.Name,
-								LastSeenAt: ts,
-							})
-						}
-						entry.OnlineCount += len(ipMap)
-					}
-					continue
-				}
-				if isUnimplementedErr(err) {
-					ipListUnsupported = true
-				} else {
-					// Fail fast for this server if gRPC transport is down.
-					snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
-					break
-				}
-			}
-
-			// Final fallback for legacy Xray-core versions without GetStatsOnlineIpList.
-			cnt, err := client.GetStatsOnline(ctx, statName)
-			if err != nil {
-				snap.Errors = append(snap.Errors, fmt.Sprintf("%s: %v", sv.Name, err))
-				break
-			}
-			if cnt > 0 {
-				entry := byUser[u.ID]
-				if entry == nil {
-					entry = &OnlineUser{UserID: u.ID, Email: u.Email}
-					byUser[u.ID] = entry
-				}
-				entry.OnlineCount += int(cnt)
-			}
+			entry.IPs = append(entry.IPs, local.IPs...)
+			entry.OnlineCount += local.OnlineCount
 		}
 	}
 
@@ -777,4 +753,128 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 	})
 	snap.OnlineUsersCount = len(snap.Users)
 	return snap
+}
+
+func (m *Manager) collectServerOnline(
+	ctx context.Context,
+	sv db.Server,
+	users []db.User,
+	userByXrayEmail map[string]db.User,
+) (map[int64]*OnlineUser, string) {
+	client, err := m.getClient(sv.GRPCAddr)
+	if err != nil {
+		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
+	}
+
+	local := make(map[int64]*OnlineUser)
+
+	// Fast path: 1 RPC per server via GetUsersStats (include_traffic=false, reset=false).
+	statsUsers, err := client.GetUsersStats(ctx, false, false)
+	if err == nil {
+		for _, us := range statsUsers {
+			u, ok := userByXrayEmail[us.Email]
+			if !ok || len(us.IPs) == 0 {
+				continue
+			}
+			var entry *OnlineUser
+			for _, ip := range us.IPs {
+				if ip.IP == "" {
+					continue
+				}
+				if entry == nil {
+					entry = local[u.ID]
+					if entry == nil {
+						entry = &OnlineUser{UserID: u.ID, Email: u.Email}
+						local[u.ID] = entry
+					}
+				}
+				entry.IPs = append(entry.IPs, OnlineIP{
+					IP:         ip.IP,
+					ServerID:   sv.ID,
+					ServerName: sv.Name,
+					LastSeenAt: ip.LastSeen,
+				})
+				entry.OnlineCount++
+			}
+		}
+		return local, ""
+	}
+	if !isUnimplementedErr(err) {
+		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
+	}
+
+	// Fallback for older Xray-core versions without GetUsersStats:
+	// try GetAllOnlineUsers first (Xray-core >= 2025-12) to skip offline users before per-user IP queries.
+	targetUsers := users
+	onlineEntries, err := client.GetAllOnlineUsers(ctx)
+	if err == nil {
+		filtered := make([]db.User, 0, len(onlineEntries))
+		seen := make(map[int64]struct{}, len(onlineEntries))
+		for _, raw := range onlineEntries {
+			email := extractOnlineUserEmail(raw)
+			u, ok := userByXrayEmail[email]
+			if !ok {
+				continue
+			}
+			if _, dup := seen[u.ID]; dup {
+				continue
+			}
+			seen[u.ID] = struct{}{}
+			filtered = append(filtered, u)
+		}
+		if len(filtered) == 0 {
+			return local, ""
+		}
+		targetUsers = filtered
+	} else if !isUnimplementedErr(err) {
+		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
+	}
+
+	ipListUnsupported := false
+	for _, u := range targetUsers {
+		statName := fmt.Sprintf("user>>>%s>>>online", u.XrayEmail())
+
+		if !ipListUnsupported {
+			ipMap, err := client.GetStatsOnlineIPList(ctx, statName)
+			if err == nil {
+				if len(ipMap) > 0 {
+					entry := local[u.ID]
+					if entry == nil {
+						entry = &OnlineUser{UserID: u.ID, Email: u.Email}
+						local[u.ID] = entry
+					}
+					for ip, ts := range ipMap {
+						entry.IPs = append(entry.IPs, OnlineIP{
+							IP:         ip,
+							ServerID:   sv.ID,
+							ServerName: sv.Name,
+							LastSeenAt: ts,
+						})
+					}
+					entry.OnlineCount += len(ipMap)
+				}
+				continue
+			}
+			if isUnimplementedErr(err) {
+				ipListUnsupported = true
+			} else {
+				return local, fmt.Sprintf("%s: %v", sv.Name, err)
+			}
+		}
+
+		// Final fallback for legacy Xray-core versions without GetStatsOnlineIpList.
+		cnt, err := client.GetStatsOnline(ctx, statName)
+		if err != nil {
+			return local, fmt.Sprintf("%s: %v", sv.Name, err)
+		}
+		if cnt > 0 {
+			entry := local[u.ID]
+			if entry == nil {
+				entry = &OnlineUser{UserID: u.ID, Email: u.Email}
+				local[u.ID] = entry
+			}
+			entry.OnlineCount += int(cnt)
+		}
+	}
+	return local, ""
 }

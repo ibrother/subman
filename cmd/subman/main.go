@@ -6,9 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,9 +30,17 @@ var (
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version information and exit")
+	doHealthcheck := flag.Bool("healthcheck", false, "check local /healthz endpoint and exit")
 	flag.Parse()
-	if *showVersion {
-		fmt.Printf("subman %s (commit %s, built %s)\n", version, commit, date)
+	if *showVersion || flag.Arg(0) == "version" {
+		fmt.Printf("subman %s (commit %s, built %s, %s %s/%s)\n", version, commit, date, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	if *doHealthcheck || flag.Arg(0) == "healthcheck" {
+		if err := runHealthcheck(); err != nil {
+			fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -84,6 +95,7 @@ func main() {
 	apiServer := api.NewServer(cfg, store, xrayMgr, distFS, api.BuildInfo{
 		Version:   version,
 		Commit:    commit,
+		GoVersion: runtime.Version(),
 		GitHubURL: "https://github.com/ibrother/subman",
 	}, logger)
 	httpServer := &http.Server{
@@ -97,7 +109,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("subman listening", "addr", cfg.ListenAddr, "db", cfg.DBPath)
+		logger.Info("subman listening", "version", version, "go", runtime.Version(), "addr", cfg.ListenAddr, "db", cfg.DBPath)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -127,4 +139,28 @@ func main() {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown error", "err", err)
 	}
+}
+
+func runHealthcheck() error {
+	addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
+	if addr == "" {
+		addr = config.Default().ListenAddr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid LISTEN_ADDR %q: %w", addr, err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	client := &http.Client{Timeout: 2500 * time.Millisecond}
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+	return nil
 }

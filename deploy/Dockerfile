@@ -2,12 +2,15 @@
 FROM node:22-alpine AS web-builder
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build static Go single binary (pure Go, CGO_ENABLED=0)
 FROM golang:1.27.5-alpine AS go-builder
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -15,19 +18,20 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/subman ./cmd/subman
+RUN mkdir -p /data \
+    && CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+      -o /out/subman ./cmd/subman
 
-# Stage 3: Minimal runtime image
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata \
-    && adduser -D -u 10001 subman \
-    && mkdir -p /data && chown subman:subman /data
+# Stage 3: Minimal distroless runtime image (nonroot UID 65532, no shell, includes ca-certs & tzdata)
+FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=go-builder /out/subman /usr/local/bin/subman
-USER subman
+COPY --from=go-builder --chown=65532:65532 /data /data
+USER nonroot:nonroot
 WORKDIR /data
 ENV LISTEN_ADDR=0.0.0.0:8080 \
     DB_PATH=/data/subman.db
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
-  CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+  CMD ["/usr/local/bin/subman", "-healthcheck"]
 ENTRYPOINT ["/usr/local/bin/subman"]

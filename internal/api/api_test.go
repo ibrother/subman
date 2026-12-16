@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"filippo.io/age"
@@ -577,4 +578,62 @@ func TestMultiplexedAdminAndUserSSEStreams(t *testing.T) {
 	}
 	t.Fatalf("expected all SSE subscribers cleaned up, got admin=%d alice=%d bob=%d",
 		srv.events.adminSubscriberCount(), srv.events.userSubscriberCount(alice.ID), srv.events.userSubscriberCount(bob.ID))
+}
+
+func TestSecurityHeadersCSRFAndSPACache(t *testing.T) {
+	st, err := db.Open(filepath.Join(t.TempDir(), "sec.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := config.Default()
+	cfg.AdminEmails = []string{"boss@example.com"}
+	cfg.DevAuthEmail = "boss@example.com"
+
+	webFS := fstest.MapFS{
+		"index.html":            &fstest.MapFile{Data: []byte("<!doctype html><html></html>")},
+		"theme-init.js":         &fstest.MapFile{Data: []byte("console.log('ok')")},
+		"assets/app-abc123.js":  &fstest.MapFile{Data: []byte("export default 1")},
+	}
+	srv := NewServer(cfg, st, nil, webFS, BuildInfo{Version: "0.2.9", Commit: "deadbee"}, nil)
+	t.Cleanup(srv.Close)
+	h := srv.Handler()
+
+	// 1. Strict CSP + SPA cache headers
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app-abc123.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for hashed asset, got %d", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable Cache-Control for /assets/*, got %q", cc)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Fatalf("unexpected CSP header: %q", csp)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/users", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("expected 200 + no-cache for SPA fallback, got code=%d cc=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+
+	// 2. Cross-site POST rejected by stdlib CrossOriginProtection (403)
+	crossReq := httptest.NewRequest(http.MethodPost, "/api/me/sub-token/reset", nil)
+	crossReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossRec := httptest.NewRecorder()
+	h.ServeHTTP(crossRec, crossReq)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site POST, got %d body=%s", crossRec.Code, crossRec.Body.String())
+	}
+
+	// 3. Same-origin POST succeeds
+	sameReq := httptest.NewRequest(http.MethodPost, "/api/me/sub-token/reset", nil)
+	sameReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	sameRec := httptest.NewRecorder()
+	h.ServeHTTP(sameRec, sameReq)
+	if sameRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin POST, got %d body=%s", sameRec.Code, sameRec.Body.String())
+	}
 }

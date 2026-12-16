@@ -56,6 +56,7 @@ export interface MeResponse {
   dev_auth_enabled: boolean
   app_version: string
   app_commit: string
+  app_go_version?: string
   github_url: string
 }
 

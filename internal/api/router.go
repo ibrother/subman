@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 type BuildInfo struct {
 	Version   string
 	Commit    string
+	GoVersion string
 	GitHubURL string
 }
 
@@ -46,6 +48,9 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 	}
 	if strings.TrimSpace(build.Version) == "" {
 		build.Version = "dev"
+	}
+	if strings.TrimSpace(build.GoVersion) == "" {
+		build.GoVersion = runtime.Version()
 	}
 	if strings.TrimSpace(build.GitHubURL) == "" {
 		build.GitHubURL = "https://github.com/ibrother/subman"
@@ -148,7 +153,12 @@ func (s *Server) Handler() http.Handler {
 	// Frontend SPA (embedded web/dist).
 	mux.Handle("/", s.spaHandler())
 
-	return s.securityHeadersMiddleware(s.loggingMiddleware(mux))
+	csrf := http.NewCrossOriginProtection()
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, "跨站请求被拒绝")
+	}))
+
+	return s.securityHeadersMiddleware(s.loggingMiddleware(csrf.Handler(mux)))
 }
 
 type ctxKey string
@@ -276,6 +286,11 @@ func (s *Server) spaHandler() http.Handler {
 		}
 		if f, err := s.webFS.Open(clean); err == nil {
 			_ = f.Close()
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
@@ -286,6 +301,7 @@ func (s *Server) spaHandler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	})
@@ -338,10 +354,12 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", csp)
 		next.ServeHTTP(w, r)
 	})
 }

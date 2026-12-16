@@ -204,6 +204,18 @@ func (s *Store) SetUserRole(ctx context.Context, userID int64, role string) (Use
 	return s.GetUserByID(ctx, userID)
 }
 
+func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOffsetMinutes int) ([]UserAdminView, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
 	rows, err := s.db.QueryContext(ctx, `
@@ -211,8 +223,8 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 			u.id, u.email, u.role, u.enabled, u.xray_uuid, u.uuid_reset_at,
 			u.sub_token, u.created_at, u.updated_at, u.last_login_at,
 			COALESCE((SELECT COUNT(1) FROM user_public_keys k WHERE k.user_id = u.id), 0) AS pk_count,
-			COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id), 0) AS tot_up,
-			COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id), 0) AS tot_down,
+			COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id), 0) + COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_archive a WHERE a.user_id = u.id), 0) AS tot_up,
+			COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id), 0) + COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_archive a WHERE a.user_id = u.id), 0) AS tot_down,
 			COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id AND date(replace(t.hour_utc, 'T', ' ') || ':00:00', ?) LIKE ?), 0) AS mon_up,
 			COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_hourly t WHERE t.user_id = u.id AND date(replace(t.hour_utc, 'T', ' ') || ':00:00', ?) LIKE ?), 0) AS mon_down
 		FROM users u

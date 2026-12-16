@@ -9,14 +9,29 @@ import (
 
 // --- Traffic ---
 
-// AddTrafficDeltas accumulates uplink/downlink byte deltas into both UTC hourly buckets
-// (used for timezone-accurate rollups) and UTC daily buckets.
+const (
+	// DefaultTrafficRetainDays keeps 35 days of hourly UTC buckets so today, current calendar month
+	// (up to 31 days + timezone margin), and 30-day charts remain exact for every timezone (-12..+14).
+	DefaultTrafficRetainDays = 35
+	// DefaultMaxAuditLogs caps audit_logs row count so the SQLite DB stays bounded long-term.
+	DefaultMaxAuditLogs = 1000
+)
+
+type CompactionReport struct {
+	CompactedUserHourlyRows    int64
+	CompactedInboundHourlyRows int64
+	PrunedAuditLogs            int64
+}
+
+// AddTrafficDeltas accumulates uplink/downlink byte deltas into UTC hourly buckets
+// (used for timezone-accurate rollups). Older buckets are periodically rolled into
+// *_traffic_archive by CompactHistory so total storage stays bounded.
 // bucketUTC accepts either "YYYY-MM-DDTHH" (hourly) or "YYYY-MM-DD" (treated as T00).
 func (s *Store) AddTrafficDeltas(ctx context.Context, serverID int64, bucketUTC string, userDeltas map[int64][2]int64, inboundDeltas map[string][2]int64) error {
 	if len(userDeltas) == 0 && len(inboundDeltas) == 0 {
 		return nil
 	}
-	dateUTC, hourUTC := normalizeTrafficBucketUTC(bucketUTC)
+	_, hourUTC := normalizeTrafficBucketUTC(bucketUTC)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -38,16 +53,6 @@ func (s *Store) AddTrafficDeltas(ctx context.Context, serverID int64, bucketUTC 
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO user_traffic_daily (date, user_id, server_id, uplink_bytes, downlink_bytes, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(date, user_id, server_id) DO UPDATE SET
-				uplink_bytes = uplink_bytes + excluded.uplink_bytes,
-				downlink_bytes = downlink_bytes + excluded.downlink_bytes,
-				updated_at = excluded.updated_at
-		`, dateUTC, uid, serverID, pair[0], pair[1], now); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO user_traffic_hourly (hour_utc, user_id, server_id, uplink_bytes, downlink_bytes, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(hour_utc, user_id, server_id) DO UPDATE SET
@@ -64,16 +69,6 @@ func (s *Store) AddTrafficDeltas(ctx context.Context, serverID int64, bucketUTC 
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO inbound_traffic_daily (date, server_id, inbound_tag, uplink_bytes, downlink_bytes, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(date, server_id, inbound_tag) DO UPDATE SET
-				uplink_bytes = uplink_bytes + excluded.uplink_bytes,
-				downlink_bytes = downlink_bytes + excluded.downlink_bytes,
-				updated_at = excluded.updated_at
-		`, dateUTC, serverID, tag, pair[0], pair[1], now); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO inbound_traffic_hourly (hour_utc, server_id, inbound_tag, uplink_bytes, downlink_bytes, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(hour_utc, server_id, inbound_tag) DO UPDATE SET
@@ -88,6 +83,90 @@ func (s *Store) AddTrafficDeltas(ctx context.Context, serverID int64, bucketUTC 
 	return tx.Commit()
 }
 
+// CompactHistory atomically rolls expired hourly traffic buckets older than retainDays
+// into *_traffic_archive (preserving exact lifetime totals with 1 row per dimension),
+// deletes the compacted hourly rows, and trims audit_logs to the newest maxAuditLogs rows.
+func (s *Store) CompactHistory(ctx context.Context, retainDays, maxAuditLogs int) (CompactionReport, error) {
+	if retainDays <= 0 {
+		retainDays = DefaultTrafficRetainDays
+	}
+	if maxAuditLogs <= 0 {
+		maxAuditLogs = DefaultMaxAuditLogs
+	}
+
+	cutoffHourUTC := time.Now().UTC().AddDate(0, 0, -retainDays).Format("2006-01-02T15")
+	now := nowRFC3339()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CompactionReport{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO user_traffic_archive (user_id, server_id, uplink_bytes, downlink_bytes, updated_at)
+		SELECT user_id, server_id, SUM(uplink_bytes), SUM(downlink_bytes), ?
+		FROM user_traffic_hourly
+		WHERE hour_utc < ?
+		GROUP BY user_id, server_id
+		ON CONFLICT(user_id, server_id) DO UPDATE SET
+			uplink_bytes = uplink_bytes + excluded.uplink_bytes,
+			downlink_bytes = downlink_bytes + excluded.downlink_bytes,
+			updated_at = excluded.updated_at
+	`, now, cutoffHourUTC); err != nil {
+		return CompactionReport{}, fmt.Errorf("archive user traffic: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM user_traffic_hourly WHERE hour_utc < ?`, cutoffHourUTC)
+	if err != nil {
+		return CompactionReport{}, fmt.Errorf("delete compacted user traffic: %w", err)
+	}
+	userRows, _ := res.RowsAffected()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO inbound_traffic_archive (server_id, inbound_tag, uplink_bytes, downlink_bytes, updated_at)
+		SELECT server_id, inbound_tag, SUM(uplink_bytes), SUM(downlink_bytes), ?
+		FROM inbound_traffic_hourly
+		WHERE hour_utc < ?
+		GROUP BY server_id, inbound_tag
+		ON CONFLICT(server_id, inbound_tag) DO UPDATE SET
+			uplink_bytes = uplink_bytes + excluded.uplink_bytes,
+			downlink_bytes = downlink_bytes + excluded.downlink_bytes,
+			updated_at = excluded.updated_at
+	`, now, cutoffHourUTC); err != nil {
+		return CompactionReport{}, fmt.Errorf("archive inbound traffic: %w", err)
+	}
+	res, err = tx.ExecContext(ctx, `DELETE FROM inbound_traffic_hourly WHERE hour_utc < ?`, cutoffHourUTC)
+	if err != nil {
+		return CompactionReport{}, fmt.Errorf("delete compacted inbound traffic: %w", err)
+	}
+	inboundRows, _ := res.RowsAffected()
+
+	res, err = tx.ExecContext(ctx, `
+		DELETE FROM audit_logs
+		WHERE id NOT IN (
+			SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?
+		)
+	`, maxAuditLogs)
+	if err != nil {
+		return CompactionReport{}, fmt.Errorf("prune audit logs: %w", err)
+	}
+	auditRows, _ := res.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return CompactionReport{}, err
+	}
+
+	report := CompactionReport{
+		CompactedUserHourlyRows:    userRows,
+		CompactedInboundHourlyRows: inboundRows,
+		PrunedAuditLogs:            auditRows,
+	}
+	if userRows > 0 || inboundRows > 0 || auditRows > 0 {
+		_, _ = s.db.ExecContext(ctx, `PRAGMA optimize;`)
+	}
+	return report, nil
+}
+
 func (s *Store) GetUserTrafficTotals(ctx context.Context, userID int64, today, monthPrefix string, tzOffsetMinutes int) (TrafficTotals, error) {
 	offsetMod := sqliteOffsetModifier(tzOffsetMinutes)
 	var t TrafficTotals
@@ -97,8 +176,8 @@ func (s *Store) GetUserTrafficTotals(ctx context.Context, userID int64, today, m
 			COALESCE(SUM(CASE WHEN local_date = ? THEN downlink_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN local_date LIKE ? THEN uplink_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN local_date LIKE ? THEN downlink_bytes ELSE 0 END), 0),
-			COALESCE(SUM(uplink_bytes), 0),
-			COALESCE(SUM(downlink_bytes), 0)
+			COALESCE(SUM(uplink_bytes), 0) + COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_archive WHERE user_id = ?), 0),
+			COALESCE(SUM(downlink_bytes), 0) + COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_archive WHERE user_id = ?), 0)
 		FROM (
 			SELECT
 				date(replace(hour_utc, 'T', ' ') || ':00:00', ?) AS local_date,
@@ -107,7 +186,7 @@ func (s *Store) GetUserTrafficTotals(ctx context.Context, userID int64, today, m
 			FROM user_traffic_hourly
 			WHERE user_id = ?
 		)
-	`, today, today, monthPrefix+"%", monthPrefix+"%", offsetMod, userID).Scan(
+	`, today, today, monthPrefix+"%", monthPrefix+"%", userID, userID, offsetMod, userID).Scan(
 		&t.TodayUplink, &t.TodayDownlink,
 		&t.MonthUplink, &t.MonthDownlink,
 		&t.TotalUplink, &t.TotalDownlink,
@@ -156,8 +235,8 @@ func (s *Store) GetGlobalTrafficTotals(ctx context.Context, today, monthPrefix s
 			COALESCE(SUM(CASE WHEN local_date = ? THEN downlink_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN local_date LIKE ? THEN uplink_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN local_date LIKE ? THEN downlink_bytes ELSE 0 END), 0),
-			COALESCE(SUM(uplink_bytes), 0),
-			COALESCE(SUM(downlink_bytes), 0)
+			COALESCE(SUM(uplink_bytes), 0) + COALESCE((SELECT SUM(uplink_bytes) FROM user_traffic_archive), 0),
+			COALESCE(SUM(downlink_bytes), 0) + COALESCE((SELECT SUM(downlink_bytes) FROM user_traffic_archive), 0)
 		FROM (
 			SELECT
 				date(replace(hour_utc, 'T', ' ') || ':00:00', ?) AS local_date,
@@ -223,6 +302,14 @@ func (s *Store) ListInboundTrafficSummary(ctx context.Context, today, monthPrefi
 				uplink_bytes,
 				downlink_bytes
 			FROM inbound_traffic_hourly
+			UNION ALL
+			SELECT
+				server_id,
+				inbound_tag,
+				'' AS local_date,
+				uplink_bytes,
+				downlink_bytes
+			FROM inbound_traffic_archive
 		) t
 		JOIN servers sv ON sv.id = t.server_id
 		GROUP BY t.server_id, sv.name, t.inbound_tag

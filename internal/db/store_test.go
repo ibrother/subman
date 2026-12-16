@@ -2,8 +2,10 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStoreLifecycle(t *testing.T) {
@@ -331,5 +333,123 @@ func TestInboundAccessControlModel(t *testing.T) {
 	}
 	if _, err := st.GetServerInbound(ctx, sgIB.ID); err != ErrNotFound {
 		t.Fatalf("expected sgIB cascaded on server delete, got err=%v", err)
+	}
+}
+
+func TestCompactHistoryPreservesTotalsAndCapsAuditLogs(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "compact.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	sv, err := st.CreateServer(ctx, "edge-1", "127.0.0.1:10085", true, true)
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	alice, _, err := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-compact")
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+
+	nowUTC := time.Now().UTC()
+	old45 := nowUTC.AddDate(0, 0, -45).Format("2006-01-02T15")
+	old40 := nowUTC.AddDate(0, 0, -40).Format("2006-01-02T15")
+	recent10 := nowUTC.AddDate(0, 0, -10).Format("2006-01-02T15")
+	todayHour := nowUTC.Format("2006-01-02T15")
+
+	// Two expired hourly buckets (>35d) + two recent buckets (<=35d).
+	// Also seed a legacy inbound ("vless-old") that only has expired traffic to verify UNION ALL.
+	if err := st.AddTrafficDeltas(ctx, sv.ID, old45,
+		map[int64][2]int64{alice.ID: {1000, 2000}},
+		map[string][2]int64{"vless-active": {1000, 2000}, "vless-old": {500, 600}},
+	); err != nil {
+		t.Fatalf("seed old45: %v", err)
+	}
+	if err := st.AddTrafficDeltas(ctx, sv.ID, old40,
+		map[int64][2]int64{alice.ID: {3000, 4000}},
+		map[string][2]int64{"vless-active": {3000, 4000}},
+	); err != nil {
+		t.Fatalf("seed old40: %v", err)
+	}
+	if err := st.AddTrafficDeltas(ctx, sv.ID, recent10,
+		map[int64][2]int64{alice.ID: {100, 200}},
+		map[string][2]int64{"vless-active": {100, 200}},
+	); err != nil {
+		t.Fatalf("seed recent10: %v", err)
+	}
+	if err := st.AddTrafficDeltas(ctx, sv.ID, todayHour,
+		map[int64][2]int64{alice.ID: {50, 60}},
+		map[string][2]int64{"vless-active": {50, 60}},
+	); err != nil {
+		t.Fatalf("seed today: %v", err)
+	}
+
+	for i := 1; i <= 15; i++ {
+		if err := st.AddAuditLog(ctx, &alice.ID, "test_action", fmt.Sprintf("target-%d", i), "detail"); err != nil {
+			t.Fatalf("add audit log %d: %v", i, err)
+		}
+	}
+
+	rep, err := st.CompactHistory(ctx, DefaultTrafficRetainDays, 5)
+	if err != nil {
+		t.Fatalf("compact history: %v", err)
+	}
+	if rep.CompactedUserHourlyRows != 2 || rep.CompactedInboundHourlyRows != 3 || rep.PrunedAuditLogs != 10 {
+		t.Fatalf("unexpected compaction report: %+v", rep)
+	}
+
+	// Verify exact lifetime totals are preserved across all query paths.
+	today, month, _ := DatesForTZOffset(0, 29)
+	ut, err := st.GetUserTrafficTotals(ctx, alice.ID, today, month, 0)
+	if err != nil {
+		t.Fatalf("get user totals: %v", err)
+	}
+	if ut.TotalUplink != 4150 || ut.TotalDownlink != 6260 || ut.TodayUplink != 50 || ut.TodayDownlink != 60 {
+		t.Fatalf("unexpected user totals after compaction: %+v", ut)
+	}
+
+	gt, err := st.GetGlobalTrafficTotals(ctx, today, month, 0)
+	if err != nil {
+		t.Fatalf("get global totals: %v", err)
+	}
+	if gt.TotalUplink != 4150 || gt.TotalDownlink != 6260 {
+		t.Fatalf("unexpected global totals after compaction: %+v", gt)
+	}
+
+	adminUsers, err := st.ListUsersAdminView(ctx, month, 0)
+	if err != nil || len(adminUsers) != 1 || adminUsers[0].TotalUplink != 4150 || adminUsers[0].TotalDownlink != 6260 {
+		t.Fatalf("unexpected admin user totals after compaction: %+v err=%v", adminUsers, err)
+	}
+
+	ibs, err := st.ListInboundTrafficSummary(ctx, today, month, 0)
+	if err != nil || len(ibs) != 2 {
+		t.Fatalf("expected 2 inbound summaries (active + archive-only), got %+v err=%v", ibs, err)
+	}
+	ibByTag := map[string]InboundTrafficSummary{}
+	for _, ib := range ibs {
+		ibByTag[ib.InboundTag] = ib
+	}
+	if ibByTag["vless-active"].TotalUplink != 4150 || ibByTag["vless-active"].TotalDownlink != 6260 || ibByTag["vless-active"].TodayUplink != 50 {
+		t.Fatalf("unexpected vless-active summary: %+v", ibByTag["vless-active"])
+	}
+	if ibByTag["vless-old"].TotalUplink != 500 || ibByTag["vless-old"].TotalDownlink != 600 || ibByTag["vless-old"].TodayUplink != 0 {
+		t.Fatalf("unexpected archive-only vless-old summary: %+v", ibByTag["vless-old"])
+	}
+
+	// Verify audit logs capped at newest 5.
+	logs, err := st.ListAuditLogs(ctx, 100)
+	if err != nil || len(logs) != 5 || logs[0].Target != "target-15" || logs[4].Target != "target-11" {
+		t.Fatalf("unexpected pruned audit logs: %+v err=%v", logs, err)
+	}
+
+	// Verify idempotency on second compaction.
+	rep2, err := st.CompactHistory(ctx, DefaultTrafficRetainDays, 5)
+	if err != nil {
+		t.Fatalf("second compact history: %v", err)
+	}
+	if rep2.CompactedUserHourlyRows != 0 || rep2.CompactedInboundHourlyRows != 0 || rep2.PrunedAuditLogs != 0 {
+		t.Fatalf("expected idempotent second compaction, got %+v", rep2)
 	}
 }

@@ -637,3 +637,55 @@ func TestSecurityHeadersCSRFAndSPACache(t *testing.T) {
 		t.Fatalf("expected 200 for same-origin POST, got %d body=%s", sameRec.Code, sameRec.Body.String())
 	}
 }
+
+func TestAdminDeleteUserAndProtection(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	h := srv.Handler()
+
+	// Provision seed admin (boss@example.com) and regular user (alice@example.com).
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap admin: %d %s", rec.Code, rec.Body.String())
+	}
+	adminUser, err := st.GetUserByEmail(context.Background(), "boss@example.com")
+	if err != nil {
+		t.Fatalf("get admin: %v", err)
+	}
+
+	aliceReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	aliceReq.Header.Set("X-Dev-User-Email", "alice@example.com")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, aliceReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap alice: %d %s", rec.Code, rec.Body.String())
+	}
+	alice, err := st.GetUserByEmail(context.Background(), "alice@example.com")
+	if err != nil {
+		t.Fatalf("get alice: %v", err)
+	}
+
+	// 1. Seed admin / self cannot be deleted (403).
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", adminUser.ID), nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting seed/self admin, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Deleting regular user succeeds (200) and cascades DB state.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", alice.ID), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting regular user, got %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetUserByID(context.Background(), alice.ID); err == nil {
+		t.Fatalf("expected deleted user to be absent from db")
+	}
+
+	// 3. Deleting again returns 404.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", alice.ID), nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 deleting already-deleted user, got %d %s", rec.Code, rec.Body.String())
+	}
+}

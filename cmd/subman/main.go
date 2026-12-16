@@ -79,6 +79,35 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Compact expired hourly traffic (>35d) into lifetime archive tables and cap audit logs on startup & daily.
+	runCompaction := func(runCtx context.Context) {
+		rep, err := store.CompactHistory(runCtx, db.DefaultTrafficRetainDays, db.DefaultMaxAuditLogs)
+		if err != nil {
+			logger.Warn("db history compaction failed", "err", err)
+			return
+		}
+		if rep.CompactedUserHourlyRows > 0 || rep.CompactedInboundHourlyRows > 0 || rep.PrunedAuditLogs > 0 {
+			logger.Info("db history compacted",
+				"user_hourly_rows", rep.CompactedUserHourlyRows,
+				"inbound_hourly_rows", rep.CompactedInboundHourlyRows,
+				"pruned_audit_logs", rep.PrunedAuditLogs,
+			)
+		}
+	}
+	runCompaction(ctx)
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runCompaction(ctx)
+			}
+		}
+	}()
+
 	xrayMgr := xray.NewManager(store, cfg.XraySyncInterval, cfg.XrayStatsInterval, logger)
 	if cfg.XrayBinPath != "" {
 		xrayMgr.SetXrayBinPath(cfg.XrayBinPath)

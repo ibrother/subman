@@ -277,6 +277,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+  deleteUser: (id: number) =>
+    request<{ deleted: boolean; sync_warning?: string }>(`/api/admin/users/${id}`, {
+      method: 'DELETE',
+    }),
   setUserRole: (id: number, role: 'user' | 'admin') =>
     request(`/api/admin/users/${id}/role`, {
       method: 'POST',

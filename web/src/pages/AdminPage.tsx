@@ -577,6 +577,75 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
     }
   }
 
+  const handleAdminDeleteUser = async (u: UserAdminView) => {
+    const ok = await onConfirm({
+      title: `确认永久删除用户 ${u.email}？`,
+      description: '将彻底删除该账号及其全部关联数据，此操作不可恢复。',
+      details: [
+        '级联删除该用户所有后量子公钥、Inbound 绑定与历史流量记录',
+        '立即通过 gRPC 从所有已启用的 Xray 节点移除该用户 UUID',
+        '若该邮箱仍在 Cloudflare Access 白名单中，下次登录会以全新 UUID 与订阅 Token 重新建号',
+      ],
+      confirmLabel: '确认删除用户',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      const res = await api.deleteUser(u.id)
+      onNotice(res.sync_warning || `已删除用户 ${u.email}`, res.sync_warning ? 'warn' : 'ok')
+      await loadOverview({ refreshXray: false })
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : '删除用户失败', 'err')
+    }
+  }
+
+  const renderUserOnlineStatus = (u: UserAdminView, ou?: OnlineUser, withTip = false) => {
+    if (!u.enabled) {
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+          style={{
+            backgroundColor: 'var(--danger-soft)',
+            color: 'var(--danger)',
+            border: '1px solid var(--danger-border)',
+          }}
+        >
+          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--danger)' }} />
+          已禁用
+        </span>
+      )
+    }
+    if (ou && ou.online_count > 0) {
+      return (
+        <span
+          data-tip={withTip ? ou.ips.map((i) => `${i.ip} (${i.server_name})`).join('\n') : undefined}
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+          style={{
+            backgroundColor: 'var(--ok-soft)',
+            color: 'var(--ok)',
+            border: '1px solid var(--ok-border)',
+          }}
+        >
+          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--ok)' }} />
+          {ou.online_count} IP 在线
+        </span>
+      )
+    }
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+        style={{
+          backgroundColor: 'var(--warn-soft)',
+          color: 'var(--warn)',
+          border: '1px solid var(--warn-border)',
+        }}
+      >
+        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--warn)' }} />
+        离线
+      </span>
+    )
+  }
+
   const handleAdminResetUserUUID = async (u: UserAdminView) => {
     const ok = await onConfirm({
       title: `强制重置 ${u.email} 的 UUID？`,
@@ -910,42 +979,28 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                           {u.xray_uuid}
                         </code>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                          style={
-                            u.enabled
-                              ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
-                              : { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
-                          }
-                        >
-                          {u.enabled ? '启用' : '禁用'}
-                        </span>
-                        {ou && ou.online_count > 0 ? (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                            style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
-                          >
-                            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--ok)' }} />
-                            {ou.online_count} IP
-                          </span>
-                        ) : (
-                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            离线
-                          </span>
-                        )}
+                      <div className="flex shrink-0 items-center">
+                        {renderUserOnlineStatus(u, ou, false)}
                       </div>
                     </div>
 
                     <div className="panel-subtle grid grid-cols-2 gap-2 p-2.5 text-[11px] sm:grid-cols-4">
-                      <div>
+                      <button
+                        type="button"
+                        onClick={() => openUserInboundsModal(u)}
+                        className="text-left transition hover:opacity-80"
+                      >
                         <span className="block" style={{ color: 'var(--text-muted)' }}>
                           Inbound / 节点
                         </span>
-                        <span className="font-semibold">
+                        <span
+                          className="inline-flex items-center gap-1 font-semibold"
+                          style={{ color: (u.inbound_ids?.length ?? 0) > 0 ? 'var(--accent-text)' : 'var(--text-secondary)' }}
+                        >
+                          <Link2 className="h-3 w-3 shrink-0" />
                           {u.inbound_ids?.length ?? 0} 入站 · {u.accessible_node_count} 节点
                         </span>
-                      </div>
+                      </button>
                       <div>
                         <span className="block" style={{ color: 'var(--text-muted)' }}>
                           公钥数
@@ -977,14 +1032,6 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                     <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                       <button
                         type="button"
-                        onClick={() => openUserInboundsModal(u)}
-                        className="btn-primary col-span-2 inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:col-span-1 sm:px-3"
-                      >
-                        <Link2 className="h-3 w-3" />
-                        管理 Inbound
-                      </button>
-                      <button
-                        type="button"
                         disabled={protectedAdmin && u.enabled}
                         onClick={async () => {
                           try {
@@ -998,6 +1045,15 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                       >
                         {u.enabled ? '禁用账号' : '启用账号'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={protectedAdmin}
+                        onClick={() => void handleAdminDeleteUser(u)}
+                        className="btn-danger inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        删除账号
                       </button>
                       <button
                         type="button"
@@ -1028,7 +1084,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                       <button
                         type="button"
                         onClick={() => void handleAdminResetUserSubToken(u)}
-                        className="btn-secondary py-1.5 text-center text-xs sm:px-3"
+                        className="btn-secondary col-span-2 py-1.5 text-center text-xs sm:col-span-1 sm:px-3"
                       >
                         重置 Token
                       </button>
@@ -1044,8 +1100,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                 <thead style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
                   <tr className="border-b" style={{ borderColor: 'var(--border)' }}>
                     <th className="px-4 py-3 font-medium">邮箱 / 角色</th>
-                    <th className="px-4 py-3 font-medium">状态</th>
-                    <th className="px-4 py-3 font-medium">实时在线</th>
+                    <th className="px-4 py-3 font-medium">在线状态</th>
                     <th className="px-4 py-3 font-medium">Inbound / 节点</th>
                     <th className="px-4 py-3 font-medium">公钥数</th>
                     <th className="px-4 py-3 font-medium">本月流量</th>
@@ -1084,30 +1139,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                           </code>
                         </td>
                         <td className="px-4 py-3">
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                            style={
-                              u.enabled
-                                ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
-                                : { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }
-                            }
-                          >
-                            {u.enabled ? '启用' : '禁用'}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          {!ou || ou.online_count === 0 ? (
-                            <span style={{ color: 'var(--text-muted)' }}>离线</span>
-                          ) : (
-                            <span
-                              data-tip={ou.ips.map((i) => `${i.ip} (${i.server_name})`).join('\n')}
-                              className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                              style={{ backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }}
-                            >
-                              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--ok)' }} />
-                              在线 · {ou.online_count} IP
-                            </span>
-                          )}
+                          {renderUserOnlineStatus(u, ou, true)}
                         </td>
                         <td className="px-4 py-3">
                           <button
@@ -1143,15 +1175,6 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => openUserInboundsModal(u)}
-                              className="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                              style={{ color: 'var(--accent-text)', borderColor: 'var(--accent-border)', backgroundColor: 'var(--accent-soft)' }}
-                            >
-                              <Link2 className="h-3 w-3" />
-                              Inbound
-                            </button>
-                            <button
-                              type="button"
                               disabled={protectedAdmin && u.enabled}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号受保护' : undefined}
                               data-tip-align="right"
@@ -1167,6 +1190,17 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
                               className="btn-secondary px-2 py-1 text-[11px]"
                             >
                               {u.enabled ? '禁用' : '启用'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={protectedAdmin}
+                              data-tip={protectedAdmin ? '种子超管或当前登录账号不可删除' : undefined}
+                              data-tip-align="right"
+                              onClick={() => void handleAdminDeleteUser(u)}
+                              className="btn-danger inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              删除
                             </button>
                             <button
                               type="button"

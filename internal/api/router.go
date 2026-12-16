@@ -135,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/admin/online", s.requireAdmin(s.handleAdminOnline))
 	mux.Handle("GET /api/admin/online/stream", s.requireAdmin(s.handleAdminOnlineStream))
 	mux.Handle("POST /api/admin/users/{id}/toggle", s.requireAdmin(s.handleAdminToggleUser))
+	mux.Handle("DELETE /api/admin/users/{id}", s.requireAdmin(s.handleAdminDeleteUser))
 	mux.Handle("POST /api/admin/users/{id}/role", s.requireAdmin(s.handleAdminSetUserRole))
 	mux.Handle("POST /api/admin/users/{id}/reset-uuid", s.requireAdmin(s.handleAdminResetUserUUID))
 	mux.Handle("POST /api/admin/users/{id}/reset-sub-token", s.requireAdmin(s.handleAdminResetUserSubToken))

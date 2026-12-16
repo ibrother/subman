@@ -286,6 +286,60 @@ func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	targetID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
+		return
+	}
+
+	target, err := s.store.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+
+	if s.cfg.IsSeedAdmin(target.Email) {
+		writeError(w, http.StatusForbidden, "配置文件 ADMIN_EMAILS 中的种子超管不可被删除")
+		return
+	}
+	if target.ID == actor.ID {
+		writeError(w, http.StatusForbidden, "不可删除当前登录管理员账号")
+		return
+	}
+
+	if err := s.store.DeleteUser(r.Context(), targetID); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "删除用户失败")
+		return
+	}
+
+	var syncWarning string
+	if s.xrayMgr != nil {
+		removed := target
+		removed.Enabled = false
+		if err := s.xrayMgr.SyncUser(r.Context(), removed, false); err != nil {
+			syncWarning = "用户已删除，但 Xray 移除部分失败，后台将自动对账补偿"
+		}
+	}
+
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_delete", target.Email, "deleted user and cascaded keys/bindings/traffic")
+	s.events.publishAdminAndUser(targetID, "user_delete", target.Email)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":      true,
+		"sync_warning": syncWarning,
+	})
+}
+
 func (s *Server) handleAdminSetUserRole(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
 	targetID, err := parsePathID(r)

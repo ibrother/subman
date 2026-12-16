@@ -148,7 +148,12 @@ export DB_PATH="./data/dev.db"
    - 在 Cloudflare Zero Trust → **Access → Service Auth → Service Tokens** 创建一个 Token，保存 `Client ID` 和 `Client Secret`。
 3. **Access Application #1（保护面板，仅人类白名单，不挂 Service Token）**：
    - **Domain**：`panel.example.com`
-   - **Policy**：Action = `Allow`，Include 选择白名单邮箱（Email OTP）或 GitHub 登录邮箱。
+   - **Policy**：Action = `Allow`，Include 选择白名单邮箱（建议仅精确邮箱白名单，不放开公共邮箱域）。
+   - **Authentication（推荐开启原生 Passkeys + 邮箱 OTP 并存）**：
+     - 先在 Cloudflare Zero Trust → **Integrations → Identity providers → Add** 选择 **Passkeys**，勾选 **Automatically prompt on the login page**（`login_page_auto_prompt: true`）并保存；
+     - 在本应用的 **Authentication** 同时勾选 `One-time PIN` 与 `Passkeys`；保持 **App Launcher** 可见性关闭且不自定义站点 Logo/标题，维持最高边缘隐蔽性；
+     - 用户已登录后可点击面板顶栏「退出登录」或「密钥引导」页的「退出当前会话并前往绑定 Passkey」（跳转 `/cdn-cgi/access/logout`），在登录页点 `Sign in with a passkey` → `Don't have a passkey?`，经一次邮箱 OTP 验证即可绑定 Face ID / Touch ID / Windows Hello 或硬件密钥；
+     - **设备遗失吊销**：直接在 Zero Trust 控制台 **User identity / User logs** 删除对应 Passkey，或通过 CLI `cf zero-trust users mfa authenticators delete <USER_ID> <AUTHENTICATOR_ID>` 吊销（无需在 `subman` 存放 Cloudflare API Token）。
    - 复制该 Application 的 **Audience (AUD) Tag** 填入 `cf_access_audience`，Team Domain 填入 `cf_access_team_domain`。
 4. **Access Application #2（保护 `/sub/*`，仅挂 Service Token，推荐）**：
    - **Domain**：`panel.example.com`，**Path**：`sub/*`

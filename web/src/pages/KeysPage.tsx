@@ -6,7 +6,9 @@ import {
   Download,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
+  LogOut,
   Plus,
   ShieldAlert,
   Sparkles,
@@ -29,9 +31,10 @@ interface Props {
   onRefresh: () => Promise<void>
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
+  onLogoutForPasskey: () => void
 }
 
-export function KeysPage({ me, onRefresh, onNotice, onConfirm }: Props) {
+export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasskey }: Props) {
   // Manual public key binding form
   const [label, setLabel] = useState('')
   const [pubKey, setPubKey] = useState('')
@@ -493,6 +496,59 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm }: Props) {
               </div>
             </li>
           </ol>
+        </div>
+
+        {/* Cloudflare Access Passkey enrollment guide (visible only post-auth) */}
+        <div className="panel-card p-4 sm:p-5">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Fingerprint className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-text)' }} />
+              <h3 className="text-sm font-semibold">Passkey 无密码快捷登录</h3>
+            </div>
+            <span
+              className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                border: '1px solid var(--accent-border)',
+                color: 'var(--accent-text)',
+              }}
+            >
+              Cloudflare 边缘托管
+            </span>
+          </div>
+
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            绑定后可用 Face ID / Touch ID / Windows Hello 或硬件密钥免邮件验证码直接登录，凭证由 Cloudflare Access 原生校验，不暴露站点源站。
+          </p>
+
+          <ol className="mt-3 space-y-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            <li>
+              <span className="font-semibold" style={{ color: 'var(--text)' }}>1.</span>{' '}
+              点击下方按钮退出当前会话，返回 Cloudflare Access 登录页；
+            </li>
+            <li>
+              <span className="font-semibold" style={{ color: 'var(--text)' }}>2.</span>{' '}
+              选择 <code className="panel-subtle px-1 py-0.5 text-[11px]">Sign in with a passkey</code> →{' '}
+              <code className="panel-subtle px-1 py-0.5 text-[11px]">Don&apos;t have a passkey?</code>；
+            </li>
+            <li>
+              <span className="font-semibold" style={{ color: 'var(--text)' }}>3.</span>{' '}
+              输入当前邮箱完成一次 6 位邮件验证码（OTP）验证；
+            </li>
+            <li>
+              <span className="font-semibold" style={{ color: 'var(--text)' }}>4.</span>{' '}
+              命名并点击 <code className="panel-subtle px-1 py-0.5 text-[11px]">Add passkey</code>，后续访问将自动弹出系统 Passkey 认证。
+            </li>
+          </ol>
+
+          <button
+            type="button"
+            onClick={onLogoutForPasskey}
+            className="btn-secondary mt-4 inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs"
+          >
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+            退出当前会话并前往绑定 Passkey
+          </button>
         </div>
       </div>
     </div>

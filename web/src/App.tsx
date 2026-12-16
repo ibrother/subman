@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { KeyRound, LayoutDashboard, Moon, Shield, ShieldCheck, Sun } from 'lucide-react'
+import { KeyRound, LayoutDashboard, LogOut, Moon, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
@@ -252,6 +252,32 @@ export function App() {
   useLiveFavicon(effectiveLiveStatus)
   const liveMeta = LIVE_STATUS_META[effectiveLiveStatus]
 
+  const handleLogout = useCallback(
+    async (forPasskey = false) => {
+      if (me?.dev_auth_enabled) {
+        showNotice('当前为本地 DEV_AUTH_EMAIL 调试模式，无需通过 Cloudflare Access 退出', 'warn')
+        return
+      }
+      const ok = await confirm({
+        title: forPasskey ? '退出当前会话并前往绑定 Passkey？' : '退出当前登录会话？',
+        description: forPasskey
+          ? '将清除当前浏览器的 Cloudflare Access 会话并跳转回登录页，方便你立即绑定设备 Passkey。'
+          : '将清除当前浏览器的 Cloudflare Access 登录态，下次访问需重新验证身份。',
+        details: forPasskey
+          ? [
+              '回到登录页后，点击「Sign in with a passkey」→「Don’t have a passkey?」',
+              '使用邮箱验证码验证一次后，即可绑定 Face ID / Touch ID / Windows Hello 或硬件安全密钥',
+            ]
+          : ['退出不会影响你已绑定的加密订阅链接或 Xray 节点连接'],
+        confirmLabel: forPasskey ? '退出并前往绑定' : '确认退出',
+        tone: forPasskey ? 'accent' : 'warn',
+      })
+      if (!ok) return
+      window.location.assign('/cdn-cgi/access/logout')
+    },
+    [me?.dev_auth_enabled, confirm, showNotice]
+  )
+
   if (loading) {
     return (
       <div className="min-h-screen overflow-x-clip">
@@ -477,6 +503,18 @@ export function App() {
               >
                 {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
+
+              <button
+                type="button"
+                onClick={() => void handleLogout(false)}
+                data-tip="退出登录（Cloudflare Access）"
+                data-tip-pos="bottom"
+                data-tip-align="right"
+                className="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
+                aria-label="退出登录"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
             </div>
           </div>
 
@@ -528,7 +566,13 @@ export function App() {
           />
         )}
         {tab === 'keys' && (
-          <KeysPage me={me} onRefresh={loadMe} onNotice={showNotice} onConfirm={confirm} />
+          <KeysPage
+            me={me}
+            onRefresh={loadMe}
+            onNotice={showNotice}
+            onConfirm={confirm}
+            onLogoutForPasskey={() => void handleLogout(true)}
+          />
         )}
         {tab === 'admin' && me.user.role === 'admin' && (
           <Suspense

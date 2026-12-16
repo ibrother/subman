@@ -38,21 +38,23 @@ import { CodeBlock } from '../components/CodeBlock'
 import { ConfirmFn } from '../components/ConfirmDialog'
 import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
+import { LiveStatus } from '../utils/favicon'
 
 interface Props {
   currentUserId: number
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
+  onStreamStateChange?: (state: LiveStatus | null) => void
 }
 
 type AdminSubTab = 'users' | 'nodes' | 'servers'
 
-export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
+export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateChange }: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null)
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
   const [loadingOnline, setLoadingOnline] = useState(false)
   const [autoRefreshOnline, setAutoRefreshOnline] = useState(true)
-  const [streamState, setStreamState] = useState<'live' | 'connecting' | 'reconnecting' | 'paused'>('connecting')
+  const [streamState, setStreamState] = useState<LiveStatus>('connecting')
   const [loading, setLoading] = useState(true)
   const [subTab, setSubTab] = useState<AdminSubTab>('users')
   const [syncing, setSyncing] = useState(false)
@@ -159,6 +161,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
     let es: EventSource | null = null
     let disposed = false
     let refreshTimer: number | null = null
+    let errorCount = 0
 
     const scheduleOverviewRefresh = () => {
       if (disposed || refreshTimer !== null) return
@@ -177,15 +180,21 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
 
     const connectStream = () => {
       if (disposed || es || document.hidden) return
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setStreamState('disconnected')
+        return
+      }
       setStreamState('connecting')
       const source = new EventSource('/api/admin/online/stream', { withCredentials: true })
       es = source
 
       source.onopen = () => {
+        errorCount = 0
         if (!disposed) setStreamState('live')
       }
       source.addEventListener('online', (evt) => {
         if (disposed) return
+        errorCount = 0
         try {
           const snap = JSON.parse((evt as MessageEvent).data) as OnlineSnapshot
           setOnline(snap)
@@ -207,7 +216,13 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
         scheduleOverviewRefresh()
       })
       source.onerror = () => {
-        if (!disposed) setStreamState('reconnecting')
+        if (disposed) return
+        errorCount += 1
+        if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
+          setStreamState('disconnected')
+        } else {
+          setStreamState('reconnecting')
+        }
       }
     }
 
@@ -221,6 +236,17 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
       }
     }
 
+    const handleOffline = () => {
+      if (!disposed) setStreamState('disconnected')
+    }
+
+    const handleOnline = () => {
+      if (disposed || document.hidden) return
+      errorCount = 0
+      closeStream()
+      connectStream()
+    }
+
     if (document.hidden) {
       setStreamState('paused')
     } else {
@@ -228,15 +254,29 @@ export function AdminPage({ currentUserId, onNotice, onConfirm }: Props) {
     }
 
     document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
     return () => {
       disposed = true
       document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer)
       }
       closeStream()
     }
   }, [autoRefreshOnline, loadOnline, loadOverview, onNotice])
+
+  useEffect(() => {
+    onStreamStateChange?.(streamState)
+  }, [streamState, onStreamStateChange])
+
+  useEffect(() => {
+    return () => {
+      onStreamStateChange?.(null)
+    }
+  }, [onStreamStateChange])
 
   const handleSyncNow = async () => {
     setSyncing(true)

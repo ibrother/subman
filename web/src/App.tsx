@@ -5,6 +5,7 @@ import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDi
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { Dashboard } from './pages/Dashboard'
 import { KeysPage } from './pages/KeysPage'
+import { LIVE_STATUS_META, LiveStatus, useLiveFavicon } from './utils/favicon'
 
 const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })))
 
@@ -25,6 +26,8 @@ export function App() {
   const [tab, setTab] = useState<Tab>('dashboard')
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [toasts, setToasts] = useState<ToastItem[]>([])
+  const [userStreamState, setUserStreamState] = useState<LiveStatus>('connecting')
+  const [adminStreamState, setAdminStreamState] = useState<LiveStatus | null>(null)
   const nextToastId = useRef(1)
   const removeTimers = useRef<Map<number, number>>(new Map())
 
@@ -141,11 +144,15 @@ export function App() {
   // Real-time user SSE stream (/api/me/stream) with visibility pause/resume and debounced refresh.
   const userId = me?.user.id ?? 0
   useEffect(() => {
-    if (!userId || typeof EventSource === 'undefined') return
+    if (!userId || typeof EventSource === 'undefined') {
+      setUserStreamState(loadError ? 'disconnected' : 'connecting')
+      return
+    }
 
     let es: EventSource | null = null
     let disposed = false
     let refreshTimer: number | null = null
+    let errorCount = 0
 
     const scheduleRefresh = () => {
       if (disposed || refreshTimer !== null) return
@@ -164,35 +171,86 @@ export function App() {
 
     const connectStream = () => {
       if (disposed || es || document.hidden) return
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setUserStreamState('disconnected')
+        return
+      }
+      setUserStreamState('connecting')
       const source = new EventSource('/api/me/stream', { withCredentials: true })
       es = source
+      source.onopen = () => {
+        errorCount = 0
+        if (!disposed) setUserStreamState('live')
+      }
+      source.addEventListener('ready', () => {
+        errorCount = 0
+        if (!disposed) setUserStreamState('live')
+      })
       source.addEventListener('refresh', () => {
         scheduleRefresh()
       })
+      source.onerror = () => {
+        if (disposed) return
+        errorCount += 1
+        if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
+          setUserStreamState('disconnected')
+        } else {
+          setUserStreamState('reconnecting')
+        }
+      }
     }
 
     const handleVisibility = () => {
       if (document.hidden) {
         closeStream()
+        setUserStreamState('paused')
       } else {
         scheduleRefresh()
         connectStream()
       }
     }
 
-    if (!document.hidden) {
+    const handleOffline = () => {
+      if (!disposed) setUserStreamState('disconnected')
+    }
+
+    const handleOnline = () => {
+      if (disposed || document.hidden) return
+      errorCount = 0
+      closeStream()
+      connectStream()
+    }
+
+    if (document.hidden) {
+      setUserStreamState('paused')
+    } else {
       connectStream()
     }
     document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
     return () => {
       disposed = true
       document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer)
       }
       closeStream()
     }
-  }, [userId, loadMe])
+  }, [userId, loadMe, loadError])
+
+  const effectiveLiveStatus: LiveStatus = loadError
+    ? 'disconnected'
+    : tab === 'admin' && adminStreamState !== null
+      ? userStreamState === 'disconnected' && adminStreamState !== 'paused'
+        ? 'disconnected'
+        : adminStreamState
+      : userStreamState
+
+  useLiveFavicon(effectiveLiveStatus)
+  const liveMeta = LIVE_STATUS_META[effectiveLiveStatus]
 
   if (loading) {
     return (
@@ -288,7 +346,10 @@ export function App() {
             {/* Brand */}
             <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
               <div
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg sm:h-9 sm:w-9"
+                data-tip={liveMeta.tip}
+                data-tip-pos="bottom"
+                data-tip-align="left"
+                className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg sm:h-9 sm:w-9"
                 style={{
                   backgroundColor: 'var(--accent-soft)',
                   border: '1px solid var(--accent-border)',
@@ -296,6 +357,24 @@ export function App() {
                 }}
               >
                 <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span
+                  aria-label={liveMeta.label}
+                  className="absolute -right-0.5 -bottom-0.5 flex h-2.5 w-2.5 items-center justify-center"
+                >
+                  {(effectiveLiveStatus === 'connecting' || effectiveLiveStatus === 'reconnecting') && (
+                    <span
+                      className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-65"
+                      style={{ backgroundColor: liveMeta.dotCssVar }}
+                    />
+                  )}
+                  <span
+                    className="relative inline-flex h-2.5 w-2.5 rounded-full"
+                    style={{
+                      backgroundColor: liveMeta.dotCssVar,
+                      boxShadow: '0 0 0 2px var(--surface)',
+                    }}
+                  />
+                </span>
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -467,7 +546,12 @@ export function App() {
               </div>
             }
           >
-            <AdminPage currentUserId={me.user.id} onNotice={showNotice} onConfirm={confirm} />
+            <AdminPage
+              currentUserId={me.user.id}
+              onNotice={showNotice}
+              onConfirm={confirm}
+              onStreamStateChange={setAdminStreamState}
+            />
           </Suspense>
         )}
       </main>

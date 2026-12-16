@@ -1,12 +1,13 @@
 import { memo, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { formatDateTime, OnlineSnapshot } from '../api/client'
+import { LiveStatus } from '../utils/favicon'
 
 interface AdminOnlineCardProps {
   online: OnlineSnapshot | null
   loadingOnline: boolean
   autoRefreshOnline: boolean
-  streamState: 'live' | 'connecting' | 'reconnecting' | 'paused'
+  streamState: LiveStatus
   onToggleAutoRefresh: (enabled: boolean) => void
   onRefresh: () => void
 }
@@ -41,9 +42,11 @@ export const AdminOnlineCard = memo(function AdminOnlineCard({
                   backgroundColor:
                     streamState === 'live'
                       ? 'var(--ok)'
-                      : streamState === 'paused'
-                        ? 'var(--text-muted)'
-                        : 'var(--warn)',
+                      : streamState === 'disconnected'
+                        ? 'var(--danger)'
+                        : streamState === 'paused'
+                          ? 'var(--text-muted)'
+                          : 'var(--warn)',
                 }}
               />
             </span>
@@ -55,9 +58,11 @@ export const AdminOnlineCard = memo(function AdminOnlineCard({
               style={
                 streamState === 'live'
                   ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)', border: '1px solid var(--ok-border)' }
-                  : streamState === 'paused'
-                    ? { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
-                    : { backgroundColor: 'var(--warn-soft)', color: 'var(--warn)', border: '1px solid var(--warn-border)' }
+                  : streamState === 'disconnected'
+                    ? { backgroundColor: 'var(--danger-soft)', color: 'var(--danger)', border: '1px solid var(--danger-border)' }
+                    : streamState === 'paused'
+                      ? { backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border)' }
+                      : { backgroundColor: 'var(--warn-soft)', color: 'var(--warn)', border: '1px solid var(--warn-border)' }
               }
             >
               {streamState === 'live'
@@ -66,7 +71,9 @@ export const AdminOnlineCard = memo(function AdminOnlineCard({
                   ? '连接中…'
                   : streamState === 'reconnecting'
                     ? '重连中…'
-                    : '已暂停'}
+                    : streamState === 'disconnected'
+                      ? '已断开'
+                      : '已暂停'}
             </span>
           </div>
           <p className="mt-0.5 break-words text-[11px]" style={{ color: 'var(--text-muted)' }}>

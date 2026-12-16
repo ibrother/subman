@@ -100,9 +100,9 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice, onConfirm }: Prop
           <button
             type="button"
             onClick={onGoKeys}
-            className="btn-primary inline-flex shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs"
+            className="btn-primary inline-flex w-full shrink-0 items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:w-auto"
           >
-            <KeyRound className="h-3.5 w-3.5" />
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
             前往绑定公钥
           </button>
         </div>

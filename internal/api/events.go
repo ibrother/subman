@@ -7,7 +7,12 @@ import (
 	"time"
 )
 
-const userKeepaliveInterval = 25 * time.Second
+const (
+	userKeepaliveInterval = 25 * time.Second
+	maxUserStreamsPerUser = 16
+	maxTotalUserStreams   = 512
+	maxAdminStreams       = 16
+)
 
 type liveEvent struct {
 	Type      string    `json:"type"`
@@ -32,13 +37,17 @@ func newEventBus() *eventBus {
 	}
 }
 
-func (b *eventBus) subscribeAdmin() (chan []byte, func()) {
+func (b *eventBus) subscribeAdmin() (chan []byte, func(), bool) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		ch := make(chan []byte)
 		close(ch)
-		return ch, func() {}
+		return ch, func() {}, true
+	}
+	if len(b.adminSubs) >= maxAdminStreams {
+		b.mu.Unlock()
+		return nil, nil, false
 	}
 	ch := make(chan []byte, 4)
 	b.adminSubs[ch] = struct{}{}
@@ -54,19 +63,31 @@ func (b *eventBus) subscribeAdmin() (chan []byte, func()) {
 			}
 			b.mu.Unlock()
 		})
-	}
+	}, true
 }
 
-func (b *eventBus) subscribeUser(userID int64) (chan []byte, func()) {
+func (b *eventBus) subscribeUser(userID int64) (chan []byte, func(), bool) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		ch := make(chan []byte)
 		close(ch)
-		return ch, func() {}
+		return ch, func() {}, true
+	}
+	bucket := b.userSubs[userID]
+	if len(bucket) >= maxUserStreamsPerUser {
+		b.mu.Unlock()
+		return nil, nil, false
+	}
+	totalUsers := 0
+	for _, m := range b.userSubs {
+		totalUsers += len(m)
+	}
+	if totalUsers >= maxTotalUserStreams {
+		b.mu.Unlock()
+		return nil, nil, false
 	}
 	ch := make(chan []byte, 4)
-	bucket := b.userSubs[userID]
 	if bucket == nil {
 		bucket = make(map[chan []byte]struct{})
 		b.userSubs[userID] = bucket
@@ -89,7 +110,7 @@ func (b *eventBus) subscribeUser(userID int64) (chan []byte, func()) {
 			}
 			b.mu.Unlock()
 		})
-	}
+	}, true
 }
 
 func enqueueLatest(ch chan []byte, payload []byte) {
@@ -231,6 +252,16 @@ func writeSSEFrame(w http.ResponseWriter, rc *http.ResponseController, eventName
 
 func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 	user := userFromContext(r.Context())
+
+	// Subscribe BEFORE writing 200 headers so connection caps can cleanly return 429
+	// and no event published after the client receives `ready` can ever be missed.
+	ch, unsubscribe, ok := s.events.subscribeUser(user.ID)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "实时连接数已达上限，请关闭多余标签页后重试")
+		return
+	}
+	defer unsubscribe()
+
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
@@ -239,11 +270,6 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-
-	// Subscribe BEFORE flushing the ready frame so no event published after the
-	// client receives `ready` can ever be missed.
-	ch, unsubscribe := s.events.subscribeUser(user.ID)
-	defer unsubscribe()
 
 	readyData, _ := json.Marshal(map[string]any{
 		"user_id":   user.ID,

@@ -40,43 +40,52 @@ func (s *Store) AddTrafficDeltas(ctx context.Context, serverID int64, bucketUTC 
 	defer func() { _ = tx.Rollback() }()
 
 	now := nowRFC3339()
-	for uid, pair := range userDeltas {
-		if pair[0] == 0 && pair[1] == 0 {
-			continue
-		}
-		// Only record traffic for users that exist in our DB to avoid FK violations on stale Xray stats.
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM users WHERE id = ?`, uid).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `
+	if len(userDeltas) > 0 {
+		userStmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO user_traffic_hourly (hour_utc, user_id, server_id, uplink_bytes, downlink_bytes, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)
+			SELECT ?, ?, ?, ?, ?, ?
+			WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
 			ON CONFLICT(hour_utc, user_id, server_id) DO UPDATE SET
 				uplink_bytes = uplink_bytes + excluded.uplink_bytes,
 				downlink_bytes = downlink_bytes + excluded.downlink_bytes,
 				updated_at = excluded.updated_at
-		`, hourUTC, uid, serverID, pair[0], pair[1], now); err != nil {
+		`)
+		if err != nil {
 			return err
+		}
+		defer userStmt.Close()
+
+		for uid, pair := range userDeltas {
+			if pair[0] == 0 && pair[1] == 0 {
+				continue
+			}
+			if _, err := userStmt.ExecContext(ctx, hourUTC, uid, serverID, pair[0], pair[1], now, uid); err != nil {
+				return err
+			}
 		}
 	}
 
-	for tag, pair := range inboundDeltas {
-		if pair[0] == 0 && pair[1] == 0 {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `
+	if len(inboundDeltas) > 0 {
+		ibStmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO inbound_traffic_hourly (hour_utc, server_id, inbound_tag, uplink_bytes, downlink_bytes, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(hour_utc, server_id, inbound_tag) DO UPDATE SET
 				uplink_bytes = uplink_bytes + excluded.uplink_bytes,
 				downlink_bytes = downlink_bytes + excluded.downlink_bytes,
 				updated_at = excluded.updated_at
-		`, hourUTC, serverID, tag, pair[0], pair[1], now); err != nil {
+		`)
+		if err != nil {
 			return err
+		}
+		defer ibStmt.Close()
+
+		for tag, pair := range inboundDeltas {
+			if pair[0] == 0 && pair[1] == 0 {
+				continue
+			}
+			if _, err := ibStmt.ExecContext(ctx, hourUTC, serverID, tag, pair[0], pair[1], now); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -349,10 +358,6 @@ func TodayDateUTC() string {
 
 func MonthPrefixUTC() string {
 	return time.Now().UTC().Format("2006-01")
-}
-
-func DaysAgoUTC(days int) string {
-	return time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
 }
 
 // ClampTZOffsetMinutes restricts a browser timezone offset (minutes east of UTC) to [-720, +840].

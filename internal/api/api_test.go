@@ -883,3 +883,58 @@ func TestSecurityHardeningSuite(t *testing.T) {
 		t.Fatalf("invalid grpc_addr expected 400, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSSEConnectionCaps(t *testing.T) {
+	bus := newEventBus()
+
+	// Per-user cap: allow up to maxUserStreamsPerUser, reject the next one, then recover after release.
+	userUnsubs := make([]func(), 0, maxUserStreamsPerUser)
+	for i := 0; i < maxUserStreamsPerUser; i++ {
+		_, unsub, ok := bus.subscribeUser(42)
+		if !ok {
+			t.Fatalf("expected user subscription %d to succeed", i+1)
+		}
+		userUnsubs = append(userUnsubs, unsub)
+	}
+	if _, _, ok := bus.subscribeUser(42); ok {
+		t.Fatalf("expected subscription #%d for same user to be rejected", maxUserStreamsPerUser+1)
+	}
+	// Another user is unaffected.
+	_, otherUnsub, ok := bus.subscribeUser(99)
+	if !ok {
+		t.Fatalf("expected another user to still subscribe within global cap")
+	}
+	otherUnsub()
+	// Releasing one slot frees capacity for user 42 again.
+	userUnsubs[0]()
+	_, recoveredUnsub, ok := bus.subscribeUser(42)
+	if !ok {
+		t.Fatalf("expected user 42 to recover slot after unsubscribe")
+	}
+	recoveredUnsub()
+	for _, unsub := range userUnsubs[1:] {
+		unsub()
+	}
+
+	// Admin stream cap: allow up to maxAdminStreams, reject the next one, recover after release.
+	adminUnsubs := make([]func(), 0, maxAdminStreams)
+	for i := 0; i < maxAdminStreams; i++ {
+		_, unsub, ok := bus.subscribeAdmin()
+		if !ok {
+			t.Fatalf("expected admin subscription %d to succeed", i+1)
+		}
+		adminUnsubs = append(adminUnsubs, unsub)
+	}
+	if _, _, ok := bus.subscribeAdmin(); ok {
+		t.Fatalf("expected admin subscription #%d to be rejected", maxAdminStreams+1)
+	}
+	adminUnsubs[0]()
+	_, recoveredAdminUnsub, ok := bus.subscribeAdmin()
+	if !ok {
+		t.Fatalf("expected admin slot to recover after unsubscribe")
+	}
+	recoveredAdminUnsub()
+	for _, unsub := range adminUnsubs[1:] {
+		unsub()
+	}
+}

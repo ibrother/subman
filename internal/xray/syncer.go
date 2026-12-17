@@ -122,10 +122,6 @@ func (m *Manager) SetEventCallbacks(onSync func(SyncReport), onStats func(change
 	m.cbMu.Unlock()
 }
 
-func (m *Manager) GetLatestXrayRelease(ctx context.Context) LatestReleaseInfo {
-	return m.versions.GetLatestRelease(ctx)
-}
-
 func (m *Manager) GetLatestXrayReleaseAsync() LatestReleaseInfo {
 	return m.versions.GetLatestReleaseAsync()
 }

@@ -174,6 +174,20 @@ func (h *onlineHub) sampleAndBroadcast(ctx context.Context, force bool) {
 }
 
 func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request) {
+	// Subscribe BEFORE writing 200 headers so connection caps can cleanly return 429
+	// and no event published after EventSource.onopen fires can ever be missed.
+	var evCh chan []byte
+	if s.events != nil {
+		var unsubEvents func()
+		var ok bool
+		evCh, unsubEvents, ok = s.events.subscribeAdmin()
+		if !ok {
+			writeError(w, http.StatusTooManyRequests, "管理员实时连接数已达上限，请关闭多余标签页后重试")
+			return
+		}
+		defer unsubEvents()
+	}
+
 	rc := http.NewResponseController(w)
 	// Disable http.Server.WriteTimeout for this long-lived SSE stream only.
 	_ = rc.SetWriteDeadline(time.Time{})
@@ -184,17 +198,8 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	// Subscribe BEFORE flushing the connected comment so no event published after
-	// EventSource.onopen fires can ever be missed.
 	ch, initial, unsubscribe := s.onlineHub.subscribe()
 	defer unsubscribe()
-
-	var evCh chan []byte
-	if s.events != nil {
-		var unsubEvents func()
-		evCh, unsubEvents = s.events.subscribeAdmin()
-		defer unsubEvents()
-	}
 
 	// Flush an initial SSE comment immediately so EventSource.onopen fires right away.
 	_, _ = w.Write([]byte(": connected\n\n"))

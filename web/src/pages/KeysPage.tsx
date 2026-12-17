@@ -414,7 +414,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
           <h3 className="mb-3 text-sm font-semibold">已绑定的设备公钥</h3>
           {me.public_keys.length === 0 ? (
             <p
-              className="rounded-lg border border-dashed py-8 text-center text-xs"
+              className="rounded-lg border border-dashed px-4 py-8 text-center text-xs leading-relaxed"
               style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
             >
               还没有绑定任何设备公钥。可直接点击上方「本地生成密钥对」或使用 CLI 生成后粘贴公钥。

@@ -321,7 +321,7 @@ export const TrafficChart = memo(function TrafficChart({ points, title, tzLabel 
 
       {series.length === 0 ? (
         <div
-          className="flex h-44 items-center justify-center rounded-lg border border-dashed text-xs"
+          className="flex h-44 items-center justify-center rounded-lg border border-dashed px-4 py-6 text-center text-xs leading-relaxed"
           style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
         >
           暂无流量记录（后台每分钟自动从 Xray StatsService 采集累加）

@@ -279,7 +279,7 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT
 			u.id, u.email, u.role, u.enabled, u.xray_uuid, u.uuid_reset_at,
-			u.sub_token, u.created_at, u.updated_at, u.last_login_at,
+			u.created_at, u.updated_at, u.last_login_at,
 			COALESCE(pk.cnt, 0) AS pk_count,
 			COALESCE(th.tot_up, 0) + COALESCE(ta.arch_up, 0) AS tot_up,
 			COALESCE(th.tot_down, 0) + COALESCE(ta.arch_down, 0) AS tot_down,
@@ -321,7 +321,7 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 		var createdAt, updatedAt string
 		if err := rows.Scan(
 			&v.ID, &v.Email, &v.Role, &enabled, &v.XrayUUID, &uuidResetAt,
-			&v.SubToken, &createdAt, &updatedAt, &lastLoginAt,
+			&createdAt, &updatedAt, &lastLoginAt,
 			&v.PublicKeyCount, &v.TotalUplink, &v.TotalDownlink, &v.MonthUplink, &v.MonthDownlink,
 		); err != nil {
 			return nil, err
@@ -331,8 +331,6 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 		v.CreatedAt = parseTime(createdAt)
 		v.UpdatedAt = parseTime(updatedAt)
 		v.LastLoginAt = parseTimePtr(lastLoginAt)
-		// Never expose other users' sub_token in admin list view.
-		v.SubToken = ""
 		v.InboundIDs = []int64{}
 		out = append(out, v)
 	}

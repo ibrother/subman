@@ -119,7 +119,7 @@ export const AdminOnlineCard = memo(function AdminOnlineCard({
 
       {!online || online.users.length === 0 ? (
         <p
-          className="rounded-lg border border-dashed py-5 text-center text-xs"
+          className="rounded-lg border border-dashed px-4 py-5 text-center text-xs leading-relaxed"
           style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
         >
           当前暂无在线用户（或 Xray 尚未开启 statsUserOnline）

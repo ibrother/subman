@@ -776,3 +776,110 @@ func TestSubscriptionETag304AndInvalidation(t *testing.T) {
 		t.Fatalf("expected new ETag after UUID change, old=%s new=%s", etag1, etag2)
 	}
 }
+
+func TestSecurityHardeningSuite(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Bootstrap seed admin (boss@example.com) and co-admin (co@example.com).
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap boss: %d", rec.Code)
+	}
+	if pp := rec.Header().Get("Permissions-Policy"); pp == "" {
+		t.Fatalf("expected Permissions-Policy header")
+	}
+	boss, err := st.GetUserByEmail(ctx, "boss@example.com")
+	if err != nil {
+		t.Fatalf("get boss: %v", err)
+	}
+
+	coReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	coReq.Header.Set("X-Dev-User-Email", "co@example.com")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, coReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap co: %d", rec.Code)
+	}
+	co, err := st.GetUserByEmail(ctx, "co@example.com")
+	if err != nil {
+		t.Fatalf("get co: %v", err)
+	}
+
+	// 1. Promote co@example.com -> role response must NEVER leak sub_token.
+	roleReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", co.ID), strings.NewReader(`{"role":"admin"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, roleReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote co: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sub_token") || strings.Contains(rec.Body.String(), co.SubToken) {
+		t.Fatalf("role response leaked sub_token: %s", rec.Body.String())
+	}
+
+	// 2. Toggle user response must NEVER leak sub_token.
+	toggleReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/users/%d/toggle", co.ID), strings.NewReader(`{"enabled":true}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, toggleReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("toggle co: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sub_token") || strings.Contains(rec.Body.String(), co.SubToken) {
+		t.Fatalf("toggle response leaked sub_token: %s", rec.Body.String())
+	}
+
+	// 3. Non-seed co-admin must get 403 when mutating seed admin's UUID, sub_token, or inbounds.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-uuid", boss.ID), ""},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-sub-token", boss.ID), ""},
+		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", boss.ID), `{"inbound_ids":[]}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("X-Dev-User-Email", "co@example.com")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("co-admin %s %s expected 403, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. /healthz rejects non-loopback and proxied requests with opaque 404, allows direct loopback.
+	extHealth := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	extHealth.RemoteAddr = "203.0.113.5:54321"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, extHealth)
+	if rec.Code != http.StatusNotFound || rec.Body.Len() != 0 {
+		t.Fatalf("external /healthz expected empty 404, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	cfHealth := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	cfHealth.RemoteAddr = "127.0.0.1:54321"
+	cfHealth.Header.Set("Cf-Ray", "abc123")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, cfHealth)
+	if rec.Code != http.StatusNotFound || rec.Body.Len() != 0 {
+		t.Fatalf("proxied /healthz expected empty 404, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	localHealth := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	localHealth.RemoteAddr = "127.0.0.1:54321"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, localHealth)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("direct loopback /healthz expected 200, got %d", rec.Code)
+	}
+
+	// 5. Invalid grpc_addr rejected with 400.
+	badSrv := httptest.NewRequest(http.MethodPost, "/api/admin/servers", strings.NewReader(`{"name":"bad","grpc_addr":"http://127.0.0.1/path","enabled":false}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, badSrv)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid grpc_addr expected 400, got %d %s", rec.Code, rec.Body.String())
+	}
+}

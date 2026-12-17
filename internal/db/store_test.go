@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -484,11 +485,18 @@ func TestGetOrProvisionUserThrottlesLoginWrite(t *testing.T) {
 }
 
 func TestOpenFileBackedSQLitePragmas(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "tuned.db"))
+	dbFile := filepath.Join(t.TempDir(), "tuned.db")
+	st, err := Open(dbFile)
 	if err != nil {
 		t.Fatalf("open file-backed store: %v", err)
 	}
 	defer st.Close()
+
+	if fi, err := os.Stat(dbFile); err != nil {
+		t.Fatalf("stat db file: %v", err)
+	} else if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected db file mode 0600, got %04o", perm)
+	}
 
 	var cacheSize int
 	if err := st.db.QueryRow(`PRAGMA cache_size;`).Scan(&cacheSize); err != nil {

@@ -59,7 +59,7 @@ type User struct {
 	Enabled     bool       `json:"enabled"`
 	XrayUUID    string     `json:"xray_uuid"`
 	UUIDResetAt *time.Time `json:"uuid_reset_at"`
-	SubToken    string     `json:"sub_token,omitempty"`
+	SubToken    string     `json:"-"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
 	LastLoginAt *time.Time `json:"last_login_at"`

@@ -3,7 +3,9 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -433,6 +435,19 @@ func (s *Server) handleAdminResetUserUUID(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "无效的用户 ID")
 		return
 	}
+	target, err := s.store.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	if s.cfg.IsSeedAdmin(target.Email) && !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可重置种子超管的 UUID")
+		return
+	}
 	updated, err := s.store.UpdateUserUUID(r.Context(), targetID, crypto.GenerateUUID(), false)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -461,6 +476,19 @@ func (s *Server) handleAdminResetUserSubToken(w http.ResponseWriter, r *http.Req
 	targetID, err := parsePathID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的用户 ID")
+		return
+	}
+	target, err := s.store.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	if s.cfg.IsSeedAdmin(target.Email) && !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可重置种子超管的订阅 Token")
 		return
 	}
 	newTok, err := crypto.GenerateSubToken()
@@ -504,6 +532,10 @@ func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	if s.cfg.IsSeedAdmin(target.Email) && !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可修改种子超管的 Inbound 绑定")
 		return
 	}
 
@@ -824,6 +856,22 @@ type serverRequest struct {
 	AutoBindNewUsers bool   `json:"auto_bind_new_users"`
 }
 
+func validateGRPCAddr(raw string) error {
+	addr := strings.TrimSpace(raw)
+	if addr == "" || strings.ContainsAny(addr, " \t\r\n/") {
+		return errors.New("gRPC 地址格式必须为 host:port（如 127.0.0.1:10085）")
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return errors.New("gRPC 地址格式必须为 host:port（如 127.0.0.1:10085）")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("gRPC 端口必须为 1–65535 之间的整数")
+	}
+	return nil
+}
+
 func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
 	var req serverRequest
@@ -833,6 +881,10 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 	}
 	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.GRPCAddr) == "" {
 		writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
+		return
+	}
+	if err := validateGRPCAddr(req.GRPCAddr); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	sv, err := s.store.CreateServer(r.Context(), req.Name, req.GRPCAddr, req.Enabled, req.AutoBindNewUsers)
@@ -869,6 +921,10 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 	}
 	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.GRPCAddr) == "" {
 		writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
+		return
+	}
+	if err := validateGRPCAddr(req.GRPCAddr); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	existing, err := s.store.GetServer(r.Context(), svID)

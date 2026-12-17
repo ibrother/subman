@@ -224,9 +224,13 @@ func (vt *VersionTracker) fetchAndCacheLatestRelease(ctx context.Context) Latest
 	if tag != "" && !strings.HasPrefix(strings.ToLower(tag), "v") {
 		tag = "v" + tag
 	}
+	releaseURL := strings.TrimSpace(gh.HTMLURL)
+	if !strings.HasPrefix(releaseURL, "https://github.com/") {
+		releaseURL = ""
+	}
 	info := LatestReleaseInfo{
 		Version:     tag,
-		URL:         gh.HTMLURL,
+		URL:         releaseURL,
 		PublishedAt: gh.PublishedAt,
 		CheckedAt:   &now,
 	}

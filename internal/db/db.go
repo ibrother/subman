@@ -71,6 +71,9 @@ func Open(dbPath string) (*Store, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
+	if fileBacked && !strings.HasPrefix(dbPath, "file:") {
+		_ = os.Chmod(dbPath, 0o600)
+	}
 
 	// For file-backed SQLite in WAL mode, open a dedicated multi-connection read-only pool
 	// so concurrent readers never queue behind the single writer connection.

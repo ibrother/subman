@@ -204,19 +204,60 @@ export interface OnlineSnapshot {
   errors?: string[]
 }
 
+export const AUTH_EXPIRED_EVENT = 'subman:auth-expired'
+
+export class AuthExpiredError extends Error {
+  constructor(message = 'Cloudflare Access 登录会话已过期，请重新验证身份') {
+    super(message)
+    this.name = 'AuthExpiredError'
+  }
+}
+
+export function isAuthExpiredError(err: unknown): err is AuthExpiredError {
+  return err instanceof AuthExpiredError || (err instanceof Error && err.name === 'AuthExpiredError')
+}
+
+function notifyAuthExpired() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT))
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',
+    redirect: 'manual',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
     },
     ...init,
   })
+  // Cloudflare Access redirects expired API calls (302 -> *.cloudflareaccess.com),
+  // which becomes an opaque redirect with redirect:'manual'.
+  if (res.type === 'opaqueredirect' || res.status === 401) {
+    notifyAuthExpired()
+    throw new AuthExpiredError()
+  }
+  const contentType = res.headers.get('content-type') || ''
   const text = await res.text()
-  const data = text ? JSON.parse(text) : {}
+  if (contentType.includes('text/html') && !contentType.includes('application/json')) {
+    notifyAuthExpired()
+    throw new AuthExpiredError()
+  }
+  let data: Record<string, unknown> = {}
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      if (!res.ok) {
+        throw new Error(`请求失败 (${res.status})`)
+      }
+      throw new Error('服务端返回了非预期响应格式')
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`)
+    throw new Error((typeof data.error === 'string' && data.error) || `请求失败 (${res.status})`)
   }
   return data as T
 }

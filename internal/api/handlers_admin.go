@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"subman/internal/crypto"
 	"subman/internal/db"
@@ -140,34 +141,81 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		servers = []db.Server{}
 	}
 
-	serverInbounds, err := s.store.ListServerInbounds(ctx)
-	if err != nil {
+	var (
+		serverInbounds []db.ServerInbound
+		inboundsErr    error
+		nodes          []db.Node
+		nodesErr       error
+		users          []db.UserAdminView
+		usersErr       error
+		globalTotals   db.TrafficTotals
+		totalsErr      error
+		globalDaily    []db.DailyTrafficPoint
+		dailyErr       error
+		inboundTraffic []db.InboundTrafficSummary
+		ibTrafficErr   error
+		auditLogs      []db.AuditLog
+		auditErr       error
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(7)
+	go func() {
+		defer wg.Done()
+		serverInbounds, inboundsErr = s.store.ListServerInbounds(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		nodes, nodesErr = s.store.ListNodes(ctx, false)
+	}()
+	go func() {
+		defer wg.Done()
+		users, usersErr = s.store.ListUsersAdminView(ctx, month, tzOffset)
+	}()
+	go func() {
+		defer wg.Done()
+		globalTotals, totalsErr = s.store.GetGlobalTrafficTotals(ctx, today, month, tzOffset)
+	}()
+	go func() {
+		defer wg.Done()
+		globalDaily, dailyErr = s.store.GetGlobalDailyTraffic(ctx, since30d, tzOffset)
+	}()
+	go func() {
+		defer wg.Done()
+		inboundTraffic, ibTrafficErr = s.store.ListInboundTrafficSummary(ctx, today, month, tzOffset)
+	}()
+	go func() {
+		defer wg.Done()
+		auditLogs, auditErr = s.store.ListAuditLogs(ctx, 60)
+	}()
+	if s.xrayMgr != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers, refreshXray)
+			latestXray = s.xrayMgr.GetLatestXrayReleaseAsync()
+		}()
+	}
+	wg.Wait()
+
+	if inboundsErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取 Inbound 列表失败")
 		return
 	}
 	if serverInbounds == nil {
 		serverInbounds = []db.ServerInbound{}
 	}
-
-	if s.xrayMgr != nil {
-		serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers, refreshXray)
-		latestXray = s.xrayMgr.GetLatestXrayReleaseAsync()
-	}
 	if serverRuntime == nil {
 		serverRuntime = map[int64]xray.ServerRuntimeInfo{}
 	}
-
-	nodes, err := s.store.ListNodes(ctx, false)
-	if err != nil {
+	if nodesErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取节点列表失败")
 		return
 	}
 	if nodes == nil {
 		nodes = []db.Node{}
 	}
-
-	users, err := s.store.ListUsersAdminView(ctx, month, tzOffset)
-	if err != nil {
+	if usersErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取用户列表失败")
 		return
 	}
@@ -177,32 +225,25 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	if users == nil {
 		users = []db.UserAdminView{}
 	}
-
-	globalTotals, err := s.store.GetGlobalTrafficTotals(ctx, today, month, tzOffset)
-	if err != nil {
+	if totalsErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取全局流量失败")
 		return
 	}
-	globalDaily, err := s.store.GetGlobalDailyTraffic(ctx, since30d, tzOffset)
-	if err != nil {
+	if dailyErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取全局每日流量失败")
 		return
 	}
 	if globalDaily == nil {
 		globalDaily = []db.DailyTrafficPoint{}
 	}
-
-	inboundTraffic, err := s.store.ListInboundTrafficSummary(ctx, today, month, tzOffset)
-	if err != nil {
+	if ibTrafficErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取入站流量失败")
 		return
 	}
 	if inboundTraffic == nil {
 		inboundTraffic = []db.InboundTrafficSummary{}
 	}
-
-	auditLogs, err := s.store.ListAuditLogs(ctx, 60)
-	if err != nil {
+	if auditErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取审计日志失败")
 		return
 	}

@@ -1,16 +1,42 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { KeyRound, LayoutDashboard, LogOut, Moon, Shield, ShieldCheck, Sun } from 'lucide-react'
-import { api, MeResponse } from './api/client'
+import { AlertTriangle, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
+import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { Dashboard } from './pages/Dashboard'
-import { KeysPage } from './pages/KeysPage'
 import { LIVE_STATUS_META, LiveStatus, useLiveFavicon } from './utils/favicon'
 
-const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })))
+const preloadKeysPage = () => import('./pages/KeysPage')
+const preloadAdminPage = () => import('./pages/AdminPage')
+
+const KeysPage = lazy(() => preloadKeysPage().then((m) => ({ default: m.KeysPage })))
+const AdminPage = lazy(() => preloadAdminPage().then((m) => ({ default: m.AdminPage })))
 
 type Tab = 'dashboard' | 'keys' | 'admin'
+type AdminSubTab = 'users' | 'nodes' | 'servers'
 type Theme = 'light' | 'dark'
+
+function parseHashRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
+  if (typeof window === 'undefined') {
+    return { tab: 'dashboard', adminSubTab: 'users' }
+  }
+  const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase()
+  if (raw === 'keys') {
+    return { tab: 'keys', adminSubTab: 'users' }
+  }
+  if (raw === 'admin' || raw.startsWith('admin/')) {
+    const sub = raw.split('/')[1]
+    const adminSubTab: AdminSubTab = sub === 'nodes' || sub === 'servers' ? sub : 'users'
+    return { tab: 'admin', adminSubTab }
+  }
+  return { tab: 'dashboard', adminSubTab: 'users' }
+}
+
+function buildHashRoute(tab: Tab, adminSubTab: AdminSubTab): string {
+  if (tab === 'keys') return '#keys'
+  if (tab === 'admin') return adminSubTab === 'users' ? '#admin' : `#admin/${adminSubTab}`
+  return '#dashboard'
+}
 
 function getInitialTheme(): Theme {
   if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
@@ -20,16 +46,23 @@ function getInitialTheme(): Theme {
 }
 
 export function App() {
+  const initialRoute = useRef(parseHashRoute()).current
   const [me, setMe] = useState<MeResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [tab, setTab] = useState<Tab>('dashboard')
+  const [sessionExpired, setSessionExpired] = useState(false)
+  const [tab, setTab] = useState<Tab>(initialRoute.tab)
+  const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>(initialRoute.adminSubTab)
+  const [adminMounted, setAdminMounted] = useState(false)
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [userStreamState, setUserStreamState] = useState<LiveStatus>('connecting')
   const [adminStreamState, setAdminStreamState] = useState<LiveStatus | null>(null)
+  const [adminStreamOwned, setAdminStreamOwned] = useState(true)
   const nextToastId = useRef(1)
   const removeTimers = useRef<Map<number, number>>(new Map())
+  const meRefreshTimerRef = useRef<number | null>(null)
+  const hasMeRef = useRef(false)
 
   // Global theme-matched confirmation dialog state
   const [confirmState, setConfirmState] = useState<{
@@ -122,30 +155,110 @@ export function App() {
         confirmResolveRef.current(false)
         confirmResolveRef.current = null
       }
+      if (meRefreshTimerRef.current !== null) {
+        window.clearTimeout(meRefreshTimerRef.current)
+        meRefreshTimerRef.current = null
+      }
     }
+  }, [])
+
+  const navigateTab = useCallback(
+    (nextTab: Tab, nextAdminSub?: AdminSubTab) => {
+      const targetSub = nextAdminSub ?? adminSubTab
+      setTab(nextTab)
+      if (nextAdminSub) {
+        setAdminSubTab(nextAdminSub)
+      }
+      const nextHash = buildHashRoute(nextTab, targetSub)
+      if (typeof window !== 'undefined' && window.location.hash !== nextHash) {
+        window.history.pushState(null, '', nextHash)
+      }
+    },
+    [adminSubTab],
+  )
+
+  const handleAdminSubTabChange = useCallback((nextSub: AdminSubTab) => {
+    setAdminSubTab(nextSub)
+    const nextHash = buildHashRoute('admin', nextSub)
+    if (typeof window !== 'undefined' && window.location.hash !== nextHash) {
+      window.history.pushState(null, '', nextHash)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHashRoute()
+      setTab(parsed.tab)
+      setAdminSubTab(parsed.adminSubTab)
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  useEffect(() => {
+    const onAuthExpired = () => {
+      setSessionExpired(true)
+    }
+    window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
   }, [])
 
   const loadMe = useCallback(async () => {
     try {
       const data = await api.getMe()
+      hasMeRef.current = true
       setMe(data)
       setLoadError(null)
+      setSessionExpired(false)
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : '加载失败')
+      if (isAuthExpiredError(e)) {
+        setSessionExpired(true)
+        if (!hasMeRef.current) {
+          setLoadError(e.message)
+        }
+      } else {
+        setLoadError(e instanceof Error ? e.message : '加载失败')
+      }
     } finally {
       setLoading(false)
     }
   }, [])
 
+  const scheduleMeRefresh = useCallback(() => {
+    if (meRefreshTimerRef.current !== null) return
+    meRefreshTimerRef.current = window.setTimeout(() => {
+      meRefreshTimerRef.current = null
+      void loadMe()
+    }, 250)
+  }, [loadMe])
+
   useEffect(() => {
     void loadMe()
   }, [loadMe])
+
+  const isAdmin = me?.user.role === 'admin'
+  useEffect(() => {
+    if (!me) return
+    if (isAdmin && tab === 'admin' && !adminMounted) {
+      setAdminMounted(true)
+    } else if (!isAdmin && tab === 'admin') {
+      setAdminMounted(false)
+      navigateTab('dashboard')
+    }
+  }, [me, isAdmin, tab, adminMounted, navigateTab])
+
+  // Converge admin sessions to a single multiplexed SSE stream (/api/admin/online/stream)
+  // once AdminPage is mounted and its live stream toggle is enabled.
+  const adminOwnsStream = Boolean(isAdmin && adminMounted && adminStreamOwned)
 
   // Real-time user SSE stream (/api/me/stream) with visibility pause/resume and debounced refresh.
   const userId = me?.user.id ?? 0
   useEffect(() => {
     if (!userId || typeof EventSource === 'undefined') {
       setUserStreamState(loadError ? 'disconnected' : 'connecting')
+      return
+    }
+    if (adminOwnsStream) {
       return
     }
 
@@ -194,6 +307,9 @@ export function App() {
         errorCount += 1
         if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
           setUserStreamState('disconnected')
+          if (errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
+            void api.getMe().catch(() => {})
+          }
         } else {
           setUserStreamState('reconnecting')
         }
@@ -239,15 +355,14 @@ export function App() {
       }
       closeStream()
     }
-  }, [userId, loadMe, loadError])
+  }, [userId, loadMe, loadError, adminOwnsStream])
 
-  const effectiveLiveStatus: LiveStatus = loadError
-    ? 'disconnected'
-    : tab === 'admin' && adminStreamState !== null
-      ? userStreamState === 'disconnected' && adminStreamState !== 'paused'
-        ? 'disconnected'
-        : adminStreamState
-      : userStreamState
+  const effectiveLiveStatus: LiveStatus =
+    sessionExpired || loadError
+      ? 'disconnected'
+      : adminOwnsStream || (tab === 'admin' && adminStreamState !== null)
+        ? (adminStreamState ?? 'connecting')
+        : userStreamState
 
   useLiveFavicon(effectiveLiveStatus)
   const liveMeta = LIVE_STATUS_META[effectiveLiveStatus]
@@ -333,14 +448,29 @@ export function App() {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="panel-card max-w-md p-6 text-center">
-          <Shield className="mx-auto h-8 w-8" style={{ color: 'var(--danger)' }} />
-          <h1 className="mt-3 text-base font-semibold">无法访问管理面板</h1>
-          <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-            {loadError || '未通过 Cloudflare Access 认证'}
+          <Shield className="mx-auto h-8 w-8" style={{ color: sessionExpired ? 'var(--warn)' : 'var(--danger)' }} />
+          <h1 className="mt-3 text-base font-semibold">
+            {sessionExpired ? '登录会话已过期' : '无法访问管理面板'}
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            {sessionExpired
+              ? 'Cloudflare Access 登录态已过期，点击下方按钮将自动触发 Passkey 或邮箱验证码重新认证。'
+              : loadError || '未通过 Cloudflare Access 认证'}
           </p>
-          <button type="button" onClick={() => void loadMe()} className="btn-secondary mt-4 px-4 py-2 text-xs">
-            重试
-          </button>
+          {sessionExpired ? (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="btn-primary mt-4 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重新验证身份
+            </button>
+          ) : (
+            <button type="button" onClick={() => void loadMe()} className="btn-secondary mt-4 px-4 py-2 text-xs">
+              重试
+            </button>
+          )}
         </div>
       </div>
     )
@@ -448,7 +578,7 @@ export function App() {
               <nav className="hidden items-center gap-1.5 md:flex">
                 <button
                   type="button"
-                  onClick={() => setTab('dashboard')}
+                  onClick={() => navigateTab('dashboard')}
                   style={navBtnStyle(tab === 'dashboard')}
                   className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
                 >
@@ -457,7 +587,9 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTab('keys')}
+                  onMouseEnter={() => void preloadKeysPage()}
+                  onFocus={() => void preloadKeysPage()}
+                  onClick={() => navigateTab('keys')}
                   style={navBtnStyle(tab === 'keys')}
                   className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
                 >
@@ -467,7 +599,9 @@ export function App() {
                 {me.user.role === 'admin' && (
                   <button
                     type="button"
-                    onClick={() => setTab('admin')}
+                    onMouseEnter={() => void preloadAdminPage()}
+                    onFocus={() => void preloadAdminPage()}
+                    onClick={() => navigateTab('admin')}
                     style={navBtnStyle(tab === 'admin')}
                     className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
                   >
@@ -524,7 +658,7 @@ export function App() {
           >
             <button
               type="button"
-              onClick={() => setTab('dashboard')}
+              onClick={() => navigateTab('dashboard')}
               style={navBtnStyle(tab === 'dashboard')}
               className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
             >
@@ -533,7 +667,8 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setTab('keys')}
+              onTouchStart={() => void preloadKeysPage()}
+              onClick={() => navigateTab('keys')}
               style={navBtnStyle(tab === 'keys')}
               className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
             >
@@ -543,7 +678,8 @@ export function App() {
             {me.user.role === 'admin' && (
               <button
                 type="button"
-                onClick={() => setTab('admin')}
+                onTouchStart={() => void preloadAdminPage()}
+                onClick={() => navigateTab('admin')}
                 style={navBtnStyle(tab === 'admin')}
                 className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
               >
@@ -555,48 +691,100 @@ export function App() {
         </div>
       </header>
 
+      {sessionExpired && (
+        <div className="mx-auto max-w-6xl px-3 pt-4 sm:px-4">
+          <div
+            className="flex flex-col gap-3 rounded-xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
+            style={{
+              backgroundColor: 'var(--warn-soft)',
+              border: '1px solid var(--warn-border)',
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--warn)' }} />
+              <div className="text-xs">
+                <p className="font-semibold" style={{ color: 'var(--warn)' }}>
+                  Cloudflare Access 登录会话已过期
+                </p>
+                <p className="mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  点击右侧按钮刷新页面，即可自动触发 Passkey 或邮箱验证码无缝恢复会话。
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="btn-primary inline-flex w-full shrink-0 items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:w-auto"
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+              立即重新验证
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
         {tab === 'dashboard' && (
           <Dashboard
             me={me}
             onRefresh={loadMe}
-            onGoKeys={() => setTab('keys')}
+            onGoKeys={() => navigateTab('keys')}
             onNotice={showNotice}
             onConfirm={confirm}
           />
         )}
         {tab === 'keys' && (
-          <KeysPage
-            me={me}
-            onRefresh={loadMe}
-            onNotice={showNotice}
-            onConfirm={confirm}
-            onLogoutForPasskey={() => void handleLogout(true)}
-          />
-        )}
-        {tab === 'admin' && me.user.role === 'admin' && (
           <Suspense
             fallback={
-              <div className="space-y-4">
-                <div className="skeleton h-10 w-64" />
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                  <div className="skeleton col-span-2 h-24 sm:col-span-1" />
-                  <div className="skeleton h-24" />
-                  <div className="skeleton h-24" />
-                  <div className="skeleton h-24" />
-                  <div className="skeleton h-24" />
+              <div className="grid gap-6 lg:grid-cols-5">
+                <div className="space-y-4 lg:col-span-3">
+                  <div className="skeleton h-48 w-full" />
+                  <div className="skeleton h-40 w-full" />
                 </div>
-                <div className="skeleton h-56 w-full" />
+                <div className="space-y-4 lg:col-span-2">
+                  <div className="skeleton h-64 w-full" />
+                </div>
               </div>
             }
           >
-            <AdminPage
-              currentUserId={me.user.id}
+            <KeysPage
+              me={me}
+              onRefresh={loadMe}
               onNotice={showNotice}
               onConfirm={confirm}
-              onStreamStateChange={setAdminStreamState}
+              onLogoutForPasskey={() => void handleLogout(true)}
             />
           </Suspense>
+        )}
+        {isAdmin && adminMounted && (
+          <div className={tab === 'admin' ? '' : 'hidden'}>
+            <Suspense
+              fallback={
+                <div className="space-y-4">
+                  <div className="skeleton h-10 w-64" />
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                    <div className="skeleton col-span-2 h-24 sm:col-span-1" />
+                    <div className="skeleton h-24" />
+                    <div className="skeleton h-24" />
+                    <div className="skeleton h-24" />
+                    <div className="skeleton h-24" />
+                  </div>
+                  <div className="skeleton h-56 w-full" />
+                </div>
+              }
+            >
+              <AdminPage
+                currentUserId={me.user.id}
+                subTab={adminSubTab}
+                onSubTabChange={handleAdminSubTabChange}
+                onNotice={showNotice}
+                onConfirm={confirm}
+                onStreamStateChange={setAdminStreamState}
+                onStreamOwnedChange={setAdminStreamOwned}
+                onUserRefresh={scheduleMeRefresh}
+              />
+            </Suspense>
+          </div>
         )}
       </main>
 

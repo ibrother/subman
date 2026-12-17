@@ -9,6 +9,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   Server,
   Shield,
   Trash2,
@@ -40,23 +41,51 @@ import { CopyButton } from '../components/CopyButton'
 import { TrafficChart } from '../components/TrafficChart'
 import { LiveStatus } from '../utils/favicon'
 
+export type AdminSubTab = 'users' | 'nodes' | 'servers'
+
 interface Props {
   currentUserId: number
+  subTab?: AdminSubTab
+  onSubTabChange?: (next: AdminSubTab) => void
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
   onStreamStateChange?: (state: LiveStatus | null) => void
+  onStreamOwnedChange?: (owned: boolean) => void
+  onUserRefresh?: () => void
 }
 
-type AdminSubTab = 'users' | 'nodes' | 'servers'
+type UserStatusFilter = 'all' | 'online' | 'offline' | 'disabled'
 
-export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateChange }: Props) {
+export function AdminPage({
+  currentUserId,
+  subTab: controlledSubTab,
+  onSubTabChange,
+  onNotice,
+  onConfirm,
+  onStreamStateChange,
+  onStreamOwnedChange,
+  onUserRefresh,
+}: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null)
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
   const [loadingOnline, setLoadingOnline] = useState(false)
   const [autoRefreshOnline, setAutoRefreshOnline] = useState(true)
   const [streamState, setStreamState] = useState<LiveStatus>('connecting')
   const [loading, setLoading] = useState(true)
-  const [subTab, setSubTab] = useState<AdminSubTab>('users')
+  const [internalSubTab, setInternalSubTab] = useState<AdminSubTab>('users')
+  const subTab = controlledSubTab ?? internalSubTab
+  const setSubTab = useCallback(
+    (next: AdminSubTab) => {
+      if (onSubTabChange) {
+        onSubTabChange(next)
+      } else {
+        setInternalSubTab(next)
+      }
+    },
+    [onSubTabChange],
+  )
+  const [userSearch, setUserSearch] = useState('')
+  const [userStatusFilter, setUserStatusFilter] = useState<UserStatusFilter>('all')
   const [syncing, setSyncing] = useState(false)
   const [selectedRefPreset, setSelectedRefPreset] = useState<string>('vless-reality-vision')
 
@@ -142,7 +171,9 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
   }, [])
 
   useEffect(() => {
-    void loadOverview({ refreshXray: true })
+    // Use cached Xray runtime state on initial open so AdminPage renders in <10ms;
+    // manual sync still forces a live probe.
+    void loadOverview({ refreshXray: false })
   }, [loadOverview])
 
   // Multiplexed real-time Admin SSE stream (online status + sync/traffic/audit refresh events)
@@ -214,12 +245,16 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
           // Ignore malformed metadata; still refresh overview
         }
         scheduleOverviewRefresh()
+        onUserRefresh?.()
       })
       source.onerror = () => {
         if (disposed) return
         errorCount += 1
         if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
           setStreamState('disconnected')
+          if (errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
+            void api.getAdminOnline().catch(() => {})
+          }
         } else {
           setStreamState('reconnecting')
         }
@@ -266,17 +301,22 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
       }
       closeStream()
     }
-  }, [autoRefreshOnline, loadOnline, loadOverview, onNotice])
+  }, [autoRefreshOnline, loadOnline, loadOverview, onNotice, onUserRefresh])
 
   useEffect(() => {
     onStreamStateChange?.(streamState)
   }, [streamState, onStreamStateChange])
 
   useEffect(() => {
+    onStreamOwnedChange?.(autoRefreshOnline)
+  }, [autoRefreshOnline, onStreamOwnedChange])
+
+  useEffect(() => {
     return () => {
       onStreamStateChange?.(null)
+      onStreamOwnedChange?.(false)
     }
-  }, [onStreamStateChange])
+  }, [onStreamStateChange, onStreamOwnedChange])
 
   const handleSyncNow = async () => {
     setSyncing(true)
@@ -291,7 +331,7 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
         const removed = res.sync_report.results.reduce((s, r) => s + r.removed, 0)
         onNotice(`Xray 同步与流量采集完成（+${added} / ~${updated} / -${removed}）`, 'ok')
       }
-      await loadOverview({ refreshXray: false })
+      await loadOverview({ refreshXray: true })
       await loadOnline()
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '同步失败', 'err')
@@ -315,6 +355,17 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [managingUser, savingUserInbounds, closeUserInboundsModal])
+
+  useEffect(() => {
+    if (editingFlowInboundId === null) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEditingFlowInboundId(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [editingFlowInboundId])
 
   const openCreateNode = (preset?: NodePreset) => {
     const chosen = preset ?? data?.node_presets[0]
@@ -794,6 +845,39 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
     () => (data?.users ?? []).filter((u) => u.enabled).length,
     [data?.users],
   )
+  const userFilterCounts = useMemo(() => {
+    const allUsers = data?.users ?? []
+    let onlineCount = 0
+    let offlineCount = 0
+    let disabledCount = 0
+    for (const u of allUsers) {
+      if (!u.enabled) {
+        disabledCount += 1
+      } else if ((onlineByUserId.get(u.id)?.online_count ?? 0) > 0) {
+        onlineCount += 1
+      } else {
+        offlineCount += 1
+      }
+    }
+    return { all: allUsers.length, online: onlineCount, offline: offlineCount, disabled: disabledCount }
+  }, [data?.users, onlineByUserId])
+  const filteredUsers = useMemo(() => {
+    const allUsers = data?.users ?? []
+    const q = userSearch.trim().toLowerCase()
+    return allUsers.filter((u) => {
+      if (userStatusFilter === 'disabled' && u.enabled) return false
+      if (userStatusFilter === 'online' && (!u.enabled || (onlineByUserId.get(u.id)?.online_count ?? 0) === 0)) {
+        return false
+      }
+      if (userStatusFilter === 'offline' && (!u.enabled || (onlineByUserId.get(u.id)?.online_count ?? 0) > 0)) {
+        return false
+      }
+      if (q && !u.email.toLowerCase().includes(q) && !u.xray_uuid.toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [data?.users, userSearch, userStatusFilter, onlineByUserId])
 
   if (loading || !data) {
     return (
@@ -999,13 +1083,107 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
           />
 
           <div className="panel-card overflow-hidden">
-            <div className="border-b px-4 py-3.5 sm:px-5" style={{ borderColor: 'var(--border)' }}>
-              <h3 className="text-sm font-semibold">全部用户管理</h3>
+            <div
+              className="flex flex-col gap-3 border-b px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold">全部用户管理</h3>
+                {(userSearch.trim() !== '' || userStatusFilter !== 'all') && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--accent-soft)',
+                      color: 'var(--accent-text)',
+                    }}
+                  >
+                    已筛选 {filteredUsers.length} / {data.users.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                <div className="relative w-full sm:w-56">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2"
+                    style={{ color: 'var(--text-muted)' }}
+                  />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="搜索邮箱或 UUID..."
+                    className="panel-input w-full py-1.5 pr-7 pl-8 text-xs"
+                  />
+                  {userSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setUserSearch('')}
+                      aria-label="清空搜索"
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 transition hover:opacity-80"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `全部 ${userFilterCounts.all}` },
+                      { id: 'online', label: `在线 ${userFilterCounts.online}` },
+                      { id: 'offline', label: `离线 ${userFilterCounts.offline}` },
+                      { id: 'disabled', label: `已禁用 ${userFilterCounts.disabled}` },
+                    ] as const
+                  ).map((item) => {
+                    const active = userStatusFilter === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setUserStatusFilter(item.id)}
+                        className="rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: 'var(--accent-soft)',
+                                border: '1px solid var(--accent-border)',
+                                color: 'var(--accent-text)',
+                              }
+                            : {
+                                backgroundColor: 'var(--surface-subtle)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--text-muted)',
+                              }
+                        }
+                      >
+                        {item.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Mobile & Tablet Cards (< lg) */}
             <div className="divide-y lg:hidden" style={{ borderColor: 'var(--border)' }}>
-              {data.users.map((u) => {
+              {filteredUsers.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <p>没有符合筛选条件的用户</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserSearch('')
+                      setUserStatusFilter('all')
+                    }}
+                    className="btn-secondary mt-3 px-3 py-1.5 text-xs"
+                  >
+                    重置筛选
+                  </button>
+                </div>
+              ) : (
+                filteredUsers.map((u) => {
                 const protectedAdmin = u.is_seed_admin || u.id === currentUserId
                 const ou = onlineByUserId.get(u.id)
                 return (
@@ -1146,7 +1324,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
                     </div>
                   </div>
                 )
-              })}
+              })
+              )}
             </div>
 
             {/* Desktop Table (>= lg) */}
@@ -1165,7 +1344,24 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
                   </tr>
                 </thead>
                 <tbody>
-                  {data.users.map((u) => {
+                  {filteredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                        <span>没有符合筛选条件的用户</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserSearch('')
+                            setUserStatusFilter('all')
+                          }}
+                          className="btn-secondary ml-3 px-2.5 py-1 text-xs"
+                        >
+                          重置筛选
+                        </button>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredUsers.map((u) => {
                     const protectedAdmin = u.is_seed_admin || u.id === currentUserId
                     const ou = onlineByUserId.get(u.id)
                     return (
@@ -1296,7 +1492,8 @@ export function AdminPage({ currentUserId, onNotice, onConfirm, onStreamStateCha
                         </td>
                       </tr>
                     )
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>

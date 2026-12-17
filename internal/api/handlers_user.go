@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"subman/internal/crypto"
@@ -20,34 +21,61 @@ type publicNodeInfo struct {
 }
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
-	user := userFromContext(r.Context())
-	keys, err := s.store.ListUserPublicKeys(r.Context(), user.ID)
-	if err != nil {
+	ctx := r.Context()
+	user := userFromContext(ctx)
+	tzOffset := parseTZOffsetMinutes(r)
+	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
+
+	var (
+		keys      []db.UserPublicKey
+		keysErr   error
+		totals    db.TrafficTotals
+		totalsErr error
+		daily     []db.DailyTrafficPoint
+		dailyErr  error
+		nodes     []db.Node
+		nodesErr  error
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		keys, keysErr = s.store.ListUserPublicKeys(ctx, user.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		totals, totalsErr = s.store.GetUserTrafficTotals(ctx, user.ID, today, month, tzOffset)
+	}()
+	go func() {
+		defer wg.Done()
+		daily, dailyErr = s.store.GetUserDailyTraffic(ctx, user.ID, since30d, tzOffset)
+	}()
+	go func() {
+		defer wg.Done()
+		nodes, nodesErr = s.store.ListAccessibleNodesForUser(ctx, user.ID)
+	}()
+	wg.Wait()
+
+	if keysErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取公钥列表失败")
 		return
 	}
 	if keys == nil {
 		keys = []db.UserPublicKey{}
 	}
-
-	tzOffset := parseTZOffsetMinutes(r)
-	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
-	totals, err := s.store.GetUserTrafficTotals(r.Context(), user.ID, today, month, tzOffset)
-	if err != nil {
+	if totalsErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取流量汇总失败")
 		return
 	}
-	daily, err := s.store.GetUserDailyTraffic(r.Context(), user.ID, since30d, tzOffset)
-	if err != nil {
+	if dailyErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取每日流量失败")
 		return
 	}
 	if daily == nil {
 		daily = []db.DailyTrafficPoint{}
 	}
-
-	nodes, err := s.store.ListAccessibleNodesForUser(r.Context(), user.ID)
-	if err != nil {
+	if nodesErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取可用节点失败")
 		return
 	}

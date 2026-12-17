@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, KeyRound, RefreshCw, Server, ShieldCheck } from 'lucide-react'
 import { api, formatBytes, getBrowserTimezone, MeResponse } from '../api/client'
 import { CodeBlock } from '../components/CodeBlock'
@@ -17,6 +17,19 @@ interface Props {
 export function Dashboard({ me, onRefresh, onGoKeys, onNotice, onConfirm }: Props) {
   const [resettingUUID, setResettingUUID] = useState(false)
   const [resettingToken, setResettingToken] = useState(false)
+  const [cooldownSec, setCooldownSec] = useState(me.uuid_reset_cooldown_remaining_sec)
+
+  useEffect(() => {
+    setCooldownSec(me.uuid_reset_cooldown_remaining_sec)
+  }, [me.uuid_reset_cooldown_remaining_sec, me.user.uuid_reset_at])
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return
+    const timer = window.setInterval(() => {
+      setCooldownSec((prev) => (prev > 1 ? prev - 1 : 0))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [cooldownSec > 0])
 
   const handleResetUUID = async () => {
     const ok = await onConfirm({
@@ -172,14 +185,14 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice, onConfirm }: Prop
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              {me.uuid_reset_cooldown_remaining_sec > 0
-                ? `冷却中：${me.uuid_reset_cooldown_remaining_sec} 秒后可再次重置`
+            <span className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              {cooldownSec > 0
+                ? `冷却中：${cooldownSec} 秒后可再次重置`
                 : '怀疑泄露时可随时自助重置'}
             </span>
             <button
               type="button"
-              disabled={resettingUUID || me.uuid_reset_cooldown_remaining_sec > 0}
+              disabled={resettingUUID || cooldownSec > 0}
               onClick={handleResetUUID}
               className="btn-danger inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             >

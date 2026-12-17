@@ -482,3 +482,73 @@ func TestGetOrProvisionUserThrottlesLoginWrite(t *testing.T) {
 		t.Fatalf("expected immediate seed admin promotion, got u3=%+v err=%v", u3, err)
 	}
 }
+
+func TestOpenFileBackedSQLitePragmas(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "tuned.db"))
+	if err != nil {
+		t.Fatalf("open file-backed store: %v", err)
+	}
+	defer st.Close()
+
+	var cacheSize int
+	if err := st.db.QueryRow(`PRAGMA cache_size;`).Scan(&cacheSize); err != nil {
+		t.Fatalf("read writer cache_size: %v", err)
+	}
+	if cacheSize != -32768 {
+		t.Fatalf("expected writer cache_size=-32768, got %d", cacheSize)
+	}
+
+	var readerCacheSize int
+	if err := st.readDB.QueryRow(`PRAGMA cache_size;`).Scan(&readerCacheSize); err != nil {
+		t.Fatalf("read reader cache_size: %v", err)
+	}
+	if readerCacheSize != -8192 {
+		t.Fatalf("expected reader cache_size=-8192, got %d", readerCacheSize)
+	}
+
+	var tempStore int
+	if err := st.readDB.QueryRow(`PRAGMA temp_store;`).Scan(&tempStore); err != nil {
+		t.Fatalf("read reader temp_store: %v", err)
+	}
+	if tempStore != 2 {
+		t.Fatalf("expected reader temp_store=2 (MEMORY), got %d", tempStore)
+	}
+
+	var queryOnly int
+	if err := st.readDB.QueryRow(`PRAGMA query_only;`).Scan(&queryOnly); err != nil {
+		t.Fatalf("read reader query_only: %v", err)
+	}
+	if queryOnly != 1 {
+		t.Fatalf("expected reader query_only=1, got %d", queryOnly)
+	}
+}
+
+func TestGetOrCreateSecretPersistsAcrossReopen(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "secrets.db")
+
+	st1, err := Open(dbFile)
+	if err != nil {
+		t.Fatalf("open store 1: %v", err)
+	}
+	k1, err := st1.GetOrCreateSecret(ctx, "sub_etag_hmac_key", 32)
+	if err != nil || len(k1) != 32 {
+		t.Fatalf("create secret: len=%d err=%v", len(k1), err)
+	}
+	kOther, err := st1.GetOrCreateSecret(ctx, "other_key", 32)
+	if err != nil || string(kOther) == string(k1) {
+		t.Fatalf("expected distinct secret for distinct key name")
+	}
+	_ = st1.Close()
+
+	st2, err := Open(dbFile)
+	if err != nil {
+		t.Fatalf("open store 2: %v", err)
+	}
+	defer st2.Close()
+
+	k2, err := st2.GetOrCreateSecret(ctx, "sub_etag_hmac_key", 32)
+	if err != nil || string(k2) != string(k1) {
+		t.Fatalf("expected persisted secret to match across reopen")
+	}
+}

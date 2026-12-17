@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ type Server struct {
 	subVerifier *auth.Verifier
 	onlineHub   *onlineHub
 	events      *eventBus
+	subETagKey  []byte
 	webFS       fs.FS
 	build       BuildInfo
 	logger      *slog.Logger
@@ -88,6 +90,18 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 			},
 		)
 	}
+	var subETagKey []byte
+	if store != nil {
+		if k, err := store.GetOrCreateSecret(context.Background(), "sub_etag_hmac_key", 32); err == nil {
+			subETagKey = k
+		} else {
+			logger.Warn("load persisted sub etag hmac key failed, using ephemeral key", "err", err)
+		}
+	}
+	if len(subETagKey) == 0 {
+		subETagKey = make([]byte, 32)
+		_, _ = rand.Read(subETagKey)
+	}
 	return &Server{
 		cfg:         cfg,
 		store:       store,
@@ -96,6 +110,7 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		subVerifier: subVerifier,
 		onlineHub:   newOnlineHub(fetchOnline, onlinePollInterval),
 		events:      events,
+		subETagKey:  subETagKey,
 		webFS:       webFS,
 		build:       build,
 		logger:      logger,

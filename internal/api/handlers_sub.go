@@ -57,6 +57,15 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	etag := sub.ComputeSubscriptionETag(s.subETagKey, user.ID, user.SubToken, user.XrayUUID, pubStrings, nodes)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-store")
+
+	if sub.IfNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
 	ciphertext, err := sub.GenerateEncryptedSubscription(nodes, user.XrayUUID, pubStrings)
 	if err != nil {
 		s.logger.Error("generate encrypted subscription", "user_id", user.ID, "err", err)
@@ -65,7 +74,6 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(ciphertext)
 }

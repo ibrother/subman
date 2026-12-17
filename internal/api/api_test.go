@@ -689,3 +689,90 @@ func TestAdminDeleteUserAndProtection(t *testing.T) {
 		t.Fatalf("expected 404 deleting already-deleted user, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSubscriptionETag304AndInvalidation(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Provision user + bind PQ key + enable server/inbound/node.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/me: %d %s", rec.Code, rec.Body.String())
+	}
+	var meResp struct {
+		User   db.User `json:"user"`
+		SubURL string  `json:"sub_url"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &meResp)
+
+	pq1, _ := age.GenerateHybridIdentity()
+	keyReq := httptest.NewRequest(http.MethodPost, "/api/me/keys", strings.NewReader(`{"label":"dev1","public_key":"`+pq1.Recipient().String()+`"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, keyReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add key: %d %s", rec.Code, rec.Body.String())
+	}
+
+	subPath := strings.TrimPrefix(meResp.SubURL, "https://panel.example.com")
+
+	// 1. First fetch returns 200 with ETag & strict Cache-Control: no-store.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, subPath, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first GET sub: %d %s", rec.Code, rec.Body.String())
+	}
+	etag1 := rec.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatalf("expected non-empty ETag header")
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control no-store, got %q", cc)
+	}
+
+	// 2. Conditional GET with matching If-None-Match returns 304 and empty body.
+	condReq := httptest.NewRequest(http.MethodGet, subPath, nil)
+	condReq.Header.Set("If-None-Match", etag1)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, condReq)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("expected empty body on 304, got %d bytes", rec.Body.Len())
+	}
+	if rec.Header().Get("ETag") != etag1 {
+		t.Fatalf("expected matching ETag on 304, got %q", rec.Header().Get("ETag"))
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control no-store on 304, got %q", cc)
+	}
+
+	// 2.5. Re-creating Server on the same DB preserves the persisted HMAC key -> ETag still hits 304.
+	srv2 := NewServer(srv.cfg, st, nil, nil, BuildInfo{Version: "test"}, nil)
+	t.Cleanup(srv2.Close)
+	condReqRestart := httptest.NewRequest(http.MethodGet, subPath, nil)
+	condReqRestart.Header.Set("If-None-Match", etag1)
+	rec = httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(rec, condReqRestart)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 across server restart with persisted HMAC key, got %d", rec.Code)
+	}
+
+	// 3. Updating user UUID invalidates the old ETag -> returns 200 with a new ETag.
+	if _, err := st.UpdateUserUUID(ctx, meResp.User.ID, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", false); err != nil {
+		t.Fatalf("update uuid: %v", err)
+	}
+	condReq2 := httptest.NewRequest(http.MethodGet, subPath, nil)
+	condReq2.Header.Set("If-None-Match", etag1)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, condReq2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after UUID change, got %d", rec.Code)
+	}
+	etag2 := rec.Header().Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected new ETag after UUID change, old=%s new=%s", etag1, etag2)
+	}
+}

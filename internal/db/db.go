@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -33,9 +34,10 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
+	fileBacked := dbPath != ":memory:" && !strings.Contains(dbPath, ":memory:")
 	dsn := dbPath
-	if dsn != ":memory:" && !strings.Contains(dsn, "?") {
-		dsn += "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
+	if fileBacked && !strings.Contains(dsn, "?") {
+		dsn += "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32768)&_pragma=mmap_size(268435456)"
 	}
 
 	sqlDB, err := sql.Open("sqlite", dsn)
@@ -51,6 +53,11 @@ func Open(dbPath string) (*Store, error) {
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA foreign_keys=ON;",
 		"PRAGMA busy_timeout=5000;",
+		"PRAGMA temp_store=MEMORY;",
+		"PRAGMA cache_size=-32768;",
+	}
+	if fileBacked {
+		pragmas = append(pragmas, "PRAGMA mmap_size=268435456;")
 	}
 	for _, p := range pragmas {
 		if _, err := sqlDB.Exec(p); err != nil {
@@ -67,19 +74,21 @@ func Open(dbPath string) (*Store, error) {
 
 	// For file-backed SQLite in WAL mode, open a dedicated multi-connection read-only pool
 	// so concurrent readers never queue behind the single writer connection.
-	if dbPath != ":memory:" && !strings.Contains(dbPath, ":memory:") {
+	if fileBacked {
 		sep := "?"
 		if strings.Contains(dbPath, "?") {
 			sep = "&"
 		}
-		readDSN := dbPath + sep + "_pragma=query_only(ON)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
+		readDSN := dbPath + sep + "_pragma=query_only(ON)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8192)&_pragma=mmap_size(268435456)"
 		readDB, err := sql.Open("sqlite", readDSN)
 		if err != nil {
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("open sqlite reader: %w", err)
 		}
-		readDB.SetMaxOpenConns(4)
-		readDB.SetMaxIdleConns(4)
+		readConns := min(max(runtime.NumCPU(), 4), 16)
+		readDB.SetMaxOpenConns(readConns)
+		readDB.SetMaxIdleConns(min(4, readConns))
+		readDB.SetConnMaxIdleTime(5 * time.Minute)
 		if err := readDB.Ping(); err != nil {
 			_ = readDB.Close()
 			_ = sqlDB.Close()

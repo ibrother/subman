@@ -12,43 +12,58 @@ description: |
   Mihomo proxy-provider subscriptions behind Cloudflare Access.
 homepage: "https://github.com/ibrother/subman"
 license: "MIT"
+mtime: "${BUILD_DATE}"
 
 contents:
   - src: "${BIN_PATH}"
     dst: "/usr/bin/subman"
     file_info:
       mode: 0755
+      owner: root
+      group: root
 
   - src: "deploy/systemd/subman.service"
     dst: "/usr/lib/systemd/system/subman.service"
     file_info:
       mode: 0644
+      owner: root
+      group: root
 
   - src: "deploy/config.example.yaml"
     dst: "/etc/subman/config.yaml"
     type: "config|noreplace"
     file_info:
       mode: 0640
+      owner: root
+      group: root
 
   - src: "deploy/systemd/xray-resync-hook.sh"
     dst: "/usr/share/subman/xray-resync-hook.sh"
     file_info:
       mode: 0755
+      owner: root
+      group: root
 
   - src: "deploy/systemd/xray-resync-dropin.conf"
     dst: "/usr/share/subman/xray-resync-dropin.conf"
     file_info:
       mode: 0644
+      owner: root
+      group: root
 
   - dst: "/etc/subman"
     type: "dir"
     file_info:
       mode: 0750
+      owner: root
+      group: root
 
   - dst: "/var/lib/subman"
     type: "dir"
     file_info:
       mode: 0750
+      owner: root
+      group: root
 
 scripts:
   postinstall: "packaging/scripts/postinstall.sh"

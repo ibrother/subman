@@ -104,12 +104,15 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           COMMIT="${GITHUB_SHA::7}"
-          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          BUILD_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+          echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$GITHUB_ENV"
           LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}"
 
           mkdir -p "dist/bin/linux_${{ matrix.goarch }}"
           CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" \
-            go build -trimpath -ldflags="${LDFLAGS}" \
+            go build -trimpath -buildvcs=false -mod=readonly -ldflags="${LDFLAGS}" \
             -o "dist/bin/linux_${{ matrix.goarch }}/subman" ./cmd/subman
 
           if [[ "${{ matrix.goarch }}" == "amd64" ]]; then
@@ -131,7 +134,7 @@ jobs:
           printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}"
           chmod 600 "${KEY_FILE}"
 
-          # 1. Tarball
+          # 1. Reproducible tarball (fixed mtime, sorted entries, numeric root owner, no gzip header mtime)
           stage="${RUNNER_TEMP}/tar_${GOARCH}"
           mkdir -p "${stage}"
           install -m 0755 "${BIN_PATH}" "${stage}/subman"
@@ -141,15 +144,27 @@ jobs:
           install -m 0644 deploy/systemd/xray-resync-dropin.conf "${stage}/xray-resync-dropin.conf"
           install -m 0644 README.md "${stage}/README.md"
           install -m 0644 LICENSE "${stage}/LICENSE"
-          tar -C "${stage}" -czf "dist/out/subman_${VERSION}_linux_${GOARCH}.tar.gz" .
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -C "${stage}" -cf - . | gzip -n -9 > "dist/out/subman_${VERSION}_linux_${GOARCH}.tar.gz"
 
-          # 2. Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 .deb packages (in parallel)
+          # Normalize input file mtimes to SOURCE_DATE_EPOCH so .deb (and .rpm payload) builds are bit-for-bit reproducible
+          touch -d "@${SOURCE_DATE_EPOCH}" \
+            "${BIN_PATH}" \
+            deploy/config.example.yaml \
+            deploy/systemd/subman.service \
+            deploy/systemd/xray-resync-hook.sh \
+            deploy/systemd/xray-resync-dropin.conf \
+            packaging/scripts/postinstall.sh \
+            packaging/scripts/preremove.sh \
+            packaging/scripts/postremove.sh
+
+          # 2. Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 reproducible .deb packages (in parallel)
           pids=()
           for distro in deb13 ubuntu24.04 ubuntu26.04; do
             (
               cfg="${RUNNER_TEMP}/nfpm_${distro}_${GOARCH}.yaml"
-              NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1+${distro}" BIN_PATH="${BIN_PATH}" GPG_KEY_FILE="${KEY_FILE}" \
-                envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
+              NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1+${distro}" BIN_PATH="${BIN_PATH}" BUILD_DATE="${BUILD_DATE}" GPG_KEY_FILE="${KEY_FILE}" \
+                envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $BUILD_DATE $GPG_KEY_FILE' \
                 < packaging/nfpm.yaml.tmpl > "${cfg}"
               nfpm package --config "${cfg}" --packager deb \
                 --target "dist/out/subman_${VERSION}-1+${distro}_${GOARCH}.deb"
@@ -160,8 +175,8 @@ jobs:
           # 3. Fedora 45 signed .rpm package (in parallel with .deb builds)
           (
             cfg="${RUNNER_TEMP}/nfpm_fc${FEDORA_VER}_${GOARCH}.yaml"
-            NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1.fc${FEDORA_VER}" BIN_PATH="${BIN_PATH}" GPG_KEY_FILE="${KEY_FILE}" \
-              envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $GPG_KEY_FILE' \
+            NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1.fc${FEDORA_VER}" BIN_PATH="${BIN_PATH}" BUILD_DATE="${BUILD_DATE}" GPG_KEY_FILE="${KEY_FILE}" \
+              envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $BIN_PATH $BUILD_DATE $GPG_KEY_FILE' \
               < packaging/nfpm.yaml.tmpl > "${cfg}"
             nfpm package --config "${cfg}" --packager rpm \
               --target "dist/out/subman-${VERSION}-1.fc${FEDORA_VER}.${RPM_ARCH}.rpm"
@@ -184,13 +199,15 @@ jobs:
           path: dist/out/*
           retention-days: 1
 
-  # Stage 3: Sign APT/RPM repos, prune to latest 2 versions, push gh-pages & create GitHub Release in parallel
+  # Stage 3: Sign APT/RPM repos & checksums, generate SLSA Provenance, push gh-pages & create GitHub Release
   publish:
     name: Publish gh-pages Repos & GitHub Release
     needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -250,9 +267,27 @@ jobs:
 
           (
             cd dist/release
-            sha256sum subman_* subman-* > SHA256SUMS.txt
+            LC_ALL=C sha256sum subman_* subman-* | sort -k2 > SHA256SUMS.txt
           )
+
+          sign_detached() {
+            local src="$1"
+            local dst="$2"
+            local args=(--batch --yes --pinentry-mode loopback --digest-algo SHA256 --local-user "${KEY_ID}" --armor --detach-sign)
+            if [[ -n "${GPG_PASSPHRASE}" ]]; then
+              printf '%s' "${GPG_PASSPHRASE}" | gpg "${args[@]}" --passphrase-fd 0 --output "${dst}" "${src}"
+            else
+              gpg "${args[@]}" --output "${dst}" "${src}"
+            fi
+          }
+          sign_detached dist/release/SHA256SUMS.txt dist/release/SHA256SUMS.txt.asc
+          sign_detached dist/release/install.sh dist/release/install.sh.asc
           ls -lh dist/release
+
+      - name: Attest build provenance (SLSA Level 3)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/release/SHA256SUMS.txt
 
       - name: Prepare existing gh-pages & update signed repos (keep latest 2 versions)
         env:
@@ -277,6 +312,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.gpg.outputs.version }}
           PAGES: ${{ steps.gpg.outputs.pages_base_url }}
         run: |
           cat > "${RUNNER_TEMP}/release_notes.md" <<EOF
@@ -292,10 +328,20 @@ jobs:
           curl -fsSL ${PAGES}/install.sh | sudo bash -s -- --method tar
           \`\`\`
 
-          ### 软件源与 GPG 公钥
+          ### 软件源、GPG 公钥与供应链验真（SLSA Level 3 + GPG）
           - 在线源首页：${PAGES}/
           - GPG 公钥（ASCII Armor）：${PAGES}/gpg.asc
+          - 校验文件与安装脚本签名：\`SHA256SUMS.txt.asc\` · \`install.sh.asc\`
           - APT / DNF / Tar 源自动保留最近 **${KEEP_VERSIONS}** 个版本。
+
+          \`\`\`bash
+          # 1. 验证 GitHub SLSA Level 3 构建溯源（无需本地导入 GPG 密钥即可确认来自官方构建）
+          gh attestation verify subman_${VERSION}_linux_amd64.tar.gz --repo ${GITHUB_REPOSITORY}
+
+          # 2. 验证 GPG 分离签名与 SHA-256 校验和
+          curl -fsSL ${PAGES}/gpg.asc | gpg --import
+          gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt && sha256sum -c --ignore-missing SHA256SUMS.txt
+          \`\`\`
           EOF
 
           # Job A: Push orphan gh-pages commit

@@ -71,7 +71,7 @@ prune_by_version() {
       fi
     done
     if [[ -n "${checksum_prefix}" ]]; then
-      rm -f "${dir}/${checksum_prefix}${ver}.txt"
+      rm -f "${dir}/${checksum_prefix}${ver}.txt" "${dir}/${checksum_prefix}${ver}.txt.asc"
     fi
   done
 }
@@ -88,8 +88,9 @@ mkdir -p "${GH_PAGES_DIR}/tar"
 cp -f "${DIST_DIR}"/subman_"${VERSION}"_linux_*.tar.gz "${GH_PAGES_DIR}/tar/"
 (
   cd "${GH_PAGES_DIR}/tar"
-  sha256sum subman_"${VERSION}"_linux_*.tar.gz > "SHA256SUMS-${VERSION}.txt"
+  LC_ALL=C sha256sum subman_"${VERSION}"_linux_*.tar.gz | sort -k2 > "SHA256SUMS-${VERSION}.txt"
 )
+gpg_sign detach "${GH_PAGES_DIR}/tar/SHA256SUMS-${VERSION}.txt" "${GH_PAGES_DIR}/tar/SHA256SUMS-${VERSION}.txt.asc"
 prune_by_version "${GH_PAGES_DIR}/tar" 'subman_*_linux_*.tar.gz' 's/^subman_(.+)_linux_[^_]+\.tar\.gz$/\1/' 'SHA256SUMS-'
 printf '%s\n' "${VERSION}" > "${GH_PAGES_DIR}/tar/latest.txt"
 
@@ -166,6 +167,7 @@ sed \
   -e "s|__FEDORA_VER__|${FEDORA_VER}|g" \
   packaging/install.sh > "${GH_PAGES_DIR}/install.sh"
 chmod 0755 "${GH_PAGES_DIR}/install.sh"
+gpg_sign detach "${GH_PAGES_DIR}/install.sh" "${GH_PAGES_DIR}/install.sh.asc"
 
 # 6. Generate dual-theme gh-pages landing page (Light: Quartz & Deep Emerald / Dark: Obsidian & Emerald)
 kept_tars="$(find "${GH_PAGES_DIR}/tar" -maxdepth 1 -type f -name 'subman_*_linux_*.tar.gz' -printf '%f\n' | sort -V)"
@@ -331,6 +333,7 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
         <div class="pills">
           <span class="pill accent">Latest v${VERSION}</span>
           <span class="pill ok">GPG Signed</span>
+          <span class="pill ok">SLSA Provenance</span>
           <span class="pill">Debian 13 (trixie)</span>
           <span class="pill">Ubuntu 24.04 / 26.04 LTS</span>
           <span class="pill">Fedora ${FEDORA_VER}</span>
@@ -369,7 +372,7 @@ cat > "${GH_PAGES_DIR}/index.html" <<EOF
           <li>ASCII Armor 公钥：<a href="${PAGES_BASE_URL}/gpg.asc"><code>gpg.asc</code></a></li>
           <li>APT Binary Keyring：<a href="${PAGES_BASE_URL}/subman-archive-keyring.gpg"><code>subman-archive-keyring.gpg</code></a></li>
           <li>Fedora ${FEDORA_VER} DNF Repo：<a href="${PAGES_BASE_URL}/subman.repo"><code>subman.repo</code></a></li>
-          <li>安装脚本源码：<a href="${PAGES_BASE_URL}/install.sh"><code>install.sh</code></a></li>
+          <li>安装脚本源码：<a href="${PAGES_BASE_URL}/install.sh"><code>install.sh</code></a> · <a href="${PAGES_BASE_URL}/install.sh.asc"><code>install.sh.asc</code></a></li>
         </ul>
       </div>
 

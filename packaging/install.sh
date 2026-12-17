@@ -120,12 +120,35 @@ install_tarball() {
   trap 'rm -rf "${tmpdir}"' EXIT
 
   echo "==> 下载并校验 ${tarball} ..."
+  local has_sig=0
   if ! curl -fsSL "${PAGES_BASE_URL}/tar/${tarball}" -o "${tmpdir}/${tarball}"; then
     echo "==> gh-pages 源中未找到 ${VERSION}（仅保留最近 2 版），回退到 GitHub Release 下载..."
     curl -fsSL "https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/${tarball}" -o "${tmpdir}/${tarball}"
     curl -fsSL "https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt"
+    if curl -fsSL "https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/SHA256SUMS.txt.asc" -o "${tmpdir}/SHA256SUMS.txt.asc" 2>/dev/null; then
+      has_sig=1
+    fi
   else
     curl -fsSL "${PAGES_BASE_URL}/tar/SHA256SUMS-${VERSION}.txt" -o "${tmpdir}/SHA256SUMS.txt"
+    if curl -fsSL "${PAGES_BASE_URL}/tar/SHA256SUMS-${VERSION}.txt.asc" -o "${tmpdir}/SHA256SUMS.txt.asc" 2>/dev/null; then
+      has_sig=1
+    fi
+  fi
+
+  if [[ "${has_sig}" -eq 1 ]] && command -v gpg >/dev/null 2>&1; then
+    echo "==> 使用官方 GPG 公钥验签 SHA256SUMS.txt ..."
+    local gnupghome="${tmpdir}/gnupg"
+    mkdir -p "${gnupghome}"
+    chmod 700 "${gnupghome}"
+    if ! curl -fsSL "${PAGES_BASE_URL}/gpg.asc" -o "${tmpdir}/gpg.asc" 2>/dev/null; then
+      curl -fsSL "https://github.com/${REPO_SLUG}/releases/download/v${VERSION}/gpg.asc" -o "${tmpdir}/gpg.asc"
+    fi
+    GNUPGHOME="${gnupghome}" gpg --batch --quiet --import "${tmpdir}/gpg.asc"
+    GNUPGHOME="${gnupghome}" gpg --batch --verify "${tmpdir}/SHA256SUMS.txt.asc" "${tmpdir}/SHA256SUMS.txt"
+  elif [[ "${has_sig}" -eq 1 ]]; then
+    echo "==> 未检测到 gpg 命令，跳过校验文件 GPG 验签（继续执行 SHA-256 校验）"
+  else
+    echo "==> 该版本未提供 SHA256SUMS.txt.asc（历史旧版），执行 SHA-256 校验..."
   fi
 
   (

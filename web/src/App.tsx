@@ -1,7 +1,8 @@
-import { Activity, lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { Activity, lazy, startTransition, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft, Compass, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { preloadAgePQ } from './crypto/agePq'
 import { Dashboard } from './pages/Dashboard'
@@ -171,22 +172,19 @@ export function App() {
     removeTimers.current.set(id, timer)
   }, [])
 
-  const showNotice = useCallback(
-    (msg: string, tone: ToastTone = 'ok') => {
-      const durationMs = tone === 'err' ? 6500 : tone === 'warn' ? 5200 : 3600
-      const id = nextToastId.current++
-      setToasts((prev) => {
-        const next = [...prev, { id, msg, tone, durationMs }]
-        const active = next.filter((t) => !t.leaving)
-        if (active.length > 3) {
-          const oldestId = active[0].id
-          window.setTimeout(() => dismissToast(oldestId), 0)
-        }
-        return next
-      })
-    },
-    [dismissToast],
-  )
+  const showNotice = useCallback((msg: string, tone: ToastTone = 'ok') => {
+    const durationMs = tone === 'err' ? 6500 : tone === 'warn' ? 5200 : 3600
+    const id = nextToastId.current++
+    setToasts((prev) => [...prev, { id, msg, tone, durationMs }])
+  }, [])
+
+  // Evict oldest active toast outside the setState updater so StrictMode stays 100% pure.
+  useEffect(() => {
+    const active = toasts.filter((t) => !t.leaving)
+    if (active.length > 3) {
+      dismissToast(active[0].id)
+    }
+  }, [toasts, dismissToast])
 
   useEffect(() => {
     const timers = removeTimers.current
@@ -210,10 +208,12 @@ export function App() {
   const navigateTab = useCallback(
     (nextTab: Exclude<Tab, 'not-found'>, nextAdminSub?: AdminSubTab, replace = false) => {
       const targetSub = nextAdminSub ?? adminSubTab
-      setTab(nextTab)
-      if (nextAdminSub) {
-        setAdminSubTab(nextAdminSub)
-      }
+      startTransition(() => {
+        setTab(nextTab)
+        if (nextAdminSub) {
+          setAdminSubTab(nextAdminSub)
+        }
+      })
       const nextPath = buildRoute(nextTab, targetSub)
       if (typeof window !== 'undefined' && (window.location.pathname !== nextPath || window.location.hash !== '')) {
         if (replace) {
@@ -227,7 +227,9 @@ export function App() {
   )
 
   const handleAdminSubTabChange = useCallback((nextSub: AdminSubTab) => {
-    setAdminSubTab(nextSub)
+    startTransition(() => {
+      setAdminSubTab(nextSub)
+    })
     const nextPath = buildRoute('admin', nextSub)
     if (typeof window !== 'undefined' && (window.location.pathname !== nextPath || window.location.hash !== '')) {
       window.history.pushState(null, '', nextPath)
@@ -237,8 +239,10 @@ export function App() {
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseRoute()
-      setTab(parsed.tab)
-      setAdminSubTab(parsed.adminSubTab)
+      startTransition(() => {
+        setTab(parsed.tab)
+        setAdminSubTab(parsed.adminSubTab)
+      })
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
@@ -832,27 +836,29 @@ export function App() {
           />
         </Activity>
         {tab === 'keys' && (
-          <Suspense
-            fallback={
-              <div className="grid gap-6 lg:grid-cols-5">
-                <div className="space-y-4 lg:col-span-3">
-                  <div className="skeleton h-48 w-full" />
-                  <div className="skeleton h-40 w-full" />
+          <ErrorBoundary resetKey={tab} compact>
+            <Suspense
+              fallback={
+                <div className="grid gap-6 lg:grid-cols-5">
+                  <div className="space-y-4 lg:col-span-3">
+                    <div className="skeleton h-48 w-full" />
+                    <div className="skeleton h-40 w-full" />
+                  </div>
+                  <div className="space-y-4 lg:col-span-2">
+                    <div className="skeleton h-64 w-full" />
+                  </div>
                 </div>
-                <div className="space-y-4 lg:col-span-2">
-                  <div className="skeleton h-64 w-full" />
-                </div>
-              </div>
-            }
-          >
-            <KeysPage
-              me={me}
-              onRefresh={loadMe}
-              onNotice={showNotice}
-              onConfirm={confirm}
-              onLogoutForPasskey={() => void handleLogout(true)}
-            />
-          </Suspense>
+              }
+            >
+              <KeysPage
+                me={me}
+                onRefresh={loadMe}
+                onNotice={showNotice}
+                onConfirm={confirm}
+                onLogoutForPasskey={() => void handleLogout(true)}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
         {tab === 'not-found' && (
           <div className="mx-auto max-w-lg py-10 sm:py-16">
@@ -909,32 +915,34 @@ export function App() {
         {/* AdminPage 刻意保持 CSS hidden 而非 <Activity>，以确保复用单条 /api/admin/online/stream SSE 在切页时不中断重连 */}
         {isAdmin && adminMounted && (
           <div className={tab === 'admin' ? '' : 'hidden'}>
-            <Suspense
-              fallback={
-                <div className="space-y-4">
-                  <div className="skeleton h-10 w-64" />
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                    <div className="skeleton col-span-2 h-24 sm:col-span-1" />
-                    <div className="skeleton h-24" />
-                    <div className="skeleton h-24" />
-                    <div className="skeleton h-24" />
-                    <div className="skeleton h-24" />
+            <ErrorBoundary resetKey={`${tab}:${adminSubTab}`} compact>
+              <Suspense
+                fallback={
+                  <div className="space-y-4">
+                    <div className="skeleton h-10 w-64" />
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                      <div className="skeleton col-span-2 h-24 sm:col-span-1" />
+                      <div className="skeleton h-24" />
+                      <div className="skeleton h-24" />
+                      <div className="skeleton h-24" />
+                      <div className="skeleton h-24" />
+                    </div>
+                    <div className="skeleton h-56 w-full" />
                   </div>
-                  <div className="skeleton h-56 w-full" />
-                </div>
-              }
-            >
-              <AdminPage
-                currentUserId={me.user.id}
-                subTab={adminSubTab}
-                onSubTabChange={handleAdminSubTabChange}
-                onNotice={showNotice}
-                onConfirm={confirm}
-                onStreamStateChange={setAdminStreamState}
-                onStreamOwnedChange={setAdminStreamOwned}
-                onUserRefresh={scheduleMeRefresh}
-              />
-            </Suspense>
+                }
+              >
+                <AdminPage
+                  currentUserId={me.user.id}
+                  subTab={adminSubTab}
+                  onSubTabChange={handleAdminSubTabChange}
+                  onNotice={showNotice}
+                  onConfirm={confirm}
+                  onStreamStateChange={setAdminStreamState}
+                  onStreamOwnedChange={setAdminStreamOwned}
+                  onUserRefresh={scheduleMeRefresh}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         )}
       </main>

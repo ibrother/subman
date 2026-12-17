@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Link2, Search, Shield, Trash2, X } from 'lucide-react'
 import {
   AdminOverviewResponse,
@@ -255,9 +255,11 @@ export function AdminUsersTab({
     return { all: allUsers.length, online: onlineCount, offline: offlineCount, disabled: disabledCount }
   }, [data.users, onlineByUserId])
 
+  const deferredUserSearch = useDeferredValue(userSearch)
+
   const filteredUsers = useMemo(() => {
     const allUsers = data.users ?? []
-    const q = userSearch.trim().toLowerCase()
+    const q = deferredUserSearch.trim().toLowerCase()
     return allUsers.filter((u) => {
       if (userStatusFilter === 'disabled' && u.enabled) return false
       if (userStatusFilter === 'online' && (!u.enabled || (onlineByUserId.get(u.id)?.online_count ?? 0) === 0)) {
@@ -271,7 +273,7 @@ export function AdminUsersTab({
       }
       return true
     })
-  }, [data.users, userSearch, userStatusFilter, onlineByUserId])
+  }, [data.users, deferredUserSearch, userStatusFilter, onlineByUserId])
 
   const previewAccessibleNodesCount = (selectedIds: number[]) => {
     const selectedSet = new Set(selectedIds)
@@ -732,6 +734,9 @@ export function AdminUsersTab({
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-inbounds-modal-title"
             className={`${managingUserLeaving ? 'confirm-panel-exit' : 'confirm-panel-enter'} panel-card flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden`}
             style={{ boxShadow: 'var(--shadow-toast)' }}
             onClick={(e) => e.stopPropagation()}
@@ -741,7 +746,7 @@ export function AdminUsersTab({
               style={{ borderColor: 'var(--border)' }}
             >
               <div className="min-w-0">
-                <h3 className="truncate text-sm font-semibold">
+                <h3 id="user-inbounds-modal-title" className="truncate text-sm font-semibold">
                   管理用户 Inbound 绑定 — {managingUser.email}
                 </h3>
                 <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>

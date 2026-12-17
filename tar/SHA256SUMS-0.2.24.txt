@@ -1,0 +1,2 @@
+2bfaf3e4960030592b2e2c1513f8a02f8120d491819a0f75dffc34bb09ded98d  subman_0.2.24_linux_amd64.tar.gz
+e8acd03bf655f5aeaf643200b79c1f57cdc417b0aef500d25f5c548efe7c1410  subman_0.2.24_linux_arm64.tar.gz

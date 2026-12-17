@@ -1,0 +1,51 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Architectures: amd64 arm64
+Codename: noble
+Components: main
+Date: Thu, 17 Dec 2026 23:27:40 +0000
+Description: subman APT repository (noble)
+Label: subman
+Origin: subman
+Suite: noble
+MD5Sum:
+ ba46e93e8b2b7bc7140c78817d3fdfee              183 Release
+ 15548fb569260a2c46c145e5f68e0827             1366 main/binary-amd64/Packages
+ 423832f7decfaa47ba323f5c738e520f              588 main/binary-amd64/Packages.gz
+ a3ca9cabaed978b09535d93b479a52a0             1366 main/binary-arm64/Packages
+ a1135fb74f1bb8a7827795a3083f161e              583 main/binary-arm64/Packages.gz
+SHA1:
+ 94cc753ae48858164651dcfc6cfa9f00fc7f4a7e              183 Release
+ 37fa05065daed169dff2c247bd9fef90f460e9a6             1366 main/binary-amd64/Packages
+ 6463948963a4e447f2b525ba7e6295794f236ffc              588 main/binary-amd64/Packages.gz
+ 900af56649ecd95283c946a195df305bbdb2d087             1366 main/binary-arm64/Packages
+ 69a3bd8d6408380d3fa6edd4505258aa02f8701b              583 main/binary-arm64/Packages.gz
+SHA256:
+ 794d81c052117fe06e0a72c4329bb4409c59747c2f6e4637f896b60093c3c74e              183 Release
+ d72c3936f23d68a1895b60081bfe3b2c0e7a1f305d3fb47135bd7d8fccc51d38             1366 main/binary-amd64/Packages
+ c5215ece01797a7808e7cdeaceecb27df1093e1bbf0e0aea72176c3b98008b3c              588 main/binary-amd64/Packages.gz
+ 49df68d1117875d489ede5c25ae41eaba940d0a160c9d4ad4a8fa849828405f4             1366 main/binary-arm64/Packages
+ 0067c2127a867c83248cda88ca0e281a6758ea38624346b9116bd167e1a74421              583 main/binary-arm64/Packages.gz
+SHA512:
+ b8617dcde3979a0147a2ed6d3f93125acd6b6ecbe1744ee38870d97bc8c370fbb575bd8e0f79ef946c9db1053d785bbcfc1513e5c5d073a90bc65b3ce1673fa7              183 Release
+ 339929845646a82a37cd9b2a63482e22c6c4d5705dac05895c578fde0a5c8907722cf6ccdade9b8d4698b8794390e3f356579c92dedb0d80db98ce77644c7f4e             1366 main/binary-amd64/Packages
+ 8ab7f23b1ff4dcdbb76868e99d33e33071336a383ec860dc0296c8e4a524ad29f5b9c9730ee7d671faef2be3df98b512e01113ec5e2002131c4fd03a26e7e6ba              588 main/binary-amd64/Packages.gz
+ 4e7a1d312efa78f766591d3e83992316f6fb44447b51a1a78670cfda908b24f5e0d0c97b41c343fa3c6dfcaf573bf246eae43142bfe7abbf47b2a93de89d2dfe             1366 main/binary-arm64/Packages
+ ffaeabb54db91039ab260a66e0d50528e74e113eac277d9ac40196d4cb5ab0da8e06f525b603103a7d1314e06c4e69940025ab7900fba65ac3104db14da53467              583 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEECBlv6E4bcxGBo6S0z3bTe7lwcCoFAmskb+0ACgkQz3bTe7lw
+cCqkqA//dscbwwFTG201rti7SsI8cFcaRNfhcH62zF4DwT8fNu2nnBaxs6p1hKEW
+vG4z5bU/3UbXMwHZ0XbsKTCSK/xNkZL0AdSX//GG7o2DeThvIhfrNNJY4HW5bXaq
+eKCmAd9AREj7eoQYZ4vFHFRTq6+5nczP2f1sfDsINdjaxFsd+cWH+figaoBtXRQS
+pmiwNAyLTQD2ElpahD0cBb94s80aaBiCalj8uKEKAoX4pKlcw8lTQAFWBv8IWcyw
+uX33V8kaCjLmEv6zpuYH7UJ+9mesNIXHCILkP96FnEhabQ3W7svSHZU5JlxqcIsS
+0ugPTNzRhOh31XFmaRoQfizigdBc/Dq2q+ogZXBB2VWaAoEMzgFptGk1ny3ZIwWD
+pMSFbMcjnyVAMIwYSSH/4y4U3MZ1MuaX5wMfiAn4rlPQ6LcpASSiXntRD85IkQvW
+fQVBkoZuGn9qXwFA0/AqS/q04js/TfWAvVrRHCdLZyAxYZR4k/J5jgPddOsUhGb4
+xHzzwrAEMAr/cRndFGh6uPQqdV4EZexhISIAx9VAe0ROCnmf2AgTE7HZEMLNMAzt
+guDgWRoUPHl7c18yHjJONvYiSn6NTOqpiy7L2h0Q19dzMTUJLhcP64AXVpv/PiwI
+G84PYnBWaz87OK0MxCPsuww4iwy1aR4w9pzQO0PYKeOJjZqHQX0=
+=KFDM
+-----END PGP SIGNATURE-----

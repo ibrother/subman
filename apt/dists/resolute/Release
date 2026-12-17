@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: resolute
+Components: main
+Date: Thu, 17 Dec 2026 23:27:41 +0000
+Description: subman APT repository (resolute)
+Label: subman
+Origin: subman
+Suite: resolute
+MD5Sum:
+ 525c73197cfef80adf94d7266fc785b4              192 Release
+ 4a98df9f4220f5682b9f148a1c8d4613             1372 main/binary-amd64/Packages
+ b42f37a360fed60bc02a7c77a374045a              589 main/binary-amd64/Packages.gz
+ 997fb82659ec25cdfa72b9ab4732a5b1             1372 main/binary-arm64/Packages
+ 35d9779241a3c8d73e3d4028ccc439fa              583 main/binary-arm64/Packages.gz
+SHA1:
+ 3ff4b7752a407ce179d629efc0c27d29b3104864              192 Release
+ cb128d75062789bc1aa3dca8ab7776ac84e2bcaa             1372 main/binary-amd64/Packages
+ 070b21e985732caf4ebd24f7767d0dde03a834e0              589 main/binary-amd64/Packages.gz
+ e5c84b5e02dbe76fd7cf4590a66956c88cba414c             1372 main/binary-arm64/Packages
+ 2da168cebacead3e2534deedf2ae56298dd9f116              583 main/binary-arm64/Packages.gz
+SHA256:
+ 4c28506573bfd77a5eee95754c35265b1e88b71bbd44d93cc345f00e0f687519              192 Release
+ 89c6cfb635c29be421f2274989962854132c3b248f493d125a3aaf89756f59af             1372 main/binary-amd64/Packages
+ aba6d96ec674d5520a05b2993fdc9bbc8e9a113c4ef2a51586ecebfb928fd54f              589 main/binary-amd64/Packages.gz
+ cba67383ca30f05747edfd89ac2ace8c082d44781a5b7628b78aa736eadd111f             1372 main/binary-arm64/Packages
+ 19887c915c0c4c113f9fd3fbbe074dce2c3779a54d2ab4257ff0da98f166493f              583 main/binary-arm64/Packages.gz
+SHA512:
+ 9c942ab66faa0fc61d2a0ecfd8678543466ca35aed38b768c6b3f1415cac8f30ba76e264cfc355a49b08cbba71e71eaf9e2bded0fa902647a3b4c86395693acc              192 Release
+ 1c1a9be0d9549ea7d7d422ba1fd4e30c6dbdd2b76d5a554935a3aec417e46ff384e4c95a989bde39a18a40f6d7ba05d7ddea9be0335d72a9bc8a5e8dd8b3ac74             1372 main/binary-amd64/Packages
+ 59edc5e499c0c1a743c29a9deb1520f1b4457f693783e0eb7caac49b91d9dc1bdf6bc2ead1e2028c752d4eefdee89f9b5c74b16f6d6659941e05d121f6b7b4cf              589 main/binary-amd64/Packages.gz
+ fd03c7059fcaad441b8592db23c7c3c291b078a4dc66bf1050c1428d3ed906ada2839674d0cb9a874bd548148efca6ea33b9b0f18aa4ebc31af78d436ce359c4             1372 main/binary-arm64/Packages
+ ad60712b91921f398e7254e9aaf012745ad8e5112409659da7a459ab695da7f1dca4c26a1faf5394b7bf4383e1d9da483b0ac0e89365d38d4d3198052b96ac6c              583 main/binary-arm64/Packages.gz

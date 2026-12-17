@@ -1,0 +1,34 @@
+Package: subman
+Version: 0.2.23-1+ubuntu26.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 17795
+Filename: pool/resolute/main/s/subman/subman_0.2.23-1+ubuntu26.04_arm64.deb
+Size: 7219574
+MD5sum: a442ecdd4eea880b8204e96945ec5d2f
+SHA1: ac42ac31366b49f643d59ccc8cdaab67b447f208
+SHA256: ef2a88dca0ae7eee6e08653d3de90e5658595389d5be7287341afe2ade6a04d1
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman
+Version: 0.2.24-1+ubuntu26.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 17795
+Filename: pool/resolute/main/s/subman/subman_0.2.24-1+ubuntu26.04_arm64.deb
+Size: 7220054
+MD5sum: f05913e46a3bc516b5be1c5a98ee8c69
+SHA1: 6f73913dcaf8abadb9c944bd4dbecf7646cc6896
+SHA256: 22c57be5e21fc0da1cb3989e4fffbf3d2bff14a8571dbfbeca56717e7be45bb5
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+

@@ -325,67 +325,31 @@ input[type="checkbox"].panel-switch:disabled {
   cursor: not-allowed;
 }
 
-/* GitHub Light / Dark syntax highlighting (highlight.js) */
-.hljs {
+/* GitHub Light / Dark syntax highlighting tokens (rendered via Prism tokenize) */
+.code-tokens {
   color: var(--gh-fg);
   background: transparent;
 }
-.hljs-comment,
-.hljs-code,
-.hljs-formula {
+.tok-comment {
   color: var(--gh-comment);
 }
-.hljs-doctag,
-.hljs-keyword,
-.hljs-meta .hljs-keyword,
-.hljs-template-tag,
-.hljs-template-variable,
-.hljs-type,
-.hljs-variable.language_ {
+.tok-keyword {
   color: var(--gh-keyword);
 }
-.hljs-title,
-.hljs-title.class_,
-.hljs-title.class_.inherited__,
-.hljs-title.function_ {
+.tok-entity {
   color: var(--gh-entity);
 }
-.hljs-attr,
-.hljs-name,
-.hljs-quote,
-.hljs-selector-tag,
-.hljs-selector-pseudo {
+.tok-attr {
   color: var(--gh-tag);
 }
-.hljs-attribute,
-.hljs-literal,
-.hljs-meta,
-.hljs-number,
-.hljs-operator,
-.hljs-variable,
-.hljs-bullet,
-.hljs-selector-attr,
-.hljs-selector-class,
-.hljs-selector-id {
+.tok-const {
   color: var(--gh-constant);
 }
-.hljs-regexp,
-.hljs-string,
-.hljs-meta .hljs-string {
+.tok-string {
   color: var(--gh-string);
 }
-.hljs-built_in,
-.hljs-symbol {
+.tok-builtin {
   color: var(--gh-builtin);
-}
-.hljs-subst {
-  color: var(--gh-fg);
-}
-.hljs-emphasis {
-  font-style: italic;
-}
-.hljs-strong {
-  font-weight: 600;
 }
 
 /* Floating Toast non-linear GPU-composited animations (0px layout shift) */

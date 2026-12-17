@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, KeyRound, RefreshCw, Server, ShieldCheck } from 'lucide-react'
 import { api, formatBytes, getBrowserTimezone, MeResponse } from '../api/client'
 import { CodeBlock } from '../components/CodeBlock'
@@ -18,16 +18,33 @@ interface Props {
 export function Dashboard({ me, onRefresh, onGoKeys, onPreloadKeys, onNotice, onConfirm }: Props) {
   const [resettingUUID, setResettingUUID] = useState(false)
   const [resettingToken, setResettingToken] = useState(false)
+  const cooldownDeadlineRef = useRef<number>(
+    me.uuid_reset_cooldown_remaining_sec > 0 ? Date.now() + me.uuid_reset_cooldown_remaining_sec * 1000 : 0,
+  )
   const [cooldownSec, setCooldownSec] = useState(me.uuid_reset_cooldown_remaining_sec)
 
   useEffect(() => {
-    setCooldownSec(me.uuid_reset_cooldown_remaining_sec)
+    const rem = me.uuid_reset_cooldown_remaining_sec
+    cooldownDeadlineRef.current = rem > 0 ? Date.now() + rem * 1000 : 0
+    setCooldownSec(rem)
   }, [me.uuid_reset_cooldown_remaining_sec, me.user.uuid_reset_at])
 
   useEffect(() => {
-    if (cooldownSec <= 0) return
+    const syncRemaining = () => {
+      const deadline = cooldownDeadlineRef.current
+      if (deadline <= 0) {
+        setCooldownSec(0)
+        return 0
+      }
+      const next = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+      setCooldownSec(next)
+      return next
+    }
+    if (syncRemaining() <= 0) return
     const timer = window.setInterval(() => {
-      setCooldownSec((prev) => (prev > 1 ? prev - 1 : 0))
+      if (syncRemaining() <= 0) {
+        window.clearInterval(timer)
+      }
     }, 1000)
     return () => window.clearInterval(timer)
   }, [cooldownSec > 0])

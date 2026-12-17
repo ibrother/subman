@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { Activity, lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft, Compass, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
@@ -350,6 +350,9 @@ export function App() {
 
   // Real-time user SSE stream (/api/me/stream) with visibility pause/resume and debounced refresh.
   const userId = me?.user.id ?? 0
+  const onUserSSERefresh = useEffectEvent(() => {
+    scheduleMeRefresh()
+  })
   useEffect(() => {
     if (!userId || typeof EventSource === 'undefined') {
       setUserStreamState(loadError ? 'disconnected' : 'connecting')
@@ -365,7 +368,7 @@ export function App() {
 
     const scheduleRefresh = () => {
       if (disposed) return
-      scheduleMeRefresh()
+      onUserSSERefresh()
     }
 
     const closeStream = () => {
@@ -445,7 +448,7 @@ export function App() {
       window.removeEventListener('online', handleOnline)
       closeStream()
     }
-  }, [userId, loadError, adminOwnsStream, scheduleMeRefresh])
+  }, [userId, loadError, adminOwnsStream])
 
   const effectiveLiveStatus: LiveStatus =
     sessionExpired || loadError
@@ -814,7 +817,8 @@ export function App() {
       )}
 
       <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-6">
-        {tab === 'dashboard' && (
+        {/* React 19 <Activity>: 切换标签页时保留 Dashboard 状态（如流量图窗口），同时自动暂停后台副作用与重渲染 */}
+        <Activity mode={tab === 'dashboard' ? 'visible' : 'hidden'}>
           <Dashboard
             me={me}
             onRefresh={loadMe}
@@ -826,7 +830,7 @@ export function App() {
             onNotice={showNotice}
             onConfirm={confirm}
           />
-        )}
+        </Activity>
         {tab === 'keys' && (
           <Suspense
             fallback={
@@ -902,6 +906,7 @@ export function App() {
             </div>
           </div>
         )}
+        {/* AdminPage 刻意保持 CSS hidden 而非 <Activity>，以确保复用单条 /api/admin/online/stream SSE 在切页时不中断重连 */}
         {isAdmin && adminMounted && (
           <div className={tab === 'admin' ? '' : 'hidden'}>
             <Suspense

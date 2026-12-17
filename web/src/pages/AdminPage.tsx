@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Activity, Radio, RefreshCw, Server, Users } from 'lucide-react'
 import {
   AdminNode,
@@ -135,13 +135,25 @@ export function AdminPage({
 
   // Multiplexed real-time Admin SSE stream (online status + sync/traffic/audit refresh events)
   // with Page Visibility pause/resume (zero polling when tab is hidden or toggled off).
+  const onAdminSSENotice = useEffectEvent((msg: string) => {
+    onNotice(msg, 'ok')
+  })
+  const onAdminSSERefreshUser = useEffectEvent(() => {
+    onUserRefresh?.()
+  })
+  const onAdminSSELoadOverview = useEffectEvent(() => {
+    void loadOverview({ refreshXray: false, fromSSE: true })
+  })
+  const onAdminSSEPollOnline = useEffectEvent(() => {
+    void loadOnline()
+  })
   useEffect(() => {
     if (!autoRefreshOnline) {
       setStreamState('paused')
       return
     }
     if (typeof EventSource === 'undefined') {
-      const timer = setInterval(() => void loadOnline(), 5000)
+      const timer = setInterval(() => onAdminSSEPollOnline(), 5000)
       return () => clearInterval(timer)
     }
 
@@ -158,7 +170,7 @@ export function AdminPage({
       overviewRefreshTimerRef.current = window.setTimeout(() => {
         overviewRefreshTimerRef.current = null
         if (!disposed) {
-          void loadOverview({ refreshXray: false, fromSSE: true })
+          onAdminSSELoadOverview()
         }
       }, 250)
     }
@@ -200,13 +212,13 @@ export function AdminPage({
         try {
           const ev = JSON.parse((evt as MessageEvent).data) as { reason?: string; target?: string }
           if (ev.reason === 'jit_register' && ev.target) {
-            onNotice(`新用户 ${ev.target} 已完成首次登录开通`, 'ok')
+            onAdminSSENotice(`新用户 ${ev.target} 已完成首次登录开通`)
           }
         } catch {
           // Ignore malformed metadata; still refresh overview
         }
         scheduleOverviewRefresh()
-        onUserRefresh?.()
+        onAdminSSERefreshUser()
       })
       source.onerror = () => {
         if (disposed) return
@@ -263,7 +275,7 @@ export function AdminPage({
       }
       closeStream()
     }
-  }, [autoRefreshOnline, loadOnline, loadOverview, onNotice, onUserRefresh])
+  }, [autoRefreshOnline])
 
   useEffect(() => {
     onStreamStateChange?.(streamState)

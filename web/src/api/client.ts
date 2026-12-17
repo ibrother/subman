@@ -223,16 +223,30 @@ function notifyAuthExpired() {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    credentials: 'same-origin',
-    redirect: 'manual',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  })
+interface EarlyPrefetchEntry {
+  url: string
+  promise: Promise<Response>
+  cleanupTimer?: ReturnType<typeof setTimeout>
+}
+
+declare global {
+  interface Window {
+    __SUBMAN_ME_PREFETCH__?: EarlyPrefetchEntry
+  }
+}
+
+function consumeEarlyMePrefetch(url: string): Promise<Response> | null {
+  if (typeof window === 'undefined') return null
+  const entry = window.__SUBMAN_ME_PREFETCH__
+  if (!entry) return null
+  if (entry.cleanupTimer !== undefined) {
+    clearTimeout(entry.cleanupTimer)
+  }
+  delete window.__SUBMAN_ME_PREFETCH__
+  return entry.url === url ? entry.promise : null
+}
+
+async function parseResponse<T>(res: Response): Promise<T> {
   // Cloudflare Access redirects expired API calls (302 -> *.cloudflareaccess.com),
   // which becomes an opaque redirect with redirect:'manual'.
   if (res.type === 'opaqueredirect' || res.status === 401) {
@@ -262,6 +276,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  }
+  if (init?.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    redirect: 'manual',
+    ...init,
+    headers: {
+      ...headers,
+      ...(init?.headers ?? {}),
+    },
+  })
+  return parseResponse<T>(res)
+}
+
 export interface BrowserTimezone {
   offsetMinutes: number
   offsetLabel: string
@@ -287,7 +320,15 @@ export function getBrowserTimezone(): BrowserTimezone {
 }
 
 export const api = {
-  getMe: () => request<MeResponse>(`/api/me?tz_offset=${getBrowserTimezone().offsetMinutes}`),
+  getMe: async (): Promise<MeResponse> => {
+    const url = `/api/me?tz_offset=${getBrowserTimezone().offsetMinutes}`
+    const prefetched = consumeEarlyMePrefetch(url)
+    if (prefetched) {
+      const res = await prefetched
+      return parseResponse<MeResponse>(res)
+    }
+    return request<MeResponse>(url)
+  },
   resetMyUUID: () =>
     request<{ xray_uuid: string; uuid_reset_at: string; sync_warning?: string }>('/api/me/uuid/reset', {
       method: 'POST',

@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import {
   AlertOctagon,
   BookOpen,
@@ -24,6 +24,7 @@ import {
   formatAgeKeyFile,
   generateAgePQKeyPair,
   guessDeviceLabel,
+  preloadAgePQ,
 } from '../crypto/agePq'
 
 interface Props {
@@ -47,6 +48,16 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
   const [showSecret, setShowSecret] = useState(false)
   const [bindingGen, setBindingGen] = useState(false)
   const [boundGen, setBoundGen] = useState(false)
+
+  // Warm the post-quantum age-encryption chunk as soon as the user enters KeysPage
+  // (reusing the existing HTTP/2/3 connection) so clicking "Generate" has 0 network wait.
+  useEffect(() => {
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+    if (conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') {
+      return
+    }
+    preloadAgePQ()
+  }, [])
 
   const trimmed = pubKey.trim()
   const looksLikeSecret = /AGE-SECRET-KEY-/i.test(trimmed)
@@ -175,6 +186,9 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
             </div>
             <button
               type="button"
+              onMouseEnter={preloadAgePQ}
+              onFocus={preloadAgePQ}
+              onTouchStart={preloadAgePQ}
               onClick={handleGenerateLocal}
               disabled={generating}
               className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-50 sm:w-auto"

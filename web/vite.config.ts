@@ -11,6 +11,7 @@ export default defineConfig({
           groups: [
             { name: 'react-vendor', test: /node_modules\/(react|react-dom|scheduler)\// },
             { name: 'hljs', test: /node_modules\/highlight\.js\// },
+            { name: 'age-pq', test: /node_modules\/(age-encryption|@noble\/|@scure\/)/ },
           ],
         },
       },

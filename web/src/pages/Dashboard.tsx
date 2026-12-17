@@ -10,11 +10,12 @@ interface Props {
   me: MeResponse
   onRefresh: () => Promise<void>
   onGoKeys: () => void
+  onPreloadKeys?: () => void
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
 }
 
-export function Dashboard({ me, onRefresh, onGoKeys, onNotice, onConfirm }: Props) {
+export function Dashboard({ me, onRefresh, onGoKeys, onPreloadKeys, onNotice, onConfirm }: Props) {
   const [resettingUUID, setResettingUUID] = useState(false)
   const [resettingToken, setResettingToken] = useState(false)
   const [cooldownSec, setCooldownSec] = useState(me.uuid_reset_cooldown_remaining_sec)
@@ -112,6 +113,9 @@ export function Dashboard({ me, onRefresh, onGoKeys, onNotice, onConfirm }: Prop
           </div>
           <button
             type="button"
+            onMouseEnter={onPreloadKeys}
+            onFocus={onPreloadKeys}
+            onTouchStart={onPreloadKeys}
             onClick={onGoKeys}
             className="btn-primary inline-flex w-full shrink-0 items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:w-auto"
           >

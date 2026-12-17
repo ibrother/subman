@@ -4,9 +4,24 @@ export interface AgePQKeyPair {
   createdAt: string
 }
 
-// Lazy-load FiloSottile/typage (age-encryption) into a dedicated async chunk so
-// initial page load pays zero crypto bundle cost until the user generates keys.
-const loadAge = () => import('age-encryption')
+// Lazy-load FiloSottile/typage (age-encryption) into a dedicated async chunk (age-pq)
+// so initial page load pays zero crypto bundle cost; preloadAgePQ() warms it on the
+// existing hot HTTP/2/3 connection when idle or entering the Keys page.
+let ageModulePromise: Promise<typeof import('age-encryption')> | null = null
+
+const loadAge = () => {
+  if (!ageModulePromise) {
+    ageModulePromise = import('age-encryption').catch((err) => {
+      ageModulePromise = null
+      throw err
+    })
+  }
+  return ageModulePromise
+}
+
+export function preloadAgePQ(): void {
+  void loadAge().catch(() => {})
+}
 
 /**
  * Generates a fresh post-quantum age mlkem768-x25519 keypair entirely in browser memory

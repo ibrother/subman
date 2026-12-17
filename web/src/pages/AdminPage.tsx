@@ -123,6 +123,9 @@ export function AdminPage({
   const [managingUserInbounds, setManagingUserInbounds] = useState<number[]>([])
   const [savingUserInbounds, setSavingUserInbounds] = useState(false)
   const modalExitTimerRef = useRef<number | null>(null)
+  const overviewInFlightRef = useRef<Promise<void> | null>(null)
+  const overviewRefreshTimerRef = useRef<number | null>(null)
+  const overviewEchoSuppressUntilRef = useRef<number>(0)
 
   const closeUserInboundsModal = useCallback(() => {
     setManagingUserLeaving(true)
@@ -145,15 +148,38 @@ export function AdminPage({
   }, [])
 
   const loadOverview = useCallback(
-    async (opts?: { refreshXray?: boolean }) => {
-      try {
-        const res = await api.getAdminOverview(opts)
-        setData(res)
-      } catch (e) {
-        onNotice(e instanceof Error ? e.message : '加载管理员总览失败', 'err')
-      } finally {
-        setLoading(false)
+    async (opts?: { refreshXray?: boolean; fromSSE?: boolean }) => {
+      // Cancel any queued SSE debounce timer since we are fetching fresh state right now.
+      if (overviewRefreshTimerRef.current !== null) {
+        window.clearTimeout(overviewRefreshTimerRef.current)
+        overviewRefreshTimerRef.current = null
       }
+      if (!opts?.refreshXray && overviewInFlightRef.current) {
+        return overviewInFlightRef.current
+      }
+      let task: Promise<void> | null = null
+      task = (async () => {
+        try {
+          const res = await api.getAdminOverview(opts)
+          if (!opts?.fromSSE) {
+            // One-shot token: suppresses at most 1 trailing SSE echo of a local mutation
+            // within 800ms; any subsequent external event is never dropped.
+            overviewEchoSuppressUntilRef.current = Date.now() + 800
+          }
+          setData(res)
+        } catch (e) {
+          onNotice(e instanceof Error ? e.message : '加载管理员总览失败', 'err')
+        } finally {
+          setLoading(false)
+          if (overviewInFlightRef.current === task) {
+            overviewInFlightRef.current = null
+          }
+        }
+      })()
+      if (!opts?.refreshXray) {
+        overviewInFlightRef.current = task
+      }
+      return task
     },
     [onNotice],
   )
@@ -191,14 +217,19 @@ export function AdminPage({
 
     let es: EventSource | null = null
     let disposed = false
-    let refreshTimer: number | null = null
     let errorCount = 0
 
     const scheduleOverviewRefresh = () => {
-      if (disposed || refreshTimer !== null) return
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null
-        if (!disposed) void loadOverview({ refreshXray: false })
+      if (disposed || overviewRefreshTimerRef.current !== null) return
+      if (overviewEchoSuppressUntilRef.current > Date.now()) {
+        overviewEchoSuppressUntilRef.current = 0
+        return
+      }
+      overviewRefreshTimerRef.current = window.setTimeout(() => {
+        overviewRefreshTimerRef.current = null
+        if (!disposed) {
+          void loadOverview({ refreshXray: false, fromSSE: true })
+        }
       }, 250)
     }
 
@@ -296,8 +327,9 @@ export function AdminPage({
       document.removeEventListener('visibilitychange', handleVisibility)
       window.removeEventListener('offline', handleOffline)
       window.removeEventListener('online', handleOnline)
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer)
+      if (overviewRefreshTimerRef.current !== null) {
+        window.clearTimeout(overviewRefreshTimerRef.current)
+        overviewRefreshTimerRef.current = null
       }
       closeStream()
     }
@@ -459,6 +491,9 @@ export function AdminPage({
     }
     const nextEnabled = !n.enabled
     setBusyNodeId(n.id)
+    setData((prev) =>
+      prev ? { ...prev, nodes: prev.nodes.map((item) => (item.id === n.id ? { ...item, enabled: nextEnabled } : item)) } : prev,
+    )
     try {
       await api.updateNode(n.id, {
         name: n.name,
@@ -470,6 +505,9 @@ export function AdminPage({
       onNotice(`节点模板「${n.name}」已${nextEnabled ? '启用' : '停用'}`, 'ok')
       await loadOverview({ refreshXray: false })
     } catch (err) {
+      setData((prev) =>
+        prev ? { ...prev, nodes: prev.nodes.map((item) => (item.id === n.id ? { ...item, enabled: n.enabled } : item)) } : prev,
+      )
       onNotice(err instanceof Error ? err.message : '切换模板状态失败', 'err')
     } finally {
       setBusyNodeId(null)
@@ -482,12 +520,26 @@ export function AdminPage({
     successMsg: string,
   ) => {
     setBusyInboundId(ib.id)
+    const nextFlow = patch.flow !== undefined ? patch.flow : ib.flow
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : ib.enabled
+    const nextAutoBind = patch.auto_bind_new_users !== undefined ? patch.auto_bind_new_users : ib.auto_bind_new_users
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            server_inbounds: prev.server_inbounds.map((item) =>
+              item.id === ib.id
+                ? { ...item, flow: nextFlow, enabled: nextEnabled, auto_bind_new_users: nextAutoBind }
+                : item,
+            ),
+          }
+        : prev,
+    )
     try {
       const res = await api.updateInbound(ib.id, {
-        flow: patch.flow !== undefined ? patch.flow : ib.flow,
-        enabled: patch.enabled !== undefined ? patch.enabled : ib.enabled,
-        auto_bind_new_users:
-          patch.auto_bind_new_users !== undefined ? patch.auto_bind_new_users : ib.auto_bind_new_users,
+        flow: nextFlow,
+        enabled: nextEnabled,
+        auto_bind_new_users: nextAutoBind,
       })
       if (res.sync_result?.error) {
         onNotice(`${successMsg}，但 Xray 同步存在告警：${res.sync_result.error}`, 'warn')
@@ -499,6 +551,14 @@ export function AdminPage({
       }
       await loadOverview({ refreshXray: false })
     } catch (err) {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              server_inbounds: prev.server_inbounds.map((item) => (item.id === ib.id ? ib : item)),
+            }
+          : prev,
+      )
       onNotice(err instanceof Error ? err.message : '更新 Inbound 失败', 'err')
     } finally {
       setBusyInboundId(null)
@@ -615,6 +675,16 @@ export function AdminPage({
       if (!ok) return
     }
     setBusyServerId(sv.id)
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            servers: prev.servers.map((item) =>
+              item.id === sv.id ? { ...item, enabled: nextEnabled, auto_bind_new_users: nextAutoBind } : item,
+            ),
+          }
+        : prev,
+    )
     try {
       await api.updateServer(sv.id, {
         name: sv.name,
@@ -637,6 +707,9 @@ export function AdminPage({
       }
       await loadOverview({ refreshXray: false })
     } catch (err) {
+      setData((prev) =>
+        prev ? { ...prev, servers: prev.servers.map((item) => (item.id === sv.id ? sv : item)) } : prev,
+      )
       onNotice(err instanceof Error ? err.message : '更新节点开关失败', 'err')
     } finally {
       setBusyServerId(null)

@@ -3,11 +3,43 @@ import { AlertTriangle, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shie
 import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
+import { preloadAgePQ } from './crypto/agePq'
 import { Dashboard } from './pages/Dashboard'
 import { LIVE_STATUS_META, LiveStatus, useLiveFavicon } from './utils/favicon'
 
-const preloadKeysPage = () => import('./pages/KeysPage')
-const preloadAdminPage = () => import('./pages/AdminPage')
+interface NetworkInfoLike {
+  saveData?: boolean
+  effectiveType?: string
+}
+
+function shouldSkipBackgroundPreload(): boolean {
+  if (typeof navigator === 'undefined') return true
+  const conn = (navigator as Navigator & { connection?: NetworkInfoLike }).connection
+  if (!conn) return false
+  return Boolean(conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g')
+}
+
+let keysPagePromise: Promise<typeof import('./pages/KeysPage')> | null = null
+const preloadKeysPage = () => {
+  if (!keysPagePromise) {
+    keysPagePromise = import('./pages/KeysPage').catch((err) => {
+      keysPagePromise = null
+      throw err
+    })
+  }
+  return keysPagePromise
+}
+
+let adminPagePromise: Promise<typeof import('./pages/AdminPage')> | null = null
+const preloadAdminPage = () => {
+  if (!adminPagePromise) {
+    adminPagePromise = import('./pages/AdminPage').catch((err) => {
+      adminPagePromise = null
+      throw err
+    })
+  }
+  return adminPagePromise
+}
 
 const KeysPage = lazy(() => preloadKeysPage().then((m) => ({ default: m.KeysPage })))
 const AdminPage = lazy(() => preloadAdminPage().then((m) => ({ default: m.AdminPage })))
@@ -62,6 +94,8 @@ export function App() {
   const nextToastId = useRef(1)
   const removeTimers = useRef<Map<number, number>>(new Map())
   const meRefreshTimerRef = useRef<number | null>(null)
+  const meInFlightRef = useRef<Promise<void> | null>(null)
+  const meEchoSuppressUntilRef = useRef<number>(0)
   const hasMeRef = useRef(false)
 
   // Global theme-matched confirmation dialog state
@@ -107,6 +141,10 @@ export function App() {
     setTheme((prev) => {
       const next: Theme = prev === 'dark' ? 'light' : 'dark'
       document.documentElement.classList.toggle('dark', next === 'dark')
+      const themeMeta = document.querySelector('meta[name="theme-color"]')
+      if (themeMeta) {
+        themeMeta.setAttribute('content', next === 'dark' ? '#09090b' : '#f6f8f7')
+      }
       try {
         localStorage.setItem('subman-theme', next)
       } catch {
@@ -203,32 +241,54 @@ export function App() {
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
   }, [])
 
-  const loadMe = useCallback(async () => {
-    try {
-      const data = await api.getMe()
-      hasMeRef.current = true
-      setMe(data)
-      setLoadError(null)
-      setSessionExpired(false)
-    } catch (e) {
-      if (isAuthExpiredError(e)) {
-        setSessionExpired(true)
-        if (!hasMeRef.current) {
-          setLoadError(e.message)
-        }
-      } else {
-        setLoadError(e instanceof Error ? e.message : '加载失败')
-      }
-    } finally {
-      setLoading(false)
+  const loadMe = useCallback(async (fromSSE = false) => {
+    // Cancel any queued SSE debounce timer since we are fetching fresh state right now.
+    if (meRefreshTimerRef.current !== null) {
+      window.clearTimeout(meRefreshTimerRef.current)
+      meRefreshTimerRef.current = null
     }
+    if (meInFlightRef.current) {
+      return meInFlightRef.current
+    }
+    const task = (async () => {
+      try {
+        const data = await api.getMe()
+        hasMeRef.current = true
+        if (!fromSSE) {
+          // One-shot token: suppresses at most 1 trailing SSE echo of a local mutation
+          // within 800ms; any subsequent external event is never dropped.
+          meEchoSuppressUntilRef.current = Date.now() + 800
+        }
+        setMe(data)
+        setLoadError(null)
+        setSessionExpired(false)
+      } catch (e) {
+        if (isAuthExpiredError(e)) {
+          setSessionExpired(true)
+          if (!hasMeRef.current) {
+            setLoadError(e.message)
+          }
+        } else {
+          setLoadError(e instanceof Error ? e.message : '加载失败')
+        }
+      } finally {
+        setLoading(false)
+        meInFlightRef.current = null
+      }
+    })()
+    meInFlightRef.current = task
+    return task
   }, [])
 
   const scheduleMeRefresh = useCallback(() => {
     if (meRefreshTimerRef.current !== null) return
+    if (meEchoSuppressUntilRef.current > Date.now()) {
+      meEchoSuppressUntilRef.current = 0
+      return
+    }
     meRefreshTimerRef.current = window.setTimeout(() => {
       meRefreshTimerRef.current = null
-      void loadMe()
+      void loadMe(true)
     }, 250)
   }, [loadMe])
 
@@ -237,6 +297,32 @@ export function App() {
   }, [loadMe])
 
   const isAdmin = me?.user.role === 'admin'
+  const hasPublicKeys = (me?.public_keys.length ?? 0) > 0
+
+  // Hot-connection tiered idle preloading right after first paint while the initial
+  // CDN HTTP/2/3 connection & cwnd are warm (skipped automatically on Save-Data / 2G).
+  useEffect(() => {
+    if (!me || shouldSkipBackgroundPreload()) return
+    const runPreload = () => {
+      void preloadKeysPage().catch(() => {})
+      if (!hasPublicKeys) {
+        preloadAgePQ()
+      }
+      if (isAdmin) {
+        void preloadAdminPage().catch(() => {})
+      }
+    }
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(runPreload, { timeout: 800 })
+      return () => win.cancelIdleCallback?.(id)
+    }
+    const timer = window.setTimeout(runPreload, 250)
+    return () => window.clearTimeout(timer)
+  }, [me !== null, isAdmin, hasPublicKeys])
   useEffect(() => {
     if (!me) return
     if (isAdmin && tab === 'admin' && !adminMounted) {
@@ -264,15 +350,11 @@ export function App() {
 
     let es: EventSource | null = null
     let disposed = false
-    let refreshTimer: number | null = null
     let errorCount = 0
 
     const scheduleRefresh = () => {
-      if (disposed || refreshTimer !== null) return
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null
-        if (!disposed) void loadMe()
-      }, 250)
+      if (disposed) return
+      scheduleMeRefresh()
     }
 
     const closeStream = () => {
@@ -350,12 +432,9 @@ export function App() {
       document.removeEventListener('visibilitychange', handleVisibility)
       window.removeEventListener('offline', handleOffline)
       window.removeEventListener('online', handleOnline)
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer)
-      }
       closeStream()
     }
-  }, [userId, loadMe, loadError, adminOwnsStream])
+  }, [userId, loadError, adminOwnsStream, scheduleMeRefresh])
 
   const effectiveLiveStatus: LiveStatus =
     sessionExpired || loadError
@@ -729,6 +808,10 @@ export function App() {
             me={me}
             onRefresh={loadMe}
             onGoKeys={() => navigateTab('keys')}
+            onPreloadKeys={() => {
+              void preloadKeysPage().catch(() => {})
+              preloadAgePQ()
+            }}
             onNotice={showNotice}
             onConfirm={confirm}
           />

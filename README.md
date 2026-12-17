@@ -5,8 +5,8 @@
 **面向 Xray-core 与 Mihomo 的后量子 `age`（`mlkem768-x25519`）加密节点管理后台**
 
 [![CI](https://github.com/ibrother/subman/actions/workflows/ci.yml/badge.svg)](https://github.com/ibrother/subman/actions/workflows/ci.yml)
+[![SLSA Level 3](https://img.shields.io/badge/SLSA-Level%203-059669?logo=sigstore&logoColor=white)](https://github.com/ibrother/subman/attestations)
 [![Release](https://github.com/ibrother/subman/actions/workflows/release.yml/badge.svg)](https://github.com/ibrother/subman/actions/workflows/release.yml)
-[![Latest Release](https://img.shields.io/github/v/release/ibrother/subman?label=release&color=0ea5e9)](https://github.com/ibrother/subman/releases/latest)
 [![Go](https://img.shields.io/github/go-mod/go-version/ibrother/subman?logo=go&logoColor=white&color=00add8)](go.mod)
 [![License](https://img.shields.io/github/license/ibrother/subman?color=64748b)](LICENSE)
 
@@ -14,10 +14,8 @@
 [![Ubuntu 24.04](https://img.shields.io/badge/Ubuntu-24.04%20LTS%20(noble)-E95420?logo=ubuntu&logoColor=white)](https://ibrother.github.io/subman/)
 [![Ubuntu 26.04](https://img.shields.io/badge/Ubuntu-26.04%20LTS%20(resolute)-E95420?logo=ubuntu&logoColor=white)](https://ibrother.github.io/subman/)
 [![Fedora 45](https://img.shields.io/badge/Fedora-45%20(fc45)-51A2DA?logo=fedora&logoColor=white)](https://ibrother.github.io/subman/)
-[![Linux Tarball](https://img.shields.io/badge/Linux-tar.gz-334155?logo=linux&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
 
-[![amd64](https://img.shields.io/badge/Arch-amd64%20(x86__64)-0f172a?logo=intel&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
-[![arm64](https://img.shields.io/badge/Arch-arm64%20(aarch64)-0f172a?logo=arm&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
+[![Arch](https://img.shields.io/badge/Arch-amd64%20%7C%20arm64-0f172a?logo=linux&logoColor=white)](https://github.com/ibrother/subman/releases/latest)
 [![Crypto](https://img.shields.io/badge/age-mlkem768--x25519%20(age1pq1)-059669?logo=letsencrypt&logoColor=white)](#核心特性与安全边界)
 [![Auth](https://img.shields.io/badge/Auth-Cloudflare%20Access%20JWT-F38020?logo=cloudflare&logoColor=white)](#2-cloudflare-tunnel--access-配置清单)
 

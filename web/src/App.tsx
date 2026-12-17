@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Compass, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
 import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
@@ -44,30 +44,37 @@ const preloadAdminPage = () => {
 const KeysPage = lazy(() => preloadKeysPage().then((m) => ({ default: m.KeysPage })))
 const AdminPage = lazy(() => preloadAdminPage().then((m) => ({ default: m.AdminPage })))
 
-type Tab = 'dashboard' | 'keys' | 'admin'
+type Tab = 'dashboard' | 'keys' | 'admin' | 'not-found'
 type AdminSubTab = 'users' | 'nodes' | 'servers'
 type Theme = 'light' | 'dark'
 
-function parseHashRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
+function parseRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
   if (typeof window === 'undefined') {
     return { tab: 'dashboard', adminSubTab: 'users' }
   }
-  const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase()
-  if (raw === 'keys') {
+  const clean = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase()
+  if (clean === '') {
+    return { tab: 'dashboard', adminSubTab: 'users' }
+  }
+  if (clean === 'keys') {
     return { tab: 'keys', adminSubTab: 'users' }
   }
-  if (raw === 'admin' || raw.startsWith('admin/')) {
-    const sub = raw.split('/')[1]
-    const adminSubTab: AdminSubTab = sub === 'nodes' || sub === 'servers' ? sub : 'users'
-    return { tab: 'admin', adminSubTab }
+  if (clean === 'admin' || clean === 'admin/users') {
+    return { tab: 'admin', adminSubTab: 'users' }
   }
-  return { tab: 'dashboard', adminSubTab: 'users' }
+  if (clean === 'admin/nodes') {
+    return { tab: 'admin', adminSubTab: 'nodes' }
+  }
+  if (clean === 'admin/servers') {
+    return { tab: 'admin', adminSubTab: 'servers' }
+  }
+  return { tab: 'not-found', adminSubTab: 'users' }
 }
 
-function buildHashRoute(tab: Tab, adminSubTab: AdminSubTab): string {
-  if (tab === 'keys') return '#keys'
-  if (tab === 'admin') return adminSubTab === 'users' ? '#admin' : `#admin/${adminSubTab}`
-  return '#dashboard'
+function buildRoute(tab: Exclude<Tab, 'not-found'>, adminSubTab: AdminSubTab): string {
+  if (tab === 'keys') return '/keys'
+  if (tab === 'admin') return adminSubTab === 'users' ? '/admin' : `/admin/${adminSubTab}`
+  return '/'
 }
 
 function getInitialTheme(): Theme {
@@ -78,7 +85,7 @@ function getInitialTheme(): Theme {
 }
 
 export function App() {
-  const initialRoute = useRef(parseHashRoute()).current
+  const initialRoute = useRef(parseRoute()).current
   const [me, setMe] = useState<MeResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -201,15 +208,19 @@ export function App() {
   }, [])
 
   const navigateTab = useCallback(
-    (nextTab: Tab, nextAdminSub?: AdminSubTab) => {
+    (nextTab: Exclude<Tab, 'not-found'>, nextAdminSub?: AdminSubTab, replace = false) => {
       const targetSub = nextAdminSub ?? adminSubTab
       setTab(nextTab)
       if (nextAdminSub) {
         setAdminSubTab(nextAdminSub)
       }
-      const nextHash = buildHashRoute(nextTab, targetSub)
-      if (typeof window !== 'undefined' && window.location.hash !== nextHash) {
-        window.history.pushState(null, '', nextHash)
+      const nextPath = buildRoute(nextTab, targetSub)
+      if (typeof window !== 'undefined' && (window.location.pathname !== nextPath || window.location.hash !== '')) {
+        if (replace) {
+          window.history.replaceState(null, '', nextPath)
+        } else {
+          window.history.pushState(null, '', nextPath)
+        }
       }
     },
     [adminSubTab],
@@ -217,20 +228,20 @@ export function App() {
 
   const handleAdminSubTabChange = useCallback((nextSub: AdminSubTab) => {
     setAdminSubTab(nextSub)
-    const nextHash = buildHashRoute('admin', nextSub)
-    if (typeof window !== 'undefined' && window.location.hash !== nextHash) {
-      window.history.pushState(null, '', nextHash)
+    const nextPath = buildRoute('admin', nextSub)
+    if (typeof window !== 'undefined' && (window.location.pathname !== nextPath || window.location.hash !== '')) {
+      window.history.pushState(null, '', nextPath)
     }
   }, [])
 
   useEffect(() => {
-    const onHashChange = () => {
-      const parsed = parseHashRoute()
+    const onPopState = () => {
+      const parsed = parseRoute()
       setTab(parsed.tab)
       setAdminSubTab(parsed.adminSubTab)
     }
-    window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
   useEffect(() => {
@@ -329,9 +340,9 @@ export function App() {
       setAdminMounted(true)
     } else if (!isAdmin && tab === 'admin') {
       setAdminMounted(false)
-      navigateTab('dashboard')
+      setTab('not-found')
     }
-  }, [me, isAdmin, tab, adminMounted, navigateTab])
+  }, [me, isAdmin, tab, adminMounted])
 
   // Converge admin sessions to a single multiplexed SSE stream (/api/admin/online/stream)
   // once AdminPage is mounted and its live stream toggle is enabled.
@@ -838,6 +849,58 @@ export function App() {
               onLogoutForPasskey={() => void handleLogout(true)}
             />
           </Suspense>
+        )}
+        {tab === 'not-found' && (
+          <div className="mx-auto max-w-lg py-10 sm:py-16">
+            <div className="panel-card p-6 text-center sm:p-8">
+              <div
+                className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  border: '1px solid var(--accent-border)',
+                  color: 'var(--accent-text)',
+                }}
+              >
+                <Compass className="h-6 w-6" />
+              </div>
+              <p
+                className="mt-4 inline-block rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                404 · Not Found
+              </p>
+              <h2 className="mt-3 text-lg font-bold tracking-tight">页面不存在</h2>
+              <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                未找到路径{' '}
+                <code className="panel-subtle break-all px-1.5 py-0.5 text-[11px]">
+                  {typeof window !== 'undefined' ? window.location.pathname : ''}
+                </code>
+                ，请检查地址是否正确或返回面板首页。
+              </p>
+              <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+                <button
+                  type="button"
+                  onClick={() => navigateTab('dashboard')}
+                  className="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-4 py-2 text-xs sm:w-auto"
+                >
+                  <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
+                  返回我的面板
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.history.back()}
+                  className="btn-secondary inline-flex w-full items-center justify-center gap-1.5 px-4 py-2 text-xs sm:w-auto"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                  返回上一页
+                </button>
+              </div>
+            </div>
+          </div>
         )}
         {isAdmin && adminMounted && (
           <div className={tab === 'admin' ? '' : 'hidden'}>

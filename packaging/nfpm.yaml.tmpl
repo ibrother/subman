@@ -35,7 +35,7 @@ contents:
     file_info:
       mode: 0640
       owner: root
-      group: root
+      group: subman
 
   - src: "deploy/systemd/xray-resync-hook.sh"
     dst: "/usr/share/subman/xray-resync-hook.sh"
@@ -56,16 +56,17 @@ contents:
     file_info:
       mode: 0750
       owner: root
-      group: root
+      group: subman
 
   - dst: "/var/lib/subman"
     type: "dir"
     file_info:
       mode: 0750
-      owner: root
-      group: root
+      owner: subman
+      group: subman
 
 scripts:
+  preinstall: "packaging/scripts/preinstall.sh"
   postinstall: "packaging/scripts/postinstall.sh"
   preremove: "packaging/scripts/preremove.sh"
   postremove: "packaging/scripts/postremove.sh"

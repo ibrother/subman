@@ -159,6 +159,7 @@ jobs:
             deploy/systemd/subman.service \
             deploy/systemd/xray-resync-hook.sh \
             deploy/systemd/xray-resync-dropin.conf \
+            packaging/scripts/preinstall.sh \
             packaging/scripts/postinstall.sh \
             packaging/scripts/preremove.sh \
             packaging/scripts/postremove.sh
@@ -275,6 +276,11 @@ jobs:
             packaging/install.sh > dist/release/install.sh
           if grep -qE '__[A-Z0-9_]+__' dist/release/install.sh; then
             echo "::error::Unrendered template placeholder found in dist/release/install.sh"
+            exit 1
+          fi
+          RENDERED_FPR="$(bash -c 'set -euo pipefail; eval "$(sed "/^usage()/q" "$1" | sed "\$d")"; printf "%s" "${GPG_KEY_FPR}"' _ dist/release/install.sh)"
+          if [[ "${RENDERED_FPR}" != "${KEY_ID}" ]]; then
+            echo "::error::Rendered dist/release/install.sh GPG_KEY_FPR mismatch (got '${RENDERED_FPR}', want '${KEY_ID}')"
             exit 1
           fi
           chmod 0755 dist/release/install.sh

@@ -10,6 +10,12 @@ packaging/
 *.db-wal
 *.db-shm
 *.log
+*.tsbuildinfo
+.env*
+*.key
+*.pem
+*.asc
+*.gpg
 web/node_modules/
 web/dist/
 README.md

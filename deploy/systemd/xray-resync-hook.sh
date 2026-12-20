@@ -9,7 +9,9 @@ SECRET="${INTERNAL_RESYNC_SECRET:-}"
 sleep 1
 
 if [[ -n "${SECRET}" ]]; then
-  curl -fsS -m 5 -X POST -H "X-Internal-Secret: ${SECRET}" "${PANEL_URL}" >/dev/null || true
+  # Pass secret via curl config stdin (never in process argv) and bypass proxy env vars.
+  printf 'header = "X-Internal-Secret: %s"\n' "${SECRET}" \
+    | curl --noproxy '*' -fsS -m 5 -X POST -K - "${PANEL_URL}" >/dev/null || true
 else
-  curl -fsS -m 5 -X POST "${PANEL_URL}" >/dev/null || true
+  curl --noproxy '*' -fsS -m 5 -X POST "${PANEL_URL}" >/dev/null || true
 fi

@@ -22,19 +22,21 @@ cleanup_tar_tmpdir() {
 }
 trap cleanup_tar_tmpdir EXIT
 
-# Fallback defaults when executed directly from source tree before template rendering
-if [[ "${PAGES_BASE_URL}" == "__PAGES_BASE_URL__" ]]; then
-  PAGES_BASE_URL="https://ibrother.github.io/subman"
-fi
-if [[ "${REPO_SLUG}" == "__REPO_SLUG__" ]]; then
-  REPO_SLUG="ibrother/subman"
-fi
-if [[ "${FEDORA_VER}" == "__FEDORA_VER__" ]]; then
-  FEDORA_VER="45"
-fi
-if [[ "${GPG_KEY_FPR}" == "__GPG_KEY_FPR__" ]]; then
-  GPG_KEY_FPR=""
-fi
+# Fallback defaults when executed directly from source tree before template rendering.
+# Uses glob matching (__*__) rather than literal placeholder names so global sed
+# replacement during release rendering never turns these guards into tautologies.
+case "${PAGES_BASE_URL}" in
+  __*__) PAGES_BASE_URL="https://ibrother.github.io/subman" ;;
+esac
+case "${REPO_SLUG}" in
+  __*__) REPO_SLUG="ibrother/subman" ;;
+esac
+case "${FEDORA_VER}" in
+  __*__) FEDORA_VER="45" ;;
+esac
+case "${GPG_KEY_FPR}" in
+  __*__) GPG_KEY_FPR="" ;;
+esac
 GPG_KEY_FPR="$(printf '%s' "${GPG_KEY_FPR}" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')"
 PAGES_BASE_URL="${PAGES_BASE_URL%/}"
 
@@ -190,6 +192,7 @@ Suites: ${codename}
 Components: main
 Signed-By: /usr/share/keyrings/subman-archive-keyring.gpg
 EOF
+  chmod 0644 /etc/apt/sources.list.d/subman.sources
 
   apt-get update
   apt-get install -y subman

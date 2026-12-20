@@ -8,13 +8,13 @@ if ! id -u subman >/dev/null 2>&1; then
 fi
 
 mkdir -p /var/lib/subman /etc/subman
-chown -R subman:subman /var/lib/subman
+chown -hR subman:subman /var/lib/subman
 chmod 0750 /var/lib/subman
 
-chown root:subman /etc/subman
+chown -h root:subman /etc/subman
 chmod 0750 /etc/subman
-if [ -f /etc/subman/config.yaml ]; then
-  chown root:subman /etc/subman/config.yaml
+if [ -f /etc/subman/config.yaml ] && [ ! -L /etc/subman/config.yaml ]; then
+  chown -h root:subman /etc/subman/config.yaml
   chmod 0640 /etc/subman/config.yaml
 fi
 

@@ -64,7 +64,9 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        run: |
+          mkdir -p web/dist && : > web/dist/.keep
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   pq-cross-verify:
     name: PQ Keygen Cross-Verify (Go ↔ TS)

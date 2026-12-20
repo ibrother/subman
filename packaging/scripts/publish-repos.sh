@@ -171,6 +171,11 @@ if grep -qE '__[A-Z0-9_]+__' "${GH_PAGES_DIR}/install.sh"; then
   echo "::error::Unrendered template placeholder found in ${GH_PAGES_DIR}/install.sh" >&2
   exit 1
 fi
+rendered_fpr="$(bash -c 'set -euo pipefail; eval "$(sed "/^usage()/q" "$1" | sed "\$d")"; printf "%s" "${GPG_KEY_FPR}"' _ "${GH_PAGES_DIR}/install.sh")"
+if [[ "${rendered_fpr}" != "$(printf '%s' "${GPG_KEY_ID}" | tr '[:lower:]' '[:upper:]')" ]]; then
+  echo "::error::Rendered gh-pages install.sh GPG_KEY_FPR mismatch (got '${rendered_fpr}', want '${GPG_KEY_ID}')" >&2
+  exit 1
+fi
 chmod 0755 "${GH_PAGES_DIR}/install.sh"
 gpg_sign detach "${GH_PAGES_DIR}/install.sh" "${GH_PAGES_DIR}/install.sh.asc"
 

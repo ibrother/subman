@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -558,5 +559,60 @@ func TestGetOrCreateSecretPersistsAcrossReopen(t *testing.T) {
 	k2, err := st2.GetOrCreateSecret(ctx, "sub_etag_hmac_key", 32)
 	if err != nil || string(k2) != string(k1) {
 		t.Fatalf("expected persisted secret to match across reopen")
+	}
+}
+
+func TestAtomicUUIDCooldownKeyLimitAndLoginTouchSafety(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "atomic.db")
+	st, err := Open(dbFile)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	u, created, err := st.GetOrProvisionUser(ctx, "bob@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-bob")
+	if err != nil || !created {
+		t.Fatalf("provision bob: created=%v err=%v", created, err)
+	}
+
+	// Atomic UUID cooldown: first reset succeeds, immediate second reset returns CooldownError.
+	if _, err := st.UpdateUserUUIDWithCooldown(ctx, u.ID, "22222222-2222-4222-8222-222222222222", time.Minute); err != nil {
+		t.Fatalf("first uuid reset failed: %v", err)
+	}
+	_, err = st.UpdateUserUUIDWithCooldown(ctx, u.ID, "33333333-3333-4333-8333-333333333333", time.Minute)
+	var cdErr *CooldownError
+	if !errors.As(err, &cdErr) || cdErr.Remaining <= 0 {
+		t.Fatalf("expected CooldownError on immediate second reset, got: %v", err)
+	}
+
+	// Atomic public key limit returns ErrKeyLimitReached.
+	if _, err := st.AddUserPublicKey(ctx, u.ID, "dev1", "age1pq1keyone", 1); err != nil {
+		t.Fatalf("add first key: %v", err)
+	}
+	if _, err := st.AddUserPublicKey(ctx, u.ID, "dev2", "age1pq1keytwo", 1); !errors.Is(err, ErrKeyLimitReached) {
+		t.Fatalf("expected ErrKeyLimitReached, got: %v", err)
+	}
+
+	// Login touch for non-seed user must NOT revert disabled status or role.
+	if _, err := st.SetUserEnabled(ctx, u.ID, false); err != nil {
+		t.Fatalf("disable bob: %v", err)
+	}
+	// Backdate last_login_at so GetOrProvisionUser triggers a touch write.
+	old := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	if _, err := st.db.ExecContext(ctx, `UPDATE users SET last_login_at = ? WHERE id = ?`, old, u.ID); err != nil {
+		t.Fatalf("backdate last_login_at: %v", err)
+	}
+	reloaded, _, err := st.GetOrProvisionUser(ctx, "bob@example.com", false, "unused", "unused")
+	if err != nil {
+		t.Fatalf("get or provision bob: %v", err)
+	}
+	if reloaded.Enabled {
+		t.Fatalf("expected disabled user to stay disabled after login touch")
+	}
+
+	// SQLite files should be restricted to 0600.
+	if info, err := os.Stat(dbFile); err == nil && info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected db file mode 0600, got %o", info.Mode().Perm())
 	}
 }

@@ -32,6 +32,7 @@ type Verifier struct {
 	mu          sync.RWMutex
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
+	refreshMu   sync.Mutex
 	lastRefresh time.Time
 }
 
@@ -41,9 +42,14 @@ func NewCFAccessVerifier(teamDomain, audience string) *Verifier {
 		teamDomain: td,
 		audience:   strings.TrimSpace(audience),
 		certsURL:   "https://" + td + "/cdn-cgi/access/certs",
-		httpClient: &http.Client{Timeout: 8 * time.Second},
-		now:        time.Now,
-		keys:       make(map[string]*rsa.PublicKey),
+		httpClient: &http.Client{
+			Timeout: 8 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		now:  time.Now,
+		keys: make(map[string]*rsa.PublicKey),
 	}
 }
 
@@ -68,6 +74,7 @@ type jwksResponse struct {
 		Kid string `json:"kid"`
 		Kty string `json:"kty"`
 		Alg string `json:"alg"`
+		Use string `json:"use"`
 		N   string `json:"n"`
 		E   string `json:"e"`
 	} `json:"keys"`
@@ -84,15 +91,24 @@ func ExtractTokenFromRequest(r *http.Request) string {
 }
 
 func (v *Verifier) VerifyToken(ctx context.Context, rawToken string) (string, error) {
+	email, _, err := v.VerifyTokenWithExpiry(ctx, rawToken)
+	return email, err
+}
+
+func (v *Verifier) VerifyTokenWithExpiry(ctx context.Context, rawToken string) (string, time.Time, error) {
 	claims, err := v.verifyClaims(ctx, rawToken)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
 	if email == "" || !strings.Contains(email, "@") {
-		return "", fmt.Errorf("%w: missing email claim", ErrInvalidToken)
+		return "", time.Time{}, fmt.Errorf("%w: missing email claim", ErrInvalidToken)
 	}
-	return email, nil
+	var exp time.Time
+	if claims.Exp > 0 {
+		exp = time.Unix(claims.Exp, 0).UTC()
+	}
+	return email, exp, nil
 }
 
 // VerifyServiceToken validates a Cloudflare Access Service Token JWT forwarded in
@@ -197,7 +213,7 @@ func audienceMatches(raw json.RawMessage, expected string) bool {
 func (v *Verifier) getKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.RLock()
 	k, ok := v.keys[kid]
-	fresh := time.Since(v.fetchedAt) < 5*time.Minute
+	fresh := !v.fetchedAt.IsZero() && v.now().Sub(v.fetchedAt) < 5*time.Minute
 	v.mu.RUnlock()
 	if ok && fresh {
 		return k, nil
@@ -220,22 +236,32 @@ func (v *Verifier) getKey(ctx context.Context, kid string) (*rsa.PublicKey, erro
 }
 
 func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.refreshMu.Lock()
+	defer v.refreshMu.Unlock()
 
-	if !forceOnMiss && time.Since(v.fetchedAt) < 5*time.Minute {
+	v.mu.RLock()
+	fetchedAt := v.fetchedAt
+	hasKeys := len(v.keys) > 0
+	v.mu.RUnlock()
+
+	if !forceOnMiss && !fetchedAt.IsZero() && v.now().Sub(fetchedAt) < 5*time.Minute {
 		return nil
 	}
-	if forceOnMiss && time.Since(v.lastRefresh) < 10*time.Second && len(v.keys) > 0 {
+	if !v.lastRefresh.IsZero() && v.now().Sub(v.lastRefresh) < 10*time.Second && hasKeys {
 		return nil
 	}
-	v.lastRefresh = time.Now()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.certsURL, nil)
+	// Detach from caller cancellation so a disconnecting client cannot abort a shared
+	// JWKS fetch or poison the 10s refresh cooldown during a legitimate key rotation.
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, v.certsURL, nil)
 	if err != nil {
 		return err
 	}
 	resp, err := v.httpClient.Do(req)
+	v.lastRefresh = v.now()
 	if err != nil {
 		return fmt.Errorf("fetch cf access certs: %w", err)
 	}
@@ -258,30 +284,43 @@ func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
 		if jwk.Kty != "RSA" || jwk.Kid == "" || jwk.N == "" || jwk.E == "" {
 			continue
 		}
+		if jwk.Alg != "" && jwk.Alg != "RS256" {
+			continue
+		}
+		if jwk.Use != "" && jwk.Use != "sig" {
+			continue
+		}
 		nb, err := base64.RawURLEncoding.DecodeString(jwk.N)
 		if err != nil {
 			continue
 		}
+		n := new(big.Int).SetBytes(nb)
+		if n.BitLen() < 2048 || n.Bit(0) == 0 {
+			continue
+		}
 		eb, err := base64.RawURLEncoding.DecodeString(jwk.E)
-		if err != nil {
+		if err != nil || len(eb) == 0 || len(eb) > 4 {
 			continue
 		}
 		eInt := 0
 		for _, b := range eb {
 			eInt = (eInt << 8) | int(b)
 		}
-		if eInt <= 0 {
+		if eInt < 3 || eInt%2 == 0 {
 			continue
 		}
 		next[jwk.Kid] = &rsa.PublicKey{
-			N: new(big.Int).SetBytes(nb),
+			N: n,
 			E: eInt,
 		}
 	}
 	if len(next) == 0 {
 		return errors.New("no valid RSA keys in cf access certs")
 	}
+
+	v.mu.Lock()
 	v.keys = next
-	v.fetchedAt = time.Now()
+	v.fetchedAt = v.now()
+	v.mu.Unlock()
 	return nil
 }

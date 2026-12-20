@@ -111,4 +111,172 @@ func TestCFAccessVerifier(t *testing.T) {
 	if _, err := v.VerifyServiceToken(context.Background(), tok, "abcd1234.access"); err == nil {
 		t.Fatalf("expected human JWT to be rejected by VerifyServiceToken")
 	}
+
+	// VerifyTokenWithExpiry returns the exact JWT exp timestamp.
+	wantExp := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
+	expTok := signTestJWT(t, priv, kid, map[string]any{
+		"iss":   "https://demo.cloudflareaccess.com",
+		"aud":   []string{"aud-tag-123"},
+		"email": "alice@example.com",
+		"exp":   wantExp.Unix(),
+	})
+	gotEmail, gotExp, err := v.VerifyTokenWithExpiry(context.Background(), expTok)
+	if err != nil || gotEmail != "alice@example.com" || !gotExp.Equal(wantExp) {
+		t.Fatalf("expected email=alice@example.com exp=%v, got %q %v err=%v", wantExp, gotEmail, gotExp, err)
+	}
+}
+
+func TestCFAccessVerifierNoRedirectAndNonBlockingRefresh(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gen rsa key: %v", err)
+	}
+	const kid = "cached-kid"
+
+	// 1. Redirect from JWKS endpoint must be rejected (no SSRF redirect following).
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://127.0.0.1:1/evil", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	vRedir := NewCFAccessVerifier("demo.cloudflareaccess.com", "aud-tag-123")
+	vRedir.certsURL = redirSrv.URL
+	tok := signTestJWT(t, priv, kid, map[string]any{
+		"iss":   "https://demo.cloudflareaccess.com",
+		"aud":   []string{"aud-tag-123"},
+		"email": "alice@example.com",
+		"exp":   time.Now().Add(10 * time.Minute).Unix(),
+	})
+	if _, err := vRedir.VerifyToken(context.Background(), tok); err == nil {
+		t.Fatalf("expected redirect from JWKS endpoint to be rejected")
+	}
+
+	// 2. While a slow refresh is in flight for an unknown kid, cached-key verifications must not block.
+	gate := make(chan struct{})
+	inHandler := make(chan struct{}, 1)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case inHandler <- struct{}{}:
+		default:
+		}
+		<-gate
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer slowSrv.Close()
+
+	v := NewCFAccessVerifier("demo.cloudflareaccess.com", "aud-tag-123")
+	v.certsURL = slowSrv.URL
+	v.mu.Lock()
+	v.keys[kid] = &priv.PublicKey
+	v.fetchedAt = time.Now()
+	v.mu.Unlock()
+
+	missTok := signTestJWT(t, priv, "unknown-kid", map[string]any{
+		"iss":   "https://demo.cloudflareaccess.com",
+		"aud":   []string{"aud-tag-123"},
+		"email": "alice@example.com",
+		"exp":   time.Now().Add(10 * time.Minute).Unix(),
+	})
+	missDone := make(chan struct{})
+	go func() {
+		defer close(missDone)
+		_, _ = v.VerifyToken(context.Background(), missTok)
+	}()
+
+	select {
+	case <-inHandler:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("slow JWKS handler was not reached")
+	}
+
+	// Cached key must verify immediately without blocking behind the slow network fetch.
+	verifyDone := make(chan error, 1)
+	go func() {
+		_, err := v.VerifyToken(context.Background(), tok)
+		verifyDone <- err
+	}()
+	select {
+	case err := <-verifyDone:
+		if err != nil {
+			t.Fatalf("expected cached verification to succeed during slow refresh, got: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("cached key verification blocked while JWKS refresh was in flight")
+	}
+
+	close(gate)
+	<-missDone
+}
+
+func TestCFAccessVerifierStaleOutageBackoffAndStrictJWK(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gen rsa key: %v", err)
+	}
+	const kid = "cached-kid"
+
+	// 1. Stale cached key (>5m) during CF certs outage must back off for 10s (no refresh storm).
+	var hits int
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failSrv.Close()
+
+	v := NewCFAccessVerifier("demo.cloudflareaccess.com", "aud-tag-123")
+	v.certsURL = failSrv.URL
+	v.mu.Lock()
+	v.keys[kid] = &priv.PublicKey
+	v.fetchedAt = time.Now().Add(-10 * time.Minute)
+	v.mu.Unlock()
+
+	tok := signTestJWT(t, priv, kid, map[string]any{
+		"iss":   "https://demo.cloudflareaccess.com",
+		"aud":   []string{"aud-tag-123"},
+		"email": "alice@example.com",
+		"exp":   time.Now().Add(10 * time.Minute).Unix(),
+	})
+	for i := 0; i < 5; i++ {
+		if _, err := v.VerifyToken(context.Background(), tok); err != nil {
+			t.Fatalf("call %d expected fallback to cached key, got err=%v", i, err)
+		}
+	}
+	if hits != 1 {
+		t.Fatalf("expected exactly 1 JWKS refresh attempt within 10s cooldown, got %d", hits)
+	}
+
+	// 2. Reject zero-padded short RSA modulus and non-sig (use="enc") JWKs.
+	paddedShort := make([]byte, 256)
+	paddedShort[255] = 0x05 // 3-bit modulus padded to 256 bytes
+	badJWKS, _ := json.Marshal(map[string]any{
+		"keys": []map[string]string{
+			{
+				"kid": "padded-weak",
+				"kty": "RSA",
+				"alg": "RS256",
+				"use": "sig",
+				"n":   base64.RawURLEncoding.EncodeToString(paddedShort),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(65537).Bytes()),
+			},
+			{
+				"kid": "enc-only",
+				"kty": "RSA",
+				"alg": "RS256",
+				"use": "enc",
+				"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.PublicKey.E)).Bytes()),
+			},
+		},
+	})
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(badJWKS)
+	}))
+	defer badSrv.Close()
+
+	vBad := NewCFAccessVerifier("demo.cloudflareaccess.com", "aud-tag-123")
+	vBad.certsURL = badSrv.URL
+	if err := vBad.refreshKeys(context.Background(), true); err == nil {
+		t.Fatalf("expected padded weak RSA and use=enc keys to be rejected")
+	}
 }

@@ -31,8 +31,12 @@ type GRPCClient struct {
 }
 
 func DialGRPC(addr string) (Client, error) {
+	target := strings.TrimSpace(addr)
+	if target != "" && !strings.Contains(target, "://") {
+		target = "dns:///" + target
+	}
 	conn, err := grpc.NewClient(
-		addr,
+		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.ForceCodec(rawProtoCodec{})),
 	)

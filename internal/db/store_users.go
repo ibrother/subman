@@ -85,33 +85,53 @@ func (s *Store) ListUsers(ctx context.Context, enabledOnly bool) ([]User, error)
 // GetOrProvisionUser implements JIT provisioning with seed-admin promotion.
 // Returns (user, created, error).
 func (s *Store) GetOrProvisionUser(ctx context.Context, email string, isSeedAdmin bool, newUUID, newToken string) (User, bool, error) {
+	return s.GetOrProvisionUserWith(ctx, email, isSeedAdmin, func() (string, string, error) {
+		return newUUID, newToken, nil
+	})
+}
+
+// GetOrProvisionUserWith is identical to GetOrProvisionUser except credential generation
+// is invoked lazily only when a brand-new user is actually being provisioned.
+func (s *Store) GetOrProvisionUserWith(ctx context.Context, email string, isSeedAdmin bool, genCreds func() (uuid, subToken string, err error)) (User, bool, error) {
 	norm := strings.ToLower(strings.TrimSpace(email))
 	now := nowRFC3339()
 
 	u, err := s.GetUserByEmail(ctx, norm)
 	if err == nil {
-		// Enforce seed admin role + enabled state; throttle last_login_at writes to avoid
-		// turning every read-only API request into a SQLite write transaction.
-		role := u.Role
-		enabled := u.Enabled
-		if isSeedAdmin {
-			role = "admin"
-			enabled = true
-		}
+		// Enforce seed admin role + enabled state; for regular users NEVER overwrite role
+		// or enabled during a login touch so concurrent admin disable/demote cannot be reverted.
 		needsTouch := u.LastLoginAt == nil || time.Since(*u.LastLoginAt) >= loginTouchInterval
-		if role == u.Role && enabled == u.Enabled && !needsTouch {
+		if isSeedAdmin {
+			if u.Role == "admin" && u.Enabled && !needsTouch {
+				return u, false, nil
+			}
+			if _, err := s.db.ExecContext(ctx, `
+				UPDATE users SET role = 'admin', enabled = 1, last_login_at = ?, updated_at = ?
+				WHERE id = ?
+			`, now, now, u.ID); err != nil {
+				return User{}, false, err
+			}
+			u, err = s.GetUserByID(ctx, u.ID)
+			return u, false, err
+		}
+		if !needsTouch {
 			return u, false, nil
 		}
 		if _, err := s.db.ExecContext(ctx, `
-			UPDATE users SET role = ?, enabled = ?, last_login_at = ?, updated_at = ?
+			UPDATE users SET last_login_at = ?, updated_at = ?
 			WHERE id = ?
-		`, role, boolToInt(enabled), now, now, u.ID); err != nil {
+		`, now, now, u.ID); err != nil {
 			return User{}, false, err
 		}
 		u, err = s.GetUserByID(ctx, u.ID)
 		return u, false, err
 	}
 	if !errors.Is(err, ErrNotFound) {
+		return User{}, false, err
+	}
+
+	newUUID, newToken, err := genCreds()
+	if err != nil {
 		return User{}, false, err
 	}
 
@@ -139,6 +159,45 @@ func (s *Store) GetOrProvisionUser(ctx context.Context, email string, isSeedAdmi
 	}
 	u, err = s.GetUserByID(ctx, id)
 	return u, true, err
+}
+
+func (s *Store) UpdateUserUUIDWithCooldown(ctx context.Context, userID int64, newUUID string, cooldown time.Duration) (User, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var resetAtRaw sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT uuid_reset_at FROM users WHERE id = ?`, userID).Scan(&resetAtRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, err
+	}
+	if cooldown > 0 {
+		if lastReset := parseTimePtr(resetAtRaw); lastReset != nil {
+			if rem := cooldown - time.Since(*lastReset); rem > 0 {
+				return User{}, &CooldownError{Remaining: rem}
+			}
+		}
+	}
+
+	now := nowRFC3339()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE users SET xray_uuid = ?, uuid_reset_at = ?, updated_at = ? WHERE id = ?
+	`, newUUID, now, now, userID)
+	if err != nil {
+		return User{}, err
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		return User{}, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
+	}
+	return s.GetUserByID(ctx, userID)
 }
 
 func (s *Store) UpdateUserUUID(ctx context.Context, userID int64, newUUID string, recordCooldown bool) (User, error) {
@@ -408,18 +467,26 @@ func (s *Store) ListUserPublicKeys(ctx context.Context, userID int64) ([]UserPub
 }
 
 func (s *Store) AddUserPublicKey(ctx context.Context, userID int64, label, pubKey string, maxKeys int) (UserPublicKey, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPublicKey{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_public_keys WHERE user_id = ?`, userID).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_public_keys WHERE user_id = ?`, userID).Scan(&count); err != nil {
 		return UserPublicKey{}, err
 	}
 	if maxKeys > 0 && count >= maxKeys {
-		return UserPublicKey{}, fmt.Errorf("public key limit reached (%d)", maxKeys)
+		return UserPublicKey{}, ErrKeyLimitReached
 	}
+	cleanLabel := strings.TrimSpace(label)
+	cleanKey := strings.TrimSpace(pubKey)
 	now := nowRFC3339()
-	res, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO user_public_keys (user_id, label, public_key, created_at)
 		VALUES (?, ?, ?, ?)
-	`, userID, strings.TrimSpace(label), strings.TrimSpace(pubKey), now)
+	`, userID, cleanLabel, cleanKey, now)
 	if err != nil {
 		if isConstraintErr(err) {
 			return UserPublicKey{}, ErrDuplicate
@@ -430,11 +497,14 @@ func (s *Store) AddUserPublicKey(ctx context.Context, userID int64, label, pubKe
 	if err != nil {
 		return UserPublicKey{}, err
 	}
+	if err := tx.Commit(); err != nil {
+		return UserPublicKey{}, err
+	}
 	return UserPublicKey{
 		ID:        id,
 		UserID:    userID,
-		Label:     strings.TrimSpace(label),
-		PublicKey: strings.TrimSpace(pubKey),
+		Label:     cleanLabel,
+		PublicKey: cleanKey,
 		CreatedAt: parseTime(now),
 	}, nil
 }

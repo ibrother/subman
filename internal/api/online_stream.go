@@ -53,8 +53,9 @@ func (h *onlineHub) subscribe() (ch chan []byte, initial []byte, unsubscribe fun
 	ch = make(chan []byte, 2)
 	h.subs[ch] = struct{}{}
 
-	// Send latest cached snapshot immediately if available so additional/reconnecting tabs render right away.
-	if len(h.lastJSON) > 0 {
+	// Send latest cached snapshot immediately only if it is fresh so reconnecting tabs
+	// do not receive hours-old online data after polling was idle.
+	if len(h.lastJSON) > 0 && !h.lastAt.IsZero() && time.Since(h.lastAt) <= 2*h.interval {
 		initial = append([]byte(nil), h.lastJSON...)
 	}
 
@@ -73,9 +74,14 @@ func (h *onlineHub) subscribe() (ch chan []byte, initial []byte, unsubscribe fun
 				delete(h.subs, ch)
 				close(ch)
 			}
-			if len(h.subs) == 0 && h.cancel != nil {
-				h.cancel()
-				h.cancel = nil
+			if len(h.subs) == 0 {
+				if h.cancel != nil {
+					h.cancel()
+					h.cancel = nil
+				}
+				h.lastJSON = nil
+				h.lastSig = ""
+				h.lastAt = time.Time{}
 			}
 			h.mu.Unlock()
 		})
@@ -174,22 +180,28 @@ func (h *onlineHub) sampleAndBroadcast(ctx context.Context, force bool) {
 }
 
 func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request) {
+	user := userFromContext(r.Context())
+	tokenExp := tokenExpFromContext(r.Context())
+
 	// Subscribe BEFORE writing 200 headers so connection caps can cleanly return 429
 	// and no event published after EventSource.onopen fires can ever be missed.
-	var evCh chan []byte
+	var evSub *sseSub
+	var evCh <-chan []byte
 	if s.events != nil {
 		var unsubEvents func()
 		var ok bool
-		evCh, unsubEvents, ok = s.events.subscribeAdmin()
+		evSub, unsubEvents, ok = s.events.subscribeAdmin(user.ID)
 		if !ok {
 			writeError(w, http.StatusTooManyRequests, "管理员实时连接数已达上限，请关闭多余标签页后重试")
 			return
 		}
 		defer unsubEvents()
+		evCh = evSub.ch
 	}
 
 	rc := http.NewResponseController(w)
-	// Disable http.Server.WriteTimeout for this long-lived SSE stream only.
+	// Disable http.Server.WriteTimeout for this long-lived SSE stream only;
+	// each individual frame write enforces sseWriteTimeout.
 	_ = rc.SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -202,13 +214,19 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 	defer unsubscribe()
 
 	// Flush an initial SSE comment immediately so EventSource.onopen fires right away.
-	_, _ = w.Write([]byte(": connected\n\n"))
-	_ = rc.Flush()
+	if !writeSSERaw(w, rc, []byte(": connected\n\n")) {
+		return
+	}
 
 	if len(initial) > 0 {
 		if !writeSSEFrame(w, rc, "online", initial) {
 			return
 		}
+	}
+
+	expTimer, expC := newTokenExpiryTimer(tokenExp)
+	if expTimer != nil {
+		defer expTimer.Stop()
 	}
 
 	keepalive := time.NewTicker(onlineKeepaliveInterval)
@@ -217,6 +235,9 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-expC:
+			writeSSEAuthExpired(w, rc, "jwt_expired")
 			return
 		case data, ok := <-ch:
 			if !ok {
@@ -227,16 +248,18 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 			}
 		case evData, ok := <-evCh:
 			if !ok {
+				if evSub != nil && evSub.revoked.Load() {
+					writeSSEAuthExpired(w, rc, "revoked")
+				}
 				return
 			}
 			if !writeSSEFrame(w, rc, "refresh", evData) {
 				return
 			}
 		case <-keepalive.C:
-			if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+			if !writeSSERaw(w, rc, []byte(": keepalive\n\n")) {
 				return
 			}
-			_ = rc.Flush()
 		}
 	}
 }

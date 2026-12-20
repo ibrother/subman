@@ -161,42 +161,32 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	)
 
 	var wg sync.WaitGroup
-	wg.Add(7)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		serverInbounds, inboundsErr = s.store.ListServerInbounds(ctx)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		nodes, nodesErr = s.store.ListNodes(ctx, false)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		users, usersErr = s.store.ListUsersAdminView(ctx, month, tzOffset)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		globalTotals, totalsErr = s.store.GetGlobalTrafficTotals(ctx, today, month, tzOffset)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		globalDaily, dailyErr = s.store.GetGlobalDailyTraffic(ctx, since30d, tzOffset)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		inboundTraffic, ibTrafficErr = s.store.ListInboundTrafficSummary(ctx, today, month, tzOffset)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		auditLogs, auditErr = s.store.ListAuditLogs(ctx, 60)
-	}()
+	})
 	if s.xrayMgr != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			serverRuntime = s.xrayMgr.ListServerRuntimeInfo(ctx, servers, refreshXray)
 			latestXray = s.xrayMgr.GetLatestXrayReleaseAsync()
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -317,6 +307,10 @@ func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_toggle", target.Email, fmt.Sprintf("enabled=%v", req.Enabled))
+	if !req.Enabled {
+		s.events.revokeAdmin(targetID)
+		s.events.revokeUser(targetID)
+	}
 	s.events.publishAdminAndUser(targetID, "user_toggle", target.Email)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -371,7 +365,9 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_delete", target.Email, "deleted user and cascaded keys/bindings/traffic")
-	s.events.publishAdminAndUser(targetID, "user_delete", target.Email)
+	s.events.revokeAdmin(targetID)
+	s.events.revokeUser(targetID)
+	s.events.publishAdmin("user_delete", target.Email)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted":      true,
@@ -424,6 +420,9 @@ func (s *Server) handleAdminSetUserRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_role", target.Email, "role="+req.Role)
+	if req.Role != "admin" {
+		s.events.revokeAdmin(targetID)
+	}
 	s.events.publishAdminAndUser(targetID, "user_role", target.Email)
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 }
@@ -643,7 +642,8 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "创建节点模板失败: "+err.Error())
+		s.logger.Error("create node failed", "name", name, "err", err)
+		writeError(w, http.StatusInternalServerError, "创建节点模板失败")
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, fmt.Sprintf("protocol=%s inbounds=%d", node.Protocol, len(node.InboundIDs)))
@@ -692,7 +692,8 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "更新节点模板失败: "+err.Error())
+		s.logger.Error("update node failed", "node_id", nodeID, "err", err)
+		writeError(w, http.StatusInternalServerError, "更新节点模板失败")
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v inbounds=%d", node.Enabled, len(node.InboundIDs)))
@@ -858,7 +859,7 @@ type serverRequest struct {
 
 func validateGRPCAddr(raw string) error {
 	addr := strings.TrimSpace(raw)
-	if addr == "" || strings.ContainsAny(addr, " \t\r\n/") {
+	if addr == "" || strings.ContainsAny(addr, " \t\r\n/?#") {
 		return errors.New("gRPC 地址格式必须为 host:port（如 127.0.0.1:10085）")
 	}
 	host, portStr, err := net.SplitHostPort(addr)
@@ -991,6 +992,10 @@ func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminXraySync(w http.ResponseWriter, r *http.Request) {
+	if s.xrayMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "Xray 同步器未启用")
+		return
+	}
 	actor := userFromContext(r.Context())
 	rep := s.xrayMgr.SyncAll(r.Context())
 	statsErr := s.xrayMgr.CollectStatsAll(r.Context())
@@ -1001,7 +1006,8 @@ func (s *Server) handleAdminXraySync(w http.ResponseWriter, r *http.Request) {
 		"sync_report": rep,
 	}
 	if statsErr != nil {
-		resp["stats_error"] = statsErr.Error()
+		s.logger.Warn("manual xray stats collection partial failure", "err", statsErr)
+		resp["stats_error"] = "部分节点流量采集失败，后台将自动重试"
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

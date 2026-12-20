@@ -141,6 +141,9 @@ func (c Config) Validate() error {
 	if (c.SubCFClientID != "") != (c.SubCFClientSecret != "") {
 		return errors.New("sub_cf_client_id and sub_cf_client_secret must both be set together")
 	}
+	if c.SubCFAccessAudience != "" && !c.SubCFServiceTokenEnabled() {
+		return errors.New("sub_cf_access_audience requires sub_cf_client_id and sub_cf_client_secret to be configured")
+	}
 	if !hasCF && !hasDev {
 		return errors.New("authentication not configured: set CF_ACCESS_TEAM_DOMAIN & CF_ACCESS_AUDIENCE (or DEV_AUTH_EMAIL for local dev)")
 	}
@@ -209,7 +212,11 @@ func applyEnvDuration(dst *time.Duration, key string) error {
 }
 
 func splitEmails(raw string) []string {
-	return normalizeEmails(strings.Split(raw, ","))
+	var parts []string
+	for item := range strings.SplitSeq(raw, ",") {
+		parts = append(parts, item)
+	}
+	return normalizeEmails(parts)
 }
 
 func normalizeEmails(in []string) []string {

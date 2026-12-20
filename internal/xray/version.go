@@ -73,7 +73,19 @@ func NewVersionTracker(xrayBinPath string) *VersionTracker {
 	return &VersionTracker{
 		xrayBinPath: strings.TrimSpace(xrayBinPath),
 		releaseURL:  xrayLatestReleaseAPI,
-		httpClient:  &http.Client{Timeout: 6 * time.Second},
+		httpClient: &http.Client{
+			Timeout: 6 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 || req.URL.Scheme != "https" {
+					return http.ErrUseLastResponse
+				}
+				host := strings.ToLower(req.URL.Hostname())
+				if host != "api.github.com" && host != "github.com" {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
 	}
 }
 
@@ -106,7 +118,7 @@ func (vt *VersionTracker) DetectLocalVersion(ctx context.Context) (string, strin
 		}
 		seen[bin] = struct{}{}
 
-		cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		cmdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		out, err := exec.CommandContext(cmdCtx, bin, "version").CombinedOutput()
 		cancel()
 		if err != nil {
@@ -187,28 +199,29 @@ func (vt *VersionTracker) fetchAndCacheLatestRelease(ctx context.Context) Latest
 
 	resp, err := vt.httpClient.Do(req)
 	now := time.Now().UTC()
-	if err != nil {
-		info := LatestReleaseInfo{CheckedAt: &now, Error: "无法访问 GitHub Releases API"}
+	cacheErr := func(msg string) LatestReleaseInfo {
 		vt.mu.Lock()
+		info := vt.latestRel
+		info.CheckedAt = &now
+		info.Error = msg
 		vt.latestRel = info
 		vt.latestRelAt = now
 		vt.mu.Unlock()
 		return info
+	}
+
+	if err != nil {
+		return cacheErr("无法访问 GitHub Releases API")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		info := LatestReleaseInfo{CheckedAt: &now, Error: "GitHub API 返回状态 " + resp.Status}
-		vt.mu.Lock()
-		vt.latestRel = info
-		vt.latestRelAt = now
-		vt.mu.Unlock()
-		return info
+		return cacheErr("GitHub API 返回状态 " + resp.Status)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
-		return LatestReleaseInfo{CheckedAt: &now, Error: err.Error()}
+		return cacheErr("读取 GitHub Releases API 响应失败")
 	}
 
 	var gh struct {
@@ -217,7 +230,7 @@ func (vt *VersionTracker) fetchAndCacheLatestRelease(ctx context.Context) Latest
 		PublishedAt string `json:"published_at"`
 	}
 	if err := json.Unmarshal(body, &gh); err != nil {
-		return LatestReleaseInfo{CheckedAt: &now, Error: err.Error()}
+		return cacheErr("解析 GitHub Releases API 响应失败")
 	}
 
 	tag := strings.TrimSpace(gh.TagName)

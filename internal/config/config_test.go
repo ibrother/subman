@@ -37,3 +37,15 @@ func TestLoadAllowsEmptyYAMLWithEnv(t *testing.T) {
 		t.Fatalf("unexpected dev_auth_email: %q", cfg.DevAuthEmail)
 	}
 }
+
+func TestValidateRejectsOrphanSubCFAudience(t *testing.T) {
+	cfg := Default()
+	cfg.CFAccessTeamDomain = "demo.cloudflareaccess.com"
+	cfg.CFAccessAudience = "panel-aud"
+	cfg.SubCFAccessAudience = "sub-aud-only"
+
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "sub_cf_access_audience") {
+		t.Fatalf("expected orphan sub_cf_access_audience validation error, got: %v", err)
+	}
+}

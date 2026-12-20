@@ -1,10 +1,11 @@
 package xray
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,6 +90,10 @@ type Manager struct {
 	cbMu    sync.RWMutex
 	onSync  func(SyncReport)
 	onStats func(changedUserIDs []int64)
+
+	bgMu     sync.Mutex
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logger *slog.Logger) *Manager {
@@ -145,9 +150,7 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 			}
 		}
 
-		wg.Add(1)
-		go func(idx int, sv db.Server) {
-			defer wg.Done()
+		wg.Go(func() {
 			info := ServerRuntimeInfo{ServerID: sv.ID}
 			if IsLoopbackAddr(sv.GRPCAddr) {
 				ver, note := m.versions.DetectLocalVersion(ctx)
@@ -169,8 +172,8 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 			m.stateMu.Lock()
 			m.runtimeState[sv.ID] = serverRuntimeCache{info: info, fetchedAt: time.Now()}
 			m.stateMu.Unlock()
-			results[idx] = info
-		}(i, sv)
+			results[i] = info
+		})
 	}
 	wg.Wait()
 
@@ -181,6 +184,17 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 }
 
 func (m *Manager) Close() {
+	m.bgMu.Lock()
+	cancel := m.bgCancel
+	m.bgCancel = nil
+	m.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	// Wait for any in-flight periodic sync or detached traffic persistence to finish
+	// before closing gRPC clients (and before caller's deferred store.Close()).
+	m.bgWG.Wait()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for addr, c := range m.clients {
@@ -232,7 +246,15 @@ func (m *Manager) Start(ctx context.Context) {
 		}
 	}
 
-	go func() {
+	bgCtx, cancel := context.WithCancel(ctx)
+	m.bgMu.Lock()
+	if m.bgCancel != nil {
+		m.bgCancel()
+	}
+	m.bgCancel = cancel
+	m.bgMu.Unlock()
+
+	m.bgWG.Go(func() {
 		syncTicker := time.NewTicker(m.syncInterval)
 		statsTicker := time.NewTicker(m.statsInterval)
 		defer syncTicker.Stop()
@@ -240,10 +262,10 @@ func (m *Manager) Start(ctx context.Context) {
 
 		for {
 			select {
-			case <-ctx.Done():
+			case <-bgCtx.Done():
 				return
 			case <-syncTicker.C:
-				rep := m.SyncAll(ctx)
+				rep := m.SyncAll(bgCtx)
 				changed := len(rep.Results) != len(lastErrByServer)
 				nextErrs := make(map[int64]string, len(rep.Results))
 				for _, r := range rep.Results {
@@ -268,7 +290,7 @@ func (m *Manager) Start(ctx context.Context) {
 					}
 				}
 			case <-statsTicker.C:
-				changedUIDs, anyDelta, err := m.collectStatsAll(ctx)
+				changedUIDs, anyDelta, err := m.collectStatsAll(bgCtx)
 				if err != nil {
 					m.logger.Warn("periodic xray stats collection error", "err", err)
 				} else if anyDelta {
@@ -281,7 +303,7 @@ func (m *Manager) Start(ctx context.Context) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 // SyncAll idempotently reconciles all enabled Xray servers' inbounds against DB state concurrently.
@@ -315,11 +337,9 @@ func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 	results := make([]ServerSyncResult, len(enabled))
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
-		wg.Add(1)
-		go func(idx int, sv db.Server) {
-			defer wg.Done()
-			results[idx] = m.syncServer(ctx, sv, usersByInbound)
-		}(i, sv)
+		wg.Go(func() {
+			results[i] = m.syncServer(ctx, sv, usersByInbound)
+		})
 	}
 	wg.Wait()
 	report.Results = results
@@ -373,7 +393,7 @@ func inboundSignature(inputs []db.DiscoveredInboundInput) string {
 	for i, item := range inputs {
 		parts[i] = item.Tag + "=" + item.Protocol
 	}
-	sort.Strings(parts)
+	slices.Sort(parts)
 	return strings.Join(parts, ";")
 }
 
@@ -470,22 +490,20 @@ func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 	errsByIdx := make([]string, len(enabled))
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
-		wg.Add(1)
-		go func(idx int, sv db.Server) {
-			defer wg.Done()
+		wg.Go(func() {
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
-				errsByIdx[idx] = fmt.Sprintf("%s: %v", sv.Name, err)
+				errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
 				return
 			}
 			if _, err := m.discoverAndPersistInbounds(ctx, sv, client, true); err != nil {
-				errsByIdx[idx] = fmt.Sprintf("%s: %v", sv.Name, err)
+				errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
 				return
 			}
 			m.recordServerHealth(ctx, sv.ID, true, "", true)
-		}(i, sv)
+		})
 	}
 	wg.Wait()
 
@@ -615,19 +633,17 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 	errsByIdx := make([][]string, len(enabled))
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
-		wg.Add(1)
-		go func(idx int, sv db.Server) {
-			defer wg.Done()
+		wg.Go(func() {
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
-				errsByIdx[idx] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
+				errsByIdx[i] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
 
 			inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client, false)
 			if err != nil {
-				errsByIdx[idx] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
+				errsByIdx[i] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
@@ -649,8 +665,8 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 			if len(localErrs) == 0 {
 				m.recordServerHealth(ctx, sv.ID, true, "", false)
 			}
-			errsByIdx[idx] = localErrs
-		}(i, sv)
+			errsByIdx[i] = localErrs
+		})
 	}
 	wg.Wait()
 
@@ -695,21 +711,23 @@ func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 	outcomes := make([]serverStatsOutcome, len(enabled))
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
-		wg.Add(1)
-		go func(idx int, sv db.Server) {
-			defer wg.Done()
+		wg.Go(func() {
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
-				outcomes[idx].err = fmt.Sprintf("dial %s: %v", sv.Name, err)
+				outcomes[i].err = fmt.Sprintf("dial %s: %v", sv.Name, err)
 				return
 			}
 			stats, err := client.QueryStats(ctx, "", true)
 			if err != nil {
-				outcomes[idx].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
+				outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
-			m.recordServerHealth(ctx, sv.ID, true, "", false)
+			// QueryStats(reset=true) already zeroed Xray counters; detach from caller
+			// cancellation so graceful shutdown/timeouts never drop collected traffic.
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer persistCancel()
+			m.recordServerHealth(persistCtx, sv.ID, true, "", false)
 
 			userDeltas := make(map[int64][2]int64)
 			inboundDeltas := make(map[string][2]int64)
@@ -754,19 +772,19 @@ func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 			if len(userDeltas) == 0 && len(inboundDeltas) == 0 {
 				return
 			}
-			if err := m.store.AddTrafficDeltas(ctx, sv.ID, hourBucket, userDeltas, inboundDeltas); err != nil {
-				outcomes[idx].err = fmt.Sprintf("persist stats %s: %v", sv.Name, err)
+			if err := m.store.AddTrafficDeltas(persistCtx, sv.ID, hourBucket, userDeltas, inboundDeltas); err != nil {
+				outcomes[i].err = fmt.Sprintf("persist stats %s: %v", sv.Name, err)
 				return
 			}
-			outcomes[idx].anyDelta = true
+			outcomes[i].anyDelta = true
 			if len(userDeltas) > 0 {
 				uids := make([]int64, 0, len(userDeltas))
 				for uid := range userDeltas {
 					uids = append(uids, uid)
 				}
-				outcomes[idx].userIDs = uids
+				outcomes[i].userIDs = uids
 			}
-		}(i, sv)
+		})
 	}
 	wg.Wait()
 
@@ -849,12 +867,10 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 	perServer := make([]serverOnlineResult, len(enabled))
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
-		wg.Add(1)
-		go func(idx int, sv db.Server) {
-			defer wg.Done()
+		wg.Go(func() {
 			localUsers, errMsg := m.collectServerOnline(ctx, sv, users, userByXrayEmail)
-			perServer[idx] = serverOnlineResult{users: localUsers, err: errMsg}
-		}(i, sv)
+			perServer[i] = serverOnlineResult{users: localUsers, err: errMsg}
+		})
 	}
 	wg.Wait()
 
@@ -878,21 +894,21 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 		if entry.IPs == nil {
 			entry.IPs = []OnlineIP{}
 		}
-		sort.Slice(entry.IPs, func(i, j int) bool {
-			if entry.IPs[i].LastSeenAt != entry.IPs[j].LastSeenAt {
-				return entry.IPs[i].LastSeenAt > entry.IPs[j].LastSeenAt
+		slices.SortFunc(entry.IPs, func(a, b OnlineIP) int {
+			if c := cmp.Compare(b.LastSeenAt, a.LastSeenAt); c != 0 {
+				return c
 			}
-			return entry.IPs[i].IP < entry.IPs[j].IP
+			return cmp.Compare(a.IP, b.IP)
 		})
 		snap.Users = append(snap.Users, *entry)
 		snap.OnlineIPsCount += entry.OnlineCount
 	}
 
-	sort.Slice(snap.Users, func(i, j int) bool {
-		if snap.Users[i].OnlineCount != snap.Users[j].OnlineCount {
-			return snap.Users[i].OnlineCount > snap.Users[j].OnlineCount
+	slices.SortFunc(snap.Users, func(a, b OnlineUser) int {
+		if c := cmp.Compare(b.OnlineCount, a.OnlineCount); c != 0 {
+			return c
 		}
-		return snap.Users[i].UserID < snap.Users[j].UserID
+		return cmp.Compare(a.UserID, b.UserID)
 	})
 	snap.OnlineUsersCount = len(snap.Users)
 	return snap

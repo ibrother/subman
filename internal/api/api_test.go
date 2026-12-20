@@ -919,22 +919,200 @@ func TestSSEConnectionCaps(t *testing.T) {
 	// Admin stream cap: allow up to maxAdminStreams, reject the next one, recover after release.
 	adminUnsubs := make([]func(), 0, maxAdminStreams)
 	for i := 0; i < maxAdminStreams; i++ {
-		_, unsub, ok := bus.subscribeAdmin()
+		_, unsub, ok := bus.subscribeAdmin(1)
 		if !ok {
 			t.Fatalf("expected admin subscription %d to succeed", i+1)
 		}
 		adminUnsubs = append(adminUnsubs, unsub)
 	}
-	if _, _, ok := bus.subscribeAdmin(); ok {
+	if _, _, ok := bus.subscribeAdmin(1); ok {
 		t.Fatalf("expected admin subscription #%d to be rejected", maxAdminStreams+1)
 	}
 	adminUnsubs[0]()
-	_, recoveredAdminUnsub, ok := bus.subscribeAdmin()
+	_, recoveredAdminUnsub, ok := bus.subscribeAdmin(1)
 	if !ok {
 		t.Fatalf("expected admin slot to recover after unsubscribe")
 	}
 	recoveredAdminUnsub()
 	for _, unsub := range adminUnsubs[1:] {
 		unsub()
+	}
+}
+
+func TestSSERevocationAndTokenExpiry(t *testing.T) {
+	srv, _ := setupTestAPI(t)
+	t.Cleanup(srv.Close)
+	h := srv.Handler()
+
+	// Provision seed admin (id=1) and co-admin (id=2), then promote co-admin.
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provision admin: %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provision coadmin: %d", rec.Code)
+	}
+	coAdmin, err := srv.store.GetUserByEmail(context.Background(), "coadmin@example.com")
+	if err != nil {
+		t.Fatalf("get coadmin: %v", err)
+	}
+	if _, err := srv.store.SetUserRole(context.Background(), coAdmin.ID, "admin"); err != nil {
+		t.Fatalf("promote coadmin: %v", err)
+	}
+
+	// Open co-admin SSE stream in background goroutine.
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	streamReq := httptest.NewRequest(http.MethodGet, "/api/admin/online/stream", nil).WithContext(streamCtx)
+	streamReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	streamRec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(streamRec, streamReq)
+	}()
+
+	// Wait until co-admin is subscribed.
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.events.adminSubscriberCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if srv.events.adminSubscriberCount() == 0 {
+		t.Fatalf("co-admin stream never subscribed")
+	}
+
+	// Seed admin demotes co-admin -> must immediately terminate co-admin SSE with event: auth_expired.
+	demoteReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", coAdmin.ID), strings.NewReader(`{"role":"user"}`))
+	demoteReq.Header.Set("Content-Type", "application/json")
+	demoteRec := httptest.NewRecorder()
+	h.ServeHTTP(demoteRec, demoteReq)
+	if demoteRec.Code != http.StatusOK {
+		t.Fatalf("demote coadmin: %d %s", demoteRec.Code, demoteRec.Body.String())
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected co-admin SSE stream to terminate immediately after demotion")
+	}
+	if !strings.Contains(streamRec.Body.String(), "event: auth_expired") {
+		t.Fatalf("expected auth_expired frame on revoked admin stream, got: %q", streamRec.Body.String())
+	}
+
+	// Token expiry deadline on user SSE stream emits auth_expired and exits promptly.
+	expCtx := context.WithValue(context.Background(), ctxUserKey, coAdmin)
+	expCtx = context.WithValue(expCtx, ctxTokenExpKey, time.Now().Add(40*time.Millisecond))
+	expReq := httptest.NewRequest(http.MethodGet, "/api/me/stream", nil).WithContext(expCtx)
+	expRec := httptest.NewRecorder()
+	expDone := make(chan struct{})
+	go func() {
+		defer close(expDone)
+		srv.handleUserStream(expRec, expReq)
+	}()
+	select {
+	case <-expDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected user SSE stream to terminate at JWT exp deadline")
+	}
+	if !strings.Contains(expRec.Body.String(), "event: auth_expired") || !strings.Contains(expRec.Body.String(), "jwt_expired") {
+		t.Fatalf("expected jwt_expired auth_expired frame, got: %q", expRec.Body.String())
+	}
+}
+
+func TestRouterSecurityHardening(t *testing.T) {
+	srv, _ := setupTestAPI(t)
+	t.Cleanup(srv.Close)
+	srv.webFS = fstest.MapFS{
+		"index.html":        &fstest.MapFile{Data: []byte("<!doctype html><html></html>")},
+		"assets/app-123.js": &fstest.MapFile{Data: []byte("console.log('ok')")},
+	}
+	h := srv.Handler()
+
+	// Additional proxy headers must be treated as proxied on /healthz (opaque 404).
+	for _, hdr := range [][2]string{
+		{"Forwarded", "for=1.2.3.4;proto=https"},
+		{"X-Real-IP", "1.2.3.4"},
+		{"X-Forwarded-Proto", "https"},
+		{"Via", "1.1 cloudflare"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set(hdr[0], hdr[1])
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected /healthz with %s header to return 404, got %d", hdr[0], rec.Code)
+		}
+	}
+
+	// External/proxied requests with wrong HTTP methods on loopback-only endpoints must
+	// still receive opaque 404 (never 405 Method Not Allowed + Allow header).
+	for _, tc := range []struct {
+		method string
+		path   string
+		remote string
+		proxy  bool
+	}{
+		{http.MethodPost, "/healthz", "203.0.113.10:1234", false},
+		{http.MethodPost, "/healthz", "127.0.0.1:1234", true},
+		{http.MethodGet, "/internal/resync", "203.0.113.10:1234", false},
+		{http.MethodOptions, "/internal/resync", "127.0.0.1:1234", true},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.RemoteAddr = tc.remote
+		if tc.proxy {
+			req.Header.Set("CF-Connecting-IP", "1.2.3.4")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || rec.Header().Get("Allow") != "" {
+			t.Fatalf("expected opaque 404 without Allow for %s %s (remote=%s proxy=%v), got %d Allow=%q",
+				tc.method, tc.path, tc.remote, tc.proxy, rec.Code, rec.Header().Get("Allow"))
+		}
+	}
+
+	// Genuine loopback wrong method still gets 405 with Allow.
+	req405 := httptest.NewRequest(http.MethodPost, "/healthz", nil)
+	req405.RemoteAddr = "127.0.0.1:12345"
+	rec405 := httptest.NewRecorder()
+	h.ServeHTTP(rec405, req405)
+	if rec405.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected loopback POST /healthz to return 405, got %d", rec405.Code)
+	}
+
+	// GET /assets/ and missing /assets/*.js must return 404 (no directory listing or SPA HTML).
+	for _, p := range []string{"/assets/", "/assets/missing-chunk.js"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected %s to return 404, got %d body=%q", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Invalid X-Forwarded-Proto and spoofed localhost.* hosts must not downgrade to http://.
+	srv.cfg.BaseURL = ""
+	r := httptest.NewRequest(http.MethodGet, "https://panel.example.com/api/me", nil)
+	r.Host = "panel.example.com"
+	r.Header.Set("X-Forwarded-Proto", "javascript")
+	if got := srv.publicBaseURL(r); got != "https://panel.example.com" {
+		t.Fatalf("expected safe https fallback, got %q", got)
+	}
+	rEvil := httptest.NewRequest(http.MethodGet, "http://localhost.evil.com/api/me", nil)
+	rEvil.Host = "localhost.evil.com"
+	if got := srv.publicBaseURL(rEvil); got != "https://localhost.evil.com" {
+		t.Fatalf("expected localhost.evil.com to stay https, got %q", got)
+	}
+	rIPv6 := httptest.NewRequest(http.MethodGet, "http://[::1]:8080/api/me", nil)
+	rIPv6.Host = "[::1]:8080"
+	if got := srv.publicBaseURL(rIPv6); got != "http://[::1]:8080" {
+		t.Fatalf("expected IPv6 loopback [::1]:8080 to use http, got %q", got)
 	}
 }

@@ -57,6 +57,9 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 	if strings.TrimSpace(build.GitHubURL) == "" {
 		build.GitHubURL = "https://github.com/ibrother/subman"
 	}
+	if !cfg.DevAuthEnabled() && strings.TrimSpace(cfg.BaseURL) == "" {
+		logger.Warn("base_url is not configured; falling back to request Host header for subscription URLs")
+	}
 	var verifier *auth.Verifier
 	var subVerifier *auth.Verifier
 	if !cfg.DevAuthEnabled() {
@@ -130,10 +133,16 @@ func (s *Server) Close() {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Loopback-only healthcheck for local systemd / Docker probes (opaque 404 for proxied/non-loopback traffic).
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	// Loopback-only healthcheck for local systemd / Docker probes.
+	// Registered method-agnostically so wrong methods from external/proxied callers still get opaque 404 (never 405 + Allow).
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackRemote(r.RemoteAddr) || isProxiedRequest(r) {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -143,7 +152,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /sub/{token}", s.handleSubscription)
 
 	// Loopback-only internal hook for systemd ExecStartPost zero-delay replay.
-	mux.HandleFunc("POST /internal/resync", s.handleInternalResync)
+	// Registered method-agnostically so external/proxied probes never receive 405 + Allow.
+	mux.HandleFunc("/internal/resync", s.handleInternalResync)
 
 	// User self-service API.
 	mux.Handle("GET /api/me", s.requireUser(s.handleGetMe))
@@ -187,44 +197,51 @@ func (s *Server) Handler() http.Handler {
 
 type ctxKey string
 
-const ctxUserKey ctxKey = "user"
+const (
+	ctxUserKey     ctxKey = "user"
+	ctxTokenExpKey ctxKey = "token_exp"
+)
 
 func userFromContext(ctx context.Context) db.User {
 	u, _ := ctx.Value(ctxUserKey).(db.User)
 	return u
 }
 
-func (s *Server) authenticateEmail(r *http.Request) (string, error) {
+func tokenExpFromContext(ctx context.Context) time.Time {
+	t, _ := ctx.Value(ctxTokenExpKey).(time.Time)
+	return t
+}
+
+func (s *Server) authenticateEmail(r *http.Request) (string, time.Time, error) {
 	if s.cfg.DevAuthEnabled() {
 		if override := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Dev-User-Email"))); override != "" {
-			return override, nil
+			return override, time.Time{}, nil
 		}
-		return s.cfg.DevAuthEmail, nil
+		return s.cfg.DevAuthEmail, time.Time{}, nil
 	}
 	rawToken := auth.ExtractTokenFromRequest(r)
 	if rawToken == "" {
-		return "", auth.ErrMissingToken
+		return "", time.Time{}, auth.ErrMissingToken
 	}
-	return s.verifier.VerifyToken(r.Context(), rawToken)
+	return s.verifier.VerifyTokenWithExpiry(r.Context(), rawToken)
 }
 
 func (s *Server) requireUser(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		email, err := s.authenticateEmail(r)
+		email, tokenExp, err := s.authenticateEmail(r)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "未通过身份认证（需要有效的 Cloudflare Access JWT）")
 			return
 		}
 
 		isSeedAdmin := s.cfg.IsSeedAdmin(email)
-		newUUID := crypto.GenerateUUID()
-		newTok, err := crypto.GenerateSubToken()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "无法生成订阅凭据")
-			return
-		}
-
-		user, created, err := s.store.GetOrProvisionUser(r.Context(), email, isSeedAdmin, newUUID, newTok)
+		user, created, err := s.store.GetOrProvisionUserWith(r.Context(), email, isSeedAdmin, func() (string, string, error) {
+			tok, tokErr := crypto.GenerateSubToken()
+			if tokErr != nil {
+				return "", "", tokErr
+			}
+			return crypto.GenerateUUID(), tok, nil
+		})
 		if err != nil {
 			s.logger.Error("provision user failed", "email", email, "err", err)
 			writeError(w, http.StatusInternalServerError, "加载用户账号失败")
@@ -252,6 +269,9 @@ func (s *Server) requireUser(next http.HandlerFunc) http.Handler {
 		}
 
 		ctx := context.WithValue(r.Context(), ctxUserKey, user)
+		if !tokenExp.IsZero() {
+			ctx = context.WithValue(ctx, ctxTokenExpKey, tokenExp)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -272,12 +292,21 @@ func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	if s.cfg.InternalResyncSecret != "" {
 		provided := r.Header.Get("X-Internal-Secret")
 		if subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.InternalResyncSecret)) != 1 {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+	}
+	if s.xrayMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "Xray 同步器未启用")
+		return
 	}
 	rep := s.xrayMgr.SyncAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), nil, "xray_resync", "internal_hook", "triggered via loopback hook")
@@ -289,7 +318,11 @@ func isProxiedRequest(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
 		strings.TrimSpace(r.Header.Get("Cf-Ray")) != "" ||
 		strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion")) != "" ||
-		strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != ""
+		strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
+		strings.TrimSpace(r.Header.Get("Via")) != ""
 }
 
 func (s *Server) spaHandler() http.Handler {
@@ -300,22 +333,33 @@ func (s *Server) spaHandler() http.Handler {
 	}
 	fileServer := http.FileServer(http.FS(s.webFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/sub/") || strings.HasPrefix(r.URL.Path, "/internal/") {
+		cleanPath := path.Clean("/" + r.URL.Path)
+		if strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/api" ||
+			strings.HasPrefix(cleanPath, "/sub/") || cleanPath == "/sub" ||
+			strings.HasPrefix(cleanPath, "/internal/") || cleanPath == "/internal" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		clean := strings.TrimPrefix(cleanPath, "/")
 		if clean == "" || clean == "." {
 			clean = "index.html"
 		}
 		if f, err := s.webFS.Open(clean); err == nil {
+			info, statErr := f.Stat()
 			_ = f.Close()
-			if strings.HasPrefix(clean, "assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else {
-				w.Header().Set("Cache-Control", "no-cache")
+			if statErr == nil && !info.IsDir() {
+				if strings.HasPrefix(clean, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				fileServer.ServeHTTP(w, r)
+				return
 			}
-			fileServer.ServeHTTP(w, r)
+		}
+		// Never serve directory listings or SPA HTML fallback for missing /assets/* files.
+		if strings.HasPrefix(clean, "assets/") || clean == "assets" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		// Fallback to index.html for client-side routes.
@@ -336,12 +380,25 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 		return s.cfg.BaseURL
 	}
 	scheme := "https"
-	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
 		scheme = proto
-	} else if r.TLS == nil && (strings.HasPrefix(r.Host, "127.0.0.1") || strings.HasPrefix(r.Host, "localhost")) {
+	} else if r.TLS == nil && isLoopbackHost(r.Host) {
 		scheme = "http"
 	}
 	return scheme + "://" + r.Host
+}
+
+func isLoopbackHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(hostport))
+	if err != nil {
+		host = strings.TrimSpace(hostport)
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type statusRecorder struct {
@@ -364,8 +421,8 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 
-		logPath := r.URL.Path
-		if strings.HasPrefix(logPath, "/sub/") {
+		logPath := path.Clean("/" + r.URL.Path)
+		if strings.HasPrefix(logPath, "/sub/") || logPath == "/sub" {
 			logPath = "/sub/[redacted]"
 		}
 		s.logger.Info("http",

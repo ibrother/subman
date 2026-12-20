@@ -38,23 +38,18 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	)
 
 	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		keys, keysErr = s.store.ListUserPublicKeys(ctx, user.ID)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		totals, totalsErr = s.store.GetUserTrafficTotals(ctx, user.ID, today, month, tzOffset)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		daily, dailyErr = s.store.GetUserDailyTraffic(ctx, user.ID, since30d, tzOffset)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		nodes, nodesErr = s.store.ListAccessibleNodesForUser(ctx, user.ID)
-	}()
+	})
 	wg.Wait()
 
 	if keysErr != nil {
@@ -131,17 +126,19 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResetMyUUID(w http.ResponseWriter, r *http.Request) {
 	user := userFromContext(r.Context())
-	if user.UUIDResetAt != nil && s.cfg.UUIDResetCooldown > 0 {
-		rem := s.cfg.UUIDResetCooldown - time.Since(*user.UUIDResetAt)
-		if rem > 0 {
-			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("操作过于频繁，请在 %d 秒后再重置 UUID", int(math.Ceil(rem.Seconds()))))
+	newUUID := crypto.GenerateUUID()
+	updated, err := s.store.UpdateUserUUIDWithCooldown(r.Context(), user.ID, newUUID, s.cfg.UUIDResetCooldown)
+	if err != nil {
+		var cooldownErr *db.CooldownError
+		if errors.As(err, &cooldownErr) {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("操作过于频繁，请在 %d 秒后再重置 UUID", int(math.Ceil(cooldownErr.Remaining.Seconds()))))
 			return
 		}
-	}
-
-	newUUID := crypto.GenerateUUID()
-	updated, err := s.store.UpdateUserUUID(r.Context(), user.ID, newUUID, true)
-	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		s.logger.Error("update user uuid failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "更新 UUID 失败")
 		return
 	}
@@ -220,7 +217,12 @@ func (s *Server) handleAddMyKey(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "该公钥已绑定，无需重复添加")
 			return
 		}
-		writeError(w, http.StatusBadRequest, err.Error())
+		if errors.Is(err, db.ErrKeyLimitReached) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("最多可绑定 %d 把设备公钥，请先删除不再使用的旧密钥", s.cfg.MaxPublicKeysPerUser))
+			return
+		}
+		s.logger.Error("add user public key failed", "user_id", user.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "绑定公钥失败")
 		return
 	}
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "pubkey_add", user.Email, "label="+label)

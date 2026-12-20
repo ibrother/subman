@@ -12,9 +12,18 @@ import (
 )
 
 var (
-	ErrNotFound  = errors.New("record not found")
-	ErrDuplicate = errors.New("duplicate record")
+	ErrNotFound        = errors.New("record not found")
+	ErrDuplicate       = errors.New("duplicate record")
+	ErrKeyLimitReached = errors.New("public key limit reached")
 )
+
+type CooldownError struct {
+	Remaining time.Duration
+}
+
+func (e *CooldownError) Error() string {
+	return fmt.Sprintf("cooldown active (%s remaining)", e.Remaining.Round(time.Second))
+}
 
 func isConstraintErr(err error) bool {
 	if err == nil {

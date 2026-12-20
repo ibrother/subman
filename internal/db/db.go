@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"embed"
@@ -9,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,7 +73,7 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if fileBacked && !strings.HasPrefix(dbPath, "file:") {
-		_ = os.Chmod(dbPath, 0o600)
+		chmodSQLiteFiles(dbPath)
 	}
 
 	// For file-backed SQLite in WAL mode, open a dedicated multi-connection read-only pool
@@ -98,9 +99,18 @@ func Open(dbPath string) (*Store, error) {
 			return nil, fmt.Errorf("ping sqlite reader: %w", err)
 		}
 		store.readDB = readDB
+		if !strings.HasPrefix(dbPath, "file:") {
+			chmodSQLiteFiles(dbPath)
+		}
 	}
 
 	return store, nil
+}
+
+func chmodSQLiteFiles(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
 }
 
 func (s *Store) Close() error {
@@ -127,7 +137,7 @@ func (s *Store) migrate() error {
 	if err != nil {
 		return fmt.Errorf("read migrations dir: %w", err)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return cmp.Compare(a.Name(), b.Name()) })
 
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {

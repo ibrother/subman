@@ -2,13 +2,16 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	userKeepaliveInterval = 25 * time.Second
+	sseWriteTimeout       = 10 * time.Second
 	maxUserStreamsPerUser = 16
 	maxTotalUserStreams   = 512
 	maxAdminStreams       = 16
@@ -21,58 +24,78 @@ type liveEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
+type sseSub struct {
+	ch      chan []byte
+	revoked atomic.Bool
+}
+
 // eventBus fans out lightweight push notifications to connected Admin SSE streams
-// and per-user /api/me/stream SSE subscribers. Zero polling, non-blocking delivery.
+// and per-user /api/me/stream SSE subscribers. Zero polling, non-blocking delivery,
+// with per-user revocation support when roles/enabled status change.
 type eventBus struct {
 	mu        sync.Mutex
 	closed    bool
-	adminSubs map[chan []byte]struct{}
-	userSubs  map[int64]map[chan []byte]struct{}
+	adminSubs map[int64]map[*sseSub]struct{}
+	userSubs  map[int64]map[*sseSub]struct{}
 }
 
 func newEventBus() *eventBus {
 	return &eventBus{
-		adminSubs: make(map[chan []byte]struct{}),
-		userSubs:  make(map[int64]map[chan []byte]struct{}),
+		adminSubs: make(map[int64]map[*sseSub]struct{}),
+		userSubs:  make(map[int64]map[*sseSub]struct{}),
 	}
 }
 
-func (b *eventBus) subscribeAdmin() (chan []byte, func(), bool) {
+func (b *eventBus) subscribeAdmin(userID int64) (*sseSub, func(), bool) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		ch := make(chan []byte)
 		close(ch)
-		return ch, func() {}, true
+		return &sseSub{ch: ch}, func() {}, true
 	}
-	if len(b.adminSubs) >= maxAdminStreams {
+	totalAdmins := 0
+	for _, m := range b.adminSubs {
+		totalAdmins += len(m)
+	}
+	if totalAdmins >= maxAdminStreams {
 		b.mu.Unlock()
 		return nil, nil, false
 	}
-	ch := make(chan []byte, 4)
-	b.adminSubs[ch] = struct{}{}
+	sub := &sseSub{ch: make(chan []byte, 4)}
+	bucket := b.adminSubs[userID]
+	if bucket == nil {
+		bucket = make(map[*sseSub]struct{})
+		b.adminSubs[userID] = bucket
+	}
+	bucket[sub] = struct{}{}
 	b.mu.Unlock()
 
 	var once sync.Once
-	return ch, func() {
+	return sub, func() {
 		once.Do(func() {
 			b.mu.Lock()
-			if _, ok := b.adminSubs[ch]; ok {
-				delete(b.adminSubs, ch)
-				close(ch)
+			if bucket, ok := b.adminSubs[userID]; ok {
+				if _, exists := bucket[sub]; exists {
+					delete(bucket, sub)
+					close(sub.ch)
+				}
+				if len(bucket) == 0 {
+					delete(b.adminSubs, userID)
+				}
 			}
 			b.mu.Unlock()
 		})
 	}, true
 }
 
-func (b *eventBus) subscribeUser(userID int64) (chan []byte, func(), bool) {
+func (b *eventBus) subscribeUser(userID int64) (*sseSub, func(), bool) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		ch := make(chan []byte)
 		close(ch)
-		return ch, func() {}, true
+		return &sseSub{ch: ch}, func() {}, true
 	}
 	bucket := b.userSubs[userID]
 	if len(bucket) >= maxUserStreamsPerUser {
@@ -87,22 +110,22 @@ func (b *eventBus) subscribeUser(userID int64) (chan []byte, func(), bool) {
 		b.mu.Unlock()
 		return nil, nil, false
 	}
-	ch := make(chan []byte, 4)
+	sub := &sseSub{ch: make(chan []byte, 4)}
 	if bucket == nil {
-		bucket = make(map[chan []byte]struct{})
+		bucket = make(map[*sseSub]struct{})
 		b.userSubs[userID] = bucket
 	}
-	bucket[ch] = struct{}{}
+	bucket[sub] = struct{}{}
 	b.mu.Unlock()
 
 	var once sync.Once
-	return ch, func() {
+	return sub, func() {
 		once.Do(func() {
 			b.mu.Lock()
 			if bucket, ok := b.userSubs[userID]; ok {
-				if _, exists := bucket[ch]; exists {
-					delete(bucket, ch)
-					close(ch)
+				if _, exists := bucket[sub]; exists {
+					delete(bucket, sub)
+					close(sub.ch)
 				}
 				if len(bucket) == 0 {
 					delete(b.userSubs, userID)
@@ -111,6 +134,40 @@ func (b *eventBus) subscribeUser(userID int64) (chan []byte, func(), bool) {
 			b.mu.Unlock()
 		})
 	}, true
+}
+
+// revokeAdmin immediately terminates all active admin SSE streams belonging to userID.
+func (b *eventBus) revokeAdmin(userID int64) {
+	if b == nil || userID <= 0 {
+		return
+	}
+	b.mu.Lock()
+	if bucket, ok := b.adminSubs[userID]; ok {
+		for sub := range bucket {
+			sub.revoked.Store(true)
+			delete(bucket, sub)
+			close(sub.ch)
+		}
+		delete(b.adminSubs, userID)
+	}
+	b.mu.Unlock()
+}
+
+// revokeUser immediately terminates all active user SSE streams belonging to userID.
+func (b *eventBus) revokeUser(userID int64) {
+	if b == nil || userID <= 0 {
+		return
+	}
+	b.mu.Lock()
+	if bucket, ok := b.userSubs[userID]; ok {
+		for sub := range bucket {
+			sub.revoked.Store(true)
+			delete(bucket, sub)
+			close(sub.ch)
+		}
+		delete(b.userSubs, userID)
+	}
+	b.mu.Unlock()
 }
 
 func enqueueLatest(ch chan []byte, payload []byte) {
@@ -143,8 +200,10 @@ func (b *eventBus) publishAdmin(reason, target string) {
 	}
 	b.mu.Lock()
 	if !b.closed {
-		for ch := range b.adminSubs {
-			enqueueLatest(ch, payload)
+		for _, bucket := range b.adminSubs {
+			for sub := range bucket {
+				enqueueLatest(sub.ch, payload)
+			}
 		}
 	}
 	b.mu.Unlock()
@@ -164,8 +223,8 @@ func (b *eventBus) publishUser(userID int64, reason string) {
 	}
 	b.mu.Lock()
 	if !b.closed {
-		for ch := range b.userSubs[userID] {
-			enqueueLatest(ch, payload)
+		for sub := range b.userSubs[userID] {
+			enqueueLatest(sub.ch, payload)
 		}
 	}
 	b.mu.Unlock()
@@ -186,8 +245,8 @@ func (b *eventBus) publishAllUsers(reason string) {
 	b.mu.Lock()
 	if !b.closed {
 		for _, bucket := range b.userSubs {
-			for ch := range bucket {
-				enqueueLatest(ch, payload)
+			for sub := range bucket {
+				enqueueLatest(sub.ch, payload)
 			}
 		}
 	}
@@ -213,7 +272,11 @@ func (b *eventBus) userSubscriberCount(userID int64) int {
 func (b *eventBus) adminSubscriberCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.adminSubs)
+	total := 0
+	for _, m := range b.adminSubs {
+		total += len(m)
+	}
+	return total
 }
 
 func (b *eventBus) close() {
@@ -222,21 +285,42 @@ func (b *eventBus) close() {
 	}
 	b.mu.Lock()
 	b.closed = true
-	for ch := range b.adminSubs {
-		delete(b.adminSubs, ch)
-		close(ch)
+	for uid, bucket := range b.adminSubs {
+		for sub := range bucket {
+			delete(bucket, sub)
+			close(sub.ch)
+		}
+		delete(b.adminSubs, uid)
 	}
 	for uid, bucket := range b.userSubs {
-		for ch := range bucket {
-			delete(bucket, ch)
-			close(ch)
+		for sub := range bucket {
+			delete(bucket, sub)
+			close(sub.ch)
 		}
 		delete(b.userSubs, uid)
 	}
 	b.mu.Unlock()
 }
 
+func flushSSE(rc *http.ResponseController) bool {
+	if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
+	return true
+}
+
+func writeSSERaw(w http.ResponseWriter, rc *http.ResponseController, raw []byte) bool {
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	if _, err := w.Write(raw); err != nil {
+		return false
+	}
+	return flushSSE(rc)
+}
+
 func writeSSEFrame(w http.ResponseWriter, rc *http.ResponseController, eventName string, data []byte) bool {
+	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 	if _, err := w.Write([]byte("event: " + eventName + "\ndata: ")); err != nil {
 		return false
 	}
@@ -246,16 +330,33 @@ func writeSSEFrame(w http.ResponseWriter, rc *http.ResponseController, eventName
 	if _, err := w.Write([]byte("\n\n")); err != nil {
 		return false
 	}
-	_ = rc.Flush()
-	return true
+	return flushSSE(rc)
+}
+
+func writeSSEAuthExpired(w http.ResponseWriter, rc *http.ResponseController, reason string) {
+	payload, _ := json.Marshal(map[string]string{"reason": reason})
+	_ = writeSSEFrame(w, rc, "auth_expired", payload)
+}
+
+func newTokenExpiryTimer(exp time.Time) (*time.Timer, <-chan time.Time) {
+	if exp.IsZero() {
+		return nil, nil
+	}
+	d := time.Until(exp)
+	if d < 0 {
+		d = 0
+	}
+	t := time.NewTimer(d)
+	return t, t.C
 }
 
 func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 	user := userFromContext(r.Context())
+	tokenExp := tokenExpFromContext(r.Context())
 
 	// Subscribe BEFORE writing 200 headers so connection caps can cleanly return 429
 	// and no event published after the client receives `ready` can ever be missed.
-	ch, unsubscribe, ok := s.events.subscribeUser(user.ID)
+	sub, unsubscribe, ok := s.events.subscribeUser(user.ID)
 	if !ok {
 		writeError(w, http.StatusTooManyRequests, "实时连接数已达上限，请关闭多余标签页后重试")
 		return
@@ -279,6 +380,11 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	expTimer, expC := newTokenExpiryTimer(tokenExp)
+	if expTimer != nil {
+		defer expTimer.Stop()
+	}
+
 	keepalive := time.NewTicker(userKeepaliveInterval)
 	defer keepalive.Stop()
 
@@ -286,18 +392,23 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case data, ok := <-ch:
+		case <-expC:
+			writeSSEAuthExpired(w, rc, "jwt_expired")
+			return
+		case data, ok := <-sub.ch:
 			if !ok {
+				if sub.revoked.Load() {
+					writeSSEAuthExpired(w, rc, "revoked")
+				}
 				return
 			}
 			if !writeSSEFrame(w, rc, "refresh", data) {
 				return
 			}
 		case <-keepalive.C:
-			if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+			if !writeSSERaw(w, rc, []byte(": keepalive\n\n")) {
 				return
 			}
-			_ = rc.Flush()
 		}
 	}
 }

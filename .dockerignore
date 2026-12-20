@@ -1,0 +1,17 @@
+.git
+.github
+.gitignore
+bin/
+dist/
+data/
+_gh_pages/
+packaging/
+*.db
+*.db-wal
+*.db-shm
+*.log
+web/node_modules/
+web/dist/
+README.md
+LICENSE
+Makefile

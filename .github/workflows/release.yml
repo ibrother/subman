@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
@@ -55,6 +57,8 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -79,6 +83,8 @@ jobs:
             rpm_arch: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -131,8 +137,7 @@ jobs:
           mkdir -p dist/out
 
           KEY_FILE="${RUNNER_TEMP}/gpg-private.asc"
-          printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}"
-          chmod 600 "${KEY_FILE}"
+          ( umask 077 && printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}" )
 
           # 1. Reproducible tarball (fixed mtime, sorted entries, numeric root owner, no gzip header mtime)
           stage="${RUNNER_TEMP}/tar_${GOARCH}"
@@ -212,6 +217,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Download build artifacts & install repo tools in parallel
         run: |
@@ -237,8 +243,7 @@ jobs:
           echo "GNUPGHOME=${GNUPGHOME}" >> "$GITHUB_ENV"
 
           KEY_FILE="${RUNNER_TEMP}/gpg-private.asc"
-          printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}"
-          chmod 600 "${KEY_FILE}"
+          ( umask 077 && printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}" )
 
           if [[ -n "${GPG_PASSPHRASE}" ]]; then
             printf '%s' "${GPG_PASSPHRASE}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --import "${KEY_FILE}"
@@ -246,7 +251,11 @@ jobs:
             gpg --batch --yes --import "${KEY_FILE}"
           fi
 
-          KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+          KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print toupper($10); exit}')"
+          if [[ ! "${KEY_ID}" =~ ^[0-9A-F]{40}$ ]]; then
+            echo "::error::Failed to extract valid 40-char GPG key fingerprint from GPG_PRIVATE_KEY."
+            exit 1
+          fi
           OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           REPO_NAME="${GITHUB_REPOSITORY#*/}"
           PAGES_BASE_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
@@ -262,7 +271,12 @@ jobs:
             -e "s|__PAGES_BASE_URL__|${PAGES_BASE_URL}|g" \
             -e "s|__REPO_SLUG__|${GITHUB_REPOSITORY}|g" \
             -e "s|__FEDORA_VER__|${FEDORA_VER}|g" \
+            -e "s|__GPG_KEY_FPR__|${KEY_ID}|g" \
             packaging/install.sh > dist/release/install.sh
+          if grep -qE '__[A-Z0-9_]+__' dist/release/install.sh; then
+            echo "::error::Unrendered template placeholder found in dist/release/install.sh"
+            exit 1
+          fi
           chmod 0755 dist/release/install.sh
 
           (
@@ -291,6 +305,7 @@ jobs:
 
       - name: Prepare existing gh-pages & update signed repos (keep latest 2 versions)
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_PAGES_DIR: _gh_pages
           DIST_DIR: dist/release
           VERSION: ${{ steps.gpg.outputs.version }}
@@ -300,8 +315,17 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           mkdir -p _gh_pages
-          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
-            git clone --depth 1 --branch gh-pages "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" _gh_pages_clone
+          AUTH_B64="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${AUTH_B64}"
+          AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
+          if GIT_CONFIG_COUNT=1 \
+             GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+             GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
+             git ls-remote --exit-code --heads "https://github.com/${REPO_SLUG}.git" gh-pages >/dev/null 2>&1; then
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
+            git clone --depth 1 --branch gh-pages "https://github.com/${REPO_SLUG}.git" _gh_pages_clone
             rm -rf _gh_pages_clone/.git
             cp -a _gh_pages_clone/. _gh_pages/
             rm -rf _gh_pages_clone
@@ -344,15 +368,21 @@ jobs:
           \`\`\`
           EOF
 
-          # Job A: Push orphan gh-pages commit
+          # Job A: Push orphan gh-pages commit (token via git env header, never in argv/URL)
           (
             cd _gh_pages
+            AUTH_B64="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            echo "::add-mask::${AUTH_B64}"
+            AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
             git init -b gh-pages
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             git commit -m "release: publish subman ${TAG} (keep latest ${KEEP_VERSIONS} versions)"
-            git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" gh-pages:gh-pages
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
+            git push --force "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages:gh-pages
           ) &
           pid_pages=$!
 

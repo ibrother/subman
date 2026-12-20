@@ -165,7 +165,12 @@ sed \
   -e "s|__PAGES_BASE_URL__|${PAGES_BASE_URL}|g" \
   -e "s|__REPO_SLUG__|${REPO_SLUG}|g" \
   -e "s|__FEDORA_VER__|${FEDORA_VER}|g" \
+  -e "s|__GPG_KEY_FPR__|${GPG_KEY_ID}|g" \
   packaging/install.sh > "${GH_PAGES_DIR}/install.sh"
+if grep -qE '__[A-Z0-9_]+__' "${GH_PAGES_DIR}/install.sh"; then
+  echo "::error::Unrendered template placeholder found in ${GH_PAGES_DIR}/install.sh" >&2
+  exit 1
+fi
 chmod 0755 "${GH_PAGES_DIR}/install.sh"
 gpg_sign detach "${GH_PAGES_DIR}/install.sh" "${GH_PAGES_DIR}/install.sh.asc"
 

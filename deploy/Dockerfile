@@ -18,8 +18,8 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN mkdir -p /data \
-    && CGO_ENABLED=0 go build -trimpath \
+RUN mkdir -m 0750 -p /data \
+    && CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly \
       -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
       -o /out/subman ./cmd/subman
 

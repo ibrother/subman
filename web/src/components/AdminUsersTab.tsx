@@ -379,7 +379,7 @@ export function AdminUsersTab({
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="搜索邮箱或 UUID..."
-                  className="panel-input w-full py-1.5 pr-7 pl-8 text-xs"
+                  className="panel-input w-full py-1.5 pr-7 pl-8 text-base sm:text-xs"
                 />
                 {userSearch && (
                   <button

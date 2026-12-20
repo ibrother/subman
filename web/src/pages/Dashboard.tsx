@@ -21,13 +21,18 @@ export function Dashboard({ me, onRefresh, onGoKeys, onPreloadKeys, onNotice, on
   const cooldownDeadlineRef = useRef<number>(
     me.uuid_reset_cooldown_remaining_sec > 0 ? Date.now() + me.uuid_reset_cooldown_remaining_sec * 1000 : 0,
   )
+  const lastSyncedMeRef = useRef<MeResponse>(me)
   const [cooldownSec, setCooldownSec] = useState(me.uuid_reset_cooldown_remaining_sec)
 
+  // Only reset the wall-clock deadline when a fresh MeResponse arrives, NOT when
+  // React 19 <Activity> re-runs effects on hidden -> visible tab transitions.
   useEffect(() => {
+    if (lastSyncedMeRef.current === me) return
+    lastSyncedMeRef.current = me
     const rem = me.uuid_reset_cooldown_remaining_sec
     cooldownDeadlineRef.current = rem > 0 ? Date.now() + rem * 1000 : 0
     setCooldownSec(rem)
-  }, [me.uuid_reset_cooldown_remaining_sec, me.user.uuid_reset_at])
+  }, [me])
 
   const hasCooldown = cooldownSec > 0
   useEffect(() => {

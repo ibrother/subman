@@ -51,7 +51,6 @@ export interface MeResponse {
   uuid_reset_cooldown_remaining_sec: number
   traffic_totals: TrafficTotals
   traffic_daily: DailyTrafficPoint[]
-  tz_offset_minutes?: number
   enabled_nodes: PublicNodeInfo[]
   dev_auth_enabled: boolean
   app_version: string
@@ -206,14 +205,14 @@ export interface OnlineSnapshot {
 
 export const AUTH_EXPIRED_EVENT = 'subman:auth-expired'
 
-export class AuthExpiredError extends Error {
+class AuthExpiredError extends Error {
   constructor(message = 'Cloudflare Access 登录会话已过期，请重新验证身份') {
     super(message)
     this.name = 'AuthExpiredError'
   }
 }
 
-export class ForbiddenError extends Error {
+class ForbiddenError extends Error {
   constructor(message = '无权访问该资源') {
     super(message)
     this.name = 'ForbiddenError'
@@ -310,7 +309,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return parseResponse<T>(res)
 }
 
-export interface BrowserTimezone {
+interface BrowserTimezone {
   offsetMinutes: number
   offsetLabel: string
   iana: string
@@ -362,12 +361,10 @@ export const api = {
       method: 'DELETE',
     }),
 
-  getAdminOverview: (opts?: { refreshXray?: boolean }) => {
-    const refresh = opts?.refreshXray === false ? '&refresh_xray=0' : ''
-    return request<AdminOverviewResponse>(
-      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}${refresh}`,
-    )
-  },
+  getAdminOverview: () =>
+    request<AdminOverviewResponse>(
+      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}&refresh_xray=0`,
+    ),
   getAdminOnline: () => request<OnlineSnapshot>('/api/admin/online'),
   toggleUser: (id: number, enabled: boolean) =>
     request<{ sync_warning?: string }>(`/api/admin/users/${id}/toggle`, {

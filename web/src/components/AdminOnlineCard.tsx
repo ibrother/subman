@@ -32,7 +32,7 @@ export const AdminOnlineCard = memo(function AdminOnlineCard({
             <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
               {streamState === 'live' && (
                 <span
-                  className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60"
+                  className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full opacity-60"
                   style={{ backgroundColor: 'var(--ok)' }}
                 />
               )}

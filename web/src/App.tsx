@@ -5,6 +5,7 @@ import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDi
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
 import { preloadAgePQ } from './crypto/agePq'
+import type { AdminSubTab } from './pages/AdminPage'
 import { Dashboard } from './pages/Dashboard'
 import { LIVE_STATUS_META, LiveStatus, useLiveFavicon } from './utils/favicon'
 
@@ -54,7 +55,6 @@ const KeysPage = lazy(() => preloadKeysPage().then((m) => ({ default: m.KeysPage
 const AdminPage = lazy(() => preloadAdminPage().then((m) => ({ default: m.AdminPage })))
 
 type Tab = 'dashboard' | 'keys' | 'admin' | 'not-found'
-type AdminSubTab = 'users' | 'nodes' | 'servers'
 type Theme = 'light' | 'dark'
 
 function parseRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
@@ -266,21 +266,13 @@ export function App() {
   }, [])
 
   const navigateTab = useCallback(
-    (nextTab: Exclude<Tab, 'not-found'>, nextAdminSub?: AdminSubTab, replace = false) => {
-      const targetSub = nextAdminSub ?? adminSubTab
+    (nextTab: Exclude<Tab, 'not-found'>) => {
       startTransition(() => {
         setTab(nextTab)
-        if (nextAdminSub) {
-          setAdminSubTab(nextAdminSub)
-        }
       })
-      const nextPath = buildRoute(nextTab, targetSub)
+      const nextPath = buildRoute(nextTab, adminSubTab)
       if (typeof window !== 'undefined' && (window.location.pathname !== nextPath || window.location.hash !== '')) {
-        if (replace) {
-          window.history.replaceState(null, '', nextPath)
-        } else {
-          window.history.pushState(null, '', nextPath)
-        }
+        window.history.pushState(null, '', nextPath)
       }
     },
     [adminSubTab],
@@ -466,6 +458,9 @@ export function App() {
       setSseReconnectNonce((n) => n + 1)
     }
   })
+  const onUserSSEProbe = useEffectEvent(() => {
+    void loadMe(true)
+  })
   useEffect(() => {
     if (!userId || typeof EventSource === 'undefined') {
       setUserStreamState('connecting')
@@ -532,7 +527,7 @@ export function App() {
           closeStream()
           setUserStreamState('disconnected')
           if (typeof navigator === 'undefined' || navigator.onLine) {
-            void loadMe(true)
+            void onUserSSEAuthExpired()
           }
           return
         }
@@ -540,7 +535,7 @@ export function App() {
         if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
           setUserStreamState('disconnected')
           if (errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
-            void loadMe(true)
+            onUserSSEProbe()
           }
         } else {
           setUserStreamState('reconnecting')
@@ -756,7 +751,7 @@ export function App() {
                 >
                   {(effectiveLiveStatus === 'connecting' || effectiveLiveStatus === 'reconnecting') && (
                     <span
-                      className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-65"
+                      className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full opacity-65"
                       style={{ backgroundColor: liveMeta.dotCssVar }}
                     />
                   )}

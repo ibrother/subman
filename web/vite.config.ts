@@ -55,7 +55,7 @@ function hashThemeInitPlugin(): Plugin {
 export default defineConfig({
   plugins: [react(), tailwindcss(), hashThemeInitPlugin()],
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         codeSplitting: {
           minSize: 15000,

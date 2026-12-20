@@ -1,4 +1,4 @@
-export interface SwitchPillProps {
+interface SwitchPillProps {
   checked: boolean
   label: string
   suffix?: string

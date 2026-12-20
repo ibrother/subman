@@ -5,6 +5,7 @@ import {
   AdminOverviewResponse,
   api,
   formatBytes,
+  isForbiddenError,
   OnlineSnapshot,
   OnlineUser,
   ServerInbound,
@@ -20,9 +21,9 @@ export type AdminSubTab = 'users' | 'nodes' | 'servers'
 
 interface Props {
   currentUserId: number
-  subTab?: AdminSubTab
+  subTab: AdminSubTab
   sessionExpired?: boolean
-  onSubTabChange?: (next: AdminSubTab) => void
+  onSubTabChange: (next: AdminSubTab) => void
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
   onStreamStateChange?: (state: LiveStatus | null) => void
@@ -48,7 +49,7 @@ const subTabStyle = (active: boolean) =>
 
 export function AdminPage({
   currentUserId,
-  subTab: controlledSubTab,
+  subTab,
   sessionExpired = false,
   onSubTabChange,
   onNotice,
@@ -67,7 +68,6 @@ export function AdminPage({
   const [streamState, setStreamState] = useState<LiveStatus>('connecting')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [internalSubTab, setInternalSubTab] = useState<AdminSubTab>('users')
   const [syncing, setSyncing] = useState(false)
   const [sseReconnectNonce, setSseReconnectNonce] = useState(0)
 
@@ -77,20 +77,10 @@ export function AdminPage({
   const overviewEchoSuppressUntilRef = useRef<number>(0)
   const lastAuthRecoverAtRef = useRef<number>(0)
 
-  const subTab = controlledSubTab ?? internalSubTab
-  const setSubTab = useCallback(
-    (next: AdminSubTab) => {
-      if (onSubTabChange) {
-        onSubTabChange(next)
-      } else {
-        setInternalSubTab(next)
-      }
-    },
-    [onSubTabChange],
-  )
+  const setSubTab = onSubTabChange
 
   const loadOverview = useCallback(
-    async (opts?: { refreshXray?: boolean; fromSSE?: boolean }) => {
+    async (opts?: { fromSSE?: boolean }) => {
       // Cancel any queued SSE debounce timer since we are fetching fresh state right now.
       if (overviewRefreshTimerRef.current !== null) {
         window.clearTimeout(overviewRefreshTimerRef.current)
@@ -100,13 +90,13 @@ export function AdminPage({
         overviewRefreshReleaseRef.current()
         overviewRefreshReleaseRef.current = null
       }
-      if (!opts?.refreshXray && overviewInFlightRef.current) {
+      if (overviewInFlightRef.current) {
         return overviewInFlightRef.current
       }
       let task: Promise<void> | null = null
       task = (async () => {
         try {
-          const res = await api.getAdminOverview(opts)
+          const res = await api.getAdminOverview()
           if (!opts?.fromSSE) {
             // One-shot token: suppresses at most 1 trailing SSE echo of a local mutation
             // within 800ms; any subsequent external event is never dropped.
@@ -115,6 +105,9 @@ export function AdminPage({
           setData(res)
           setLoadError(null)
         } catch (e) {
+          if (isForbiddenError(e)) {
+            void onAuthExpired?.()
+          }
           const msg = e instanceof Error ? e.message : '加载管理员总览失败'
           setLoadError(msg)
           onNotice(msg, 'err')
@@ -125,15 +118,13 @@ export function AdminPage({
           }
         }
       })()
-      if (!opts?.refreshXray) {
-        overviewInFlightRef.current = task
-      }
+      overviewInFlightRef.current = task
       return task
     },
-    [onNotice],
+    [onNotice, onAuthExpired],
   )
 
-  const reloadOverviewCached = useCallback(() => loadOverview({ refreshXray: false }), [loadOverview])
+  const reloadOverviewCached = useCallback(() => loadOverview(), [loadOverview])
 
   const loadOnline = useCallback(async () => {
     setLoadingOnline(true)
@@ -149,7 +140,7 @@ export function AdminPage({
 
   useEffect(() => {
     // Use cached Xray runtime state on initial open so AdminPage renders in <10ms.
-    void loadOverview({ refreshXray: false })
+    void loadOverview()
   }, [loadOverview])
 
   // Multiplexed real-time Admin SSE stream (online status + sync/traffic/audit refresh events)
@@ -161,7 +152,7 @@ export function AdminPage({
     onUserRefresh?.()
   })
   const onAdminSSELoadOverview = useEffectEvent(() => {
-    return loadOverview({ refreshXray: false, fromSSE: true })
+    return loadOverview({ fromSSE: true })
   })
   const onAdminSSEDataPulse = useEffectEvent(() => {
     onSSEDataPulse?.()
@@ -289,7 +280,11 @@ export function AdminPage({
         if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
           setStreamState('disconnected')
           if (errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
-            void api.getAdminOnline().catch(() => {})
+            void api.getAdminOnline().catch((err) => {
+              if (isForbiddenError(err)) {
+                void onAdminSSEAuthExpired()
+              }
+            })
           }
         } else {
           setStreamState('reconnecting')
@@ -372,8 +367,8 @@ export function AdminPage({
         const removed = res.sync_report.results.reduce((s, r) => s + r.removed, 0)
         onNotice(`Xray 同步与流量采集完成（+${added} / ~${updated} / -${removed}）`, 'ok')
       }
-      // triggerXraySync 已在后端完成全量 Inbound 发现与用户对账，无需 refreshXray=true 二次探测
-      await loadOverview({ refreshXray: false })
+      // triggerXraySync 已在后端完成全量 Inbound 发现与用户对账，无需二次探测
+      await loadOverview()
       await loadOnline()
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '同步失败', 'err')
@@ -455,7 +450,7 @@ export function AdminPage({
           onClick={() => {
             setLoading(true)
             setLoadError(null)
-            void loadOverview({ refreshXray: false })
+            void loadOverview()
           }}
           className="btn-primary mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs"
         >

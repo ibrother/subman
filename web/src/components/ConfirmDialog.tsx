@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { AlertTriangle, CheckCircle2, ShieldAlert, X } from 'lucide-react'
 
-export type ConfirmTone = 'danger' | 'warn' | 'accent'
+type ConfirmTone = 'danger' | 'warn' | 'accent'
 
 export interface ConfirmOptions {
   title: string

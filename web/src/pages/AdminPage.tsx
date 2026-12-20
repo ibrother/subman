@@ -5,6 +5,7 @@ import {
   AdminOverviewResponse,
   api,
   formatBytes,
+  isAuthExpiredError,
   isForbiddenError,
   OnlineSnapshot,
   OnlineUser,
@@ -76,6 +77,11 @@ export function AdminPage({
   const overviewRefreshReleaseRef = useRef<(() => void) | null>(null)
   const overviewEchoSuppressUntilRef = useRef<number>(0)
   const lastAuthRecoverAtRef = useRef<number>(0)
+  const initialLoadedRef = useRef(false)
+  const onAuthExpiredRef = useRef(onAuthExpired)
+  useEffect(() => {
+    onAuthExpiredRef.current = onAuthExpired
+  }, [onAuthExpired])
 
   const setSubTab = onSubTabChange
 
@@ -106,11 +112,15 @@ export function AdminPage({
           setLoadError(null)
         } catch (e) {
           if (isForbiddenError(e)) {
-            void onAuthExpired?.()
+            void onAuthExpiredRef.current?.()
           }
           const msg = e instanceof Error ? e.message : '加载管理员总览失败'
           setLoadError(msg)
-          onNotice(msg, 'err')
+          // AuthExpiredError already activates the persistent top session-expired banner;
+          // avoid firing redundant error toasts on background/initial overview fetches.
+          if (!isAuthExpiredError(e)) {
+            onNotice(msg, 'err')
+          }
         } finally {
           setLoading(false)
           if (overviewInFlightRef.current === task) {
@@ -121,7 +131,7 @@ export function AdminPage({
       overviewInFlightRef.current = task
       return task
     },
-    [onNotice, onAuthExpired],
+    [onNotice],
   )
 
   const reloadOverviewCached = useCallback(() => loadOverview(), [loadOverview])
@@ -139,6 +149,8 @@ export function AdminPage({
   }, [])
 
   useEffect(() => {
+    if (initialLoadedRef.current) return
+    initialLoadedRef.current = true
     // Use cached Xray runtime state on initial open so AdminPage renders in <10ms.
     void loadOverview()
   }, [loadOverview])
@@ -371,7 +383,9 @@ export function AdminPage({
       await loadOverview()
       await loadOnline()
     } catch (e) {
-      onNotice(e instanceof Error ? e.message : '同步失败', 'err')
+      if (!isAuthExpiredError(e)) {
+        onNotice(e instanceof Error ? e.message : '同步失败', 'err')
+      }
     } finally {
       setSyncing(false)
     }

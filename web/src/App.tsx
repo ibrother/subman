@@ -231,7 +231,13 @@ export function App() {
   const showNotice = useCallback((msg: string, tone: ToastTone = 'ok') => {
     const durationMs = tone === 'err' ? 6500 : tone === 'warn' ? 5200 : 3600
     const id = nextToastId.current++
-    setToasts((prev) => [...prev, { id, msg, tone, durationMs }])
+    setToasts((prev) => {
+      // Deduplicate identical active toasts so concurrent failures can never cause a toast storm.
+      if (prev.some((t) => !t.leaving && t.msg === msg && t.tone === tone)) {
+        return prev
+      }
+      return [...prev, { id, msg, tone, durationMs }]
+    })
   }, [])
 
   // Evict oldest active toast outside the setState updater so StrictMode stays 100% pure.
@@ -396,6 +402,8 @@ export function App() {
   const handleAdminSSERefreshUser = useCallback(() => {
     scheduleMeRefresh(true)
   }, [scheduleMeRefresh])
+
+  const handleAdminAuthExpired = useCallback(() => loadMe(true), [loadMe])
 
   useEffect(() => {
     void loadMe()
@@ -1085,7 +1093,7 @@ export function App() {
                   onUserRefresh={handleAdminSSERefreshUser}
                   onSSEDataPulse={triggerSSEDataPulse}
                   onSSESyncStart={beginSSESync}
-                  onAuthExpired={() => loadMe(true)}
+                  onAuthExpired={handleAdminAuthExpired}
                 />
               </Suspense>
             </ErrorBoundary>

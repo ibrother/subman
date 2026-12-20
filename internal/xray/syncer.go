@@ -539,7 +539,6 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server, usersByInbound m
 	}
 
 	var errs []string
-	anyReachable := true
 
 	for _, ib := range inbounds {
 		currentUsers, err := client.GetInboundUsers(ctx, ib.InboundTag)
@@ -600,7 +599,7 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server, usersByInbound m
 	}
 
 	res.Error = strings.Join(errs, "; ")
-	m.recordServerHealth(ctx, sv.ID, anyReachable, res.Error, false)
+	m.recordServerHealth(ctx, sv.ID, true, res.Error, false)
 	return res
 }
 

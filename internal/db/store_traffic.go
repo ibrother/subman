@@ -31,7 +31,7 @@ func (s *Store) AddTrafficDeltas(ctx context.Context, serverID int64, bucketUTC 
 	if len(userDeltas) == 0 && len(inboundDeltas) == 0 {
 		return nil
 	}
-	_, hourUTC := normalizeTrafficBucketUTC(bucketUTC)
+	hourUTC := normalizeTrafficBucketUTC(bucketUTC)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -392,14 +392,13 @@ func minHourUTCForLocalDate(sinceDate string) string {
 	return t.AddDate(0, 0, -1).Format("2006-01-02T00")
 }
 
-func normalizeTrafficBucketUTC(bucket string) (dateUTC, hourUTC string) {
+func normalizeTrafficBucketUTC(bucket string) string {
 	s := strings.TrimSpace(bucket)
 	if len(s) >= 13 && (s[10] == 'T' || s[10] == ' ') {
-		return s[:10], s[:10] + "T" + s[11:13]
+		return s[:10] + "T" + s[11:13]
 	}
 	if len(s) >= 10 {
-		return s[:10], s[:10] + "T00"
+		return s[:10] + "T00"
 	}
-	now := time.Now().UTC()
-	return now.Format("2006-01-02"), now.Format("2006-01-02T15")
+	return time.Now().UTC().Format("2006-01-02T15")
 }

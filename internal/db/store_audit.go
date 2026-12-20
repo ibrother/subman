@@ -40,8 +40,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error
 			return nil, err
 		}
 		if actorID.Valid {
-			v := actorID.Int64
-			l.ActorUserID = &v
+			l.ActorUserID = new(actorID.Int64)
 		}
 		l.CreatedAt = parseTime(createdAt)
 		out = append(out, l)

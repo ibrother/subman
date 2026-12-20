@@ -60,10 +60,8 @@ type jwtHeader struct {
 
 type jwtClaims struct {
 	Iss        string          `json:"iss"`
-	Sub        string          `json:"sub"`
 	Email      string          `json:"email"`
 	CommonName string          `json:"common_name"`
-	Type       string          `json:"type"`
 	Aud        json.RawMessage `json:"aud"`
 	Exp        int64           `json:"exp"`
 	Nbf        int64           `json:"nbf"`
@@ -249,6 +247,10 @@ func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
 	}
 	if !v.lastRefresh.IsZero() && v.now().Sub(v.lastRefresh) < 10*time.Second && hasKeys {
 		return nil
+	}
+	// Bail out if the caller already timed out while queued behind refreshMu (e.g. cold-start outage).
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// Detach from caller cancellation so a disconnecting client cannot abort a shared

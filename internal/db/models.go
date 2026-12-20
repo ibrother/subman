@@ -125,9 +125,3 @@ type AuditLog struct {
 	Detail      string    `json:"detail"`
 	CreatedAt   time.Time `json:"created_at"`
 }
-
-type TrafficDelta struct {
-	Key           string
-	UplinkBytes   int64
-	DownlinkBytes int64
-}

@@ -144,10 +144,10 @@ func (vt *VersionTracker) DetectLocalVersion(ctx context.Context) (string, strin
 }
 
 func (vt *VersionTracker) isLatestCacheFreshLocked() bool {
-	if vt.latestRel.Version != "" && time.Since(vt.latestRelAt) < 30*time.Minute {
-		return true
+	if vt.latestRel.Error != "" {
+		return time.Since(vt.latestRelAt) < 2*time.Minute
 	}
-	if vt.latestRel.Error != "" && time.Since(vt.latestRelAt) < 2*time.Minute {
+	if vt.latestRel.Version != "" && time.Since(vt.latestRelAt) < 30*time.Minute {
 		return true
 	}
 	return false

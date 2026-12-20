@@ -382,23 +382,10 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 	scheme := "https"
 	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
 		scheme = proto
-	} else if r.TLS == nil && isLoopbackHost(r.Host) {
+	} else if r.TLS == nil && xray.IsLoopbackAddr(r.Host) {
 		scheme = "http"
 	}
 	return scheme + "://" + r.Host
-}
-
-func isLoopbackHost(hostport string) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(hostport))
-	if err != nil {
-		host = strings.TrimSpace(hostport)
-	}
-	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 type statusRecorder struct {

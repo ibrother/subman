@@ -24,6 +24,7 @@ type onlineHub struct {
 	mu       sync.Mutex
 	subs     map[chan []byte]struct{}
 	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 	closed   bool
 	lastJSON []byte
 	lastSig  string
@@ -62,7 +63,9 @@ func (h *onlineHub) subscribe() (ch chan []byte, initial []byte, unsubscribe fun
 	if h.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		h.cancel = cancel
-		go h.run(ctx)
+		h.wg.Go(func() {
+			h.run(ctx)
+		})
 	}
 	h.mu.Unlock()
 
@@ -106,7 +109,11 @@ func (h *onlineHub) close() {
 		delete(h.subs, ch)
 		close(ch)
 	}
+	h.lastJSON = nil
+	h.lastSig = ""
+	h.lastAt = time.Time{}
 	h.mu.Unlock()
+	h.wg.Wait()
 }
 
 func (h *onlineHub) run(ctx context.Context) {
@@ -154,6 +161,10 @@ func (h *onlineHub) sampleAndBroadcast(ctx context.Context, force bool) {
 	sig := string(sigPayload)
 
 	h.mu.Lock()
+	if h.closed || ctx.Err() != nil || len(h.subs) == 0 {
+		h.mu.Unlock()
+		return
+	}
 	changed := force || sig != h.lastSig || len(h.lastJSON) == 0
 	h.lastJSON = payload
 	h.lastSig = sig
@@ -240,6 +251,10 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 			writeSSEAuthExpired(w, rc, "jwt_expired")
 			return
 		case data, ok := <-ch:
+			if evSub != nil && evSub.revoked.Load() {
+				writeSSEAuthExpired(w, rc, "revoked")
+				return
+			}
 			if !ok {
 				return
 			}
@@ -247,7 +262,7 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		case evData, ok := <-evCh:
-			if !ok {
+			if !ok || (evSub != nil && evSub.revoked.Load()) {
 				if evSub != nil && evSub.revoked.Load() {
 					writeSSEAuthExpired(w, rc, "revoked")
 				}

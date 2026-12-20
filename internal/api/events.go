@@ -136,6 +136,16 @@ func (b *eventBus) subscribeUser(userID int64) (*sseSub, func(), bool) {
 	}, true
 }
 
+func drainChannel(ch chan []byte) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
 // revokeAdmin immediately terminates all active admin SSE streams belonging to userID.
 func (b *eventBus) revokeAdmin(userID int64) {
 	if b == nil || userID <= 0 {
@@ -145,6 +155,7 @@ func (b *eventBus) revokeAdmin(userID int64) {
 	if bucket, ok := b.adminSubs[userID]; ok {
 		for sub := range bucket {
 			sub.revoked.Store(true)
+			drainChannel(sub.ch)
 			delete(bucket, sub)
 			close(sub.ch)
 		}
@@ -162,6 +173,7 @@ func (b *eventBus) revokeUser(userID int64) {
 	if bucket, ok := b.userSubs[userID]; ok {
 		for sub := range bucket {
 			sub.revoked.Store(true)
+			drainChannel(sub.ch)
 			delete(bucket, sub)
 			close(sub.ch)
 		}
@@ -396,7 +408,7 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 			writeSSEAuthExpired(w, rc, "jwt_expired")
 			return
 		case data, ok := <-sub.ch:
-			if !ok {
+			if !ok || sub.revoked.Load() {
 				if sub.revoked.Load() {
 					writeSSEAuthExpired(w, rc, "revoked")
 				}

@@ -581,22 +581,6 @@ type nodeRequest struct {
 	InboundIDs         []int64 `json:"inbound_ids"`
 }
 
-func dedupePositiveIDs(ids []int64) []int64 {
-	seen := make(map[int64]struct{}, len(ids))
-	out := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if id <= 0 {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	return out
-}
-
 func validateNodeRequest(req nodeRequest) (name, protocol string, inboundIDs []int64, err error) {
 	yamlName, yamlProto, err := sub.ParseNodeTemplateMeta(req.MihomoYAMLTemplate)
 	if err != nil {
@@ -609,7 +593,7 @@ func validateNodeRequest(req nodeRequest) (name, protocol string, inboundIDs []i
 	if name == "" {
 		return "", "", nil, errors.New("节点名称不能为空（或在 YAML 中填写 name 字段）")
 	}
-	inboundIDs = dedupePositiveIDs(req.InboundIDs)
+	inboundIDs = db.DedupePositiveIDs(req.InboundIDs)
 	if len(inboundIDs) == 0 {
 		return "", "", nil, errors.New("请至少勾选 1 个依赖的 Inbound")
 	}

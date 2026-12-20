@@ -610,6 +610,26 @@ func TestAtomicUUIDCooldownKeyLimitAndLoginTouchSafety(t *testing.T) {
 	if reloaded.Enabled {
 		t.Fatalf("expected disabled user to stay disabled after login touch")
 	}
+	if reloaded.LastLoginAt == nil || reloaded.LastLoginAt.UTC().Format(time.RFC3339) != old {
+		t.Fatalf("expected disabled user last_login_at to remain untouched (%s), got %v", old, reloaded.LastLoginAt)
+	}
+
+	// Migration 009 must drop the 5 redundant/unused indexes.
+	for _, idx := range []string{
+		"idx_users_email",
+		"idx_users_sub_token",
+		"idx_server_inbounds_server",
+		"idx_user_traffic_hourly_hour",
+		"idx_audit_logs_created",
+	} {
+		var cnt int
+		if err := st.readDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&cnt); err != nil {
+			t.Fatalf("query index %s: %v", idx, err)
+		}
+		if cnt != 0 {
+			t.Fatalf("expected redundant index %s to be dropped", idx)
+		}
+	}
 
 	// SQLite files should be restricted to 0600.
 	if info, err := os.Stat(dbFile); err == nil && info.Mode().Perm() != 0o600 {

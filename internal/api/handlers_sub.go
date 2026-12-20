@@ -40,7 +40,12 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	keys, err := s.store.ListUserPublicKeys(r.Context(), user.ID)
-	if err != nil || len(keys) == 0 {
+	if err != nil {
+		s.logger.Error("list public keys for subscription", "user_id", user.ID, "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if len(keys) == 0 {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -58,10 +63,10 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	etag := sub.ComputeSubscriptionETag(s.subETagKey, user.ID, user.SubToken, user.XrayUUID, pubStrings, nodes)
-	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-store")
 
 	if sub.IfNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.Header().Set("ETag", etag)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -73,6 +78,7 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(ciphertext)

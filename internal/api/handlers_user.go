@@ -129,8 +129,7 @@ func (s *Server) handleResetMyUUID(w http.ResponseWriter, r *http.Request) {
 	newUUID := crypto.GenerateUUID()
 	updated, err := s.store.UpdateUserUUIDWithCooldown(r.Context(), user.ID, newUUID, s.cfg.UUIDResetCooldown)
 	if err != nil {
-		var cooldownErr *db.CooldownError
-		if errors.As(err, &cooldownErr) {
+		if cooldownErr, ok := errors.AsType[*db.CooldownError](err); ok {
 			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("操作过于频繁，请在 %d 秒后再重置 UUID", int(math.Ceil(cooldownErr.Remaining.Seconds()))))
 			return
 		}

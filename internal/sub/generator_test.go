@@ -239,6 +239,18 @@ func TestComputeSubscriptionETagAndIfNoneMatch(t *testing.T) {
 	}
 }
 
+func TestProxyProviderSnippetYAMLEscaping(t *testing.T) {
+	snippet := ProxyProviderSnippet(
+		`https://panel.example.com/sub/tok"evil`,
+		`cid"quote`,
+		`sec\slash"quote`,
+	)
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(snippet), &parsed); err != nil {
+		t.Fatalf("snippet must remain valid YAML with quotes/backslashes: %v\n%s", err, snippet)
+	}
+}
+
 func makeBenchmarkNodes(n int) []db.Node {
 	nodes := make([]db.Node, n)
 	for i := range n {

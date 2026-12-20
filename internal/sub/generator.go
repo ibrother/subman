@@ -9,7 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -245,9 +246,8 @@ func ComputeSubscriptionETag(hmacKey []byte, userID int64, subToken, userUUID st
 	writeLenStr(subToken)
 	writeLenStr(userUUID)
 
-	sortedKeys := make([]string, len(publicKeys))
-	copy(sortedKeys, publicKeys)
-	sort.Strings(sortedKeys)
+	sortedKeys := slices.Clone(publicKeys)
+	slices.Sort(sortedKeys)
 	var countBuf [8]byte
 	binary.BigEndian.PutUint64(countBuf[:], uint64(len(sortedKeys)))
 	_, _ = mac.Write(countBuf[:])
@@ -318,22 +318,22 @@ func ProxyProviderSnippet(subURL, cfClientID, cfClientSecret string) string {
 	if cid != "" && csec != "" {
 		headerBlock = fmt.Sprintf(`    header:
       CF-Access-Client-Id:
-        - "%s"
+        - %s
       CF-Access-Client-Secret:
-        - "%s"
-`, cid, csec)
+        - %s
+`, strconv.Quote(cid), strconv.Quote(csec))
 	}
 
 	return fmt.Sprintf(`proxy-providers:
   my-nodes:
     type: http
-    url: "%s"
+    url: %s
     path: ./proxy_providers/my-nodes.yaml
     interval: 3600
     proxy: DIRECT
-%s    age-secret-key: "%s"
+%s    age-secret-key: %s
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
-      interval: 300`, subURL, headerBlock, SecretKeyPlaceholder)
+      interval: 300`, strconv.Quote(subURL), headerBlock, strconv.Quote(SecretKeyPlaceholder))
 }

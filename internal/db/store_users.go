@@ -114,7 +114,7 @@ func (s *Store) GetOrProvisionUserWith(ctx context.Context, email string, isSeed
 			u, err = s.GetUserByID(ctx, u.ID)
 			return u, false, err
 		}
-		if !needsTouch {
+		if !u.Enabled || !needsTouch {
 			return u, false, nil
 		}
 		if _, err := s.db.ExecContext(ctx, `
@@ -355,9 +355,16 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 				user_id,
 				SUM(uplink_bytes) AS tot_up,
 				SUM(downlink_bytes) AS tot_down,
-				SUM(CASE WHEN date(replace(hour_utc, 'T', ' ') || ':00:00', ?) LIKE ? THEN uplink_bytes ELSE 0 END) AS mon_up,
-				SUM(CASE WHEN date(replace(hour_utc, 'T', ' ') || ':00:00', ?) LIKE ? THEN downlink_bytes ELSE 0 END) AS mon_down
-			FROM user_traffic_hourly
+				SUM(CASE WHEN local_date LIKE ? THEN uplink_bytes ELSE 0 END) AS mon_up,
+				SUM(CASE WHEN local_date LIKE ? THEN downlink_bytes ELSE 0 END) AS mon_down
+			FROM (
+				SELECT
+					user_id,
+					uplink_bytes,
+					downlink_bytes,
+					date(replace(hour_utc, 'T', ' ') || ':00:00', ?) AS local_date
+				FROM user_traffic_hourly
+			)
 			GROUP BY user_id
 		) th ON th.user_id = u.id
 		LEFT JOIN (
@@ -366,7 +373,7 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 			GROUP BY user_id
 		) ta ON ta.user_id = u.id
 		ORDER BY u.id ASC
-	`, offsetMod, monthPrefix+"%", offsetMod, monthPrefix+"%")
+	`, monthPrefix+"%", monthPrefix+"%", offsetMod)
 	if err != nil {
 		return nil, err
 	}

@@ -172,7 +172,7 @@ func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 }
 
 func (s *Store) CreateNode(ctx context.Context, n Node) (Node, error) {
-	inboundIDs := dedupePositiveIDs(n.InboundIDs)
+	inboundIDs := DedupePositiveIDs(n.InboundIDs)
 	now := nowRFC3339()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -209,7 +209,7 @@ func (s *Store) CreateNode(ctx context.Context, n Node) (Node, error) {
 }
 
 func (s *Store) UpdateNode(ctx context.Context, n Node) (Node, error) {
-	inboundIDs := dedupePositiveIDs(n.InboundIDs)
+	inboundIDs := DedupePositiveIDs(n.InboundIDs)
 	now := nowRFC3339()
 
 	tx, err := s.db.BeginTx(ctx, nil)

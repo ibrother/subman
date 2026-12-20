@@ -52,17 +52,15 @@ func (rawProtoCodec) Unmarshal(data []byte, v any) error {
 }
 
 type InboundUser struct {
-	Level       uint32
-	Email       string
-	AccountType string
-	UUID        string
-	Flow        string
+	Level uint32
+	Email string
+	UUID  string
+	Flow  string
 }
 
 type InboundInfo struct {
 	Tag      string
 	Protocol string // "vless" or "vmess" for supported proxy inbounds; "" otherwise
-	RawType  string
 }
 
 type StatEntry struct {
@@ -137,7 +135,7 @@ func decodeTypedMessage(b []byte) (typeName string, value []byte, err error) {
 			if m < 0 {
 				return "", nil, protowire.ParseError(m)
 			}
-			value = append([]byte(nil), v...)
+			value = v
 			b = b[m:]
 		default:
 			m := protowire.ConsumeFieldValue(num, typ, b)
@@ -243,7 +241,6 @@ func decodeUser(b []byte) (InboundUser, error) {
 			if err != nil {
 				return u, err
 			}
-			u.AccountType = tName
 			u.UUID, u.Flow, err = decodeAccount(tName, tVal)
 			if err != nil {
 				return u, err
@@ -354,7 +351,6 @@ func decodeInboundHandlerConfig(b []byte) (InboundInfo, error) {
 			if err != nil {
 				return info, err
 			}
-			info.RawType = tName
 			switch tName {
 			case TypeVLESSInboundConfig:
 				info.Protocol = "vless"

@@ -33,7 +33,7 @@ func isConstraintErr(err error) bool {
 	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "constraint failed")
 }
 
-func dedupePositiveIDs(ids []int64) []int64 {
+func DedupePositiveIDs(ids []int64) []int64 {
 	seen := make(map[int64]struct{}, len(ids))
 	out := make([]int64, 0, len(ids))
 	for _, id := range ids {

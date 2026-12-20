@@ -12,8 +12,11 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"subman/internal/api"
 	"subman/internal/config"
@@ -45,11 +48,16 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := run(logger); err != nil {
+		logger.Error("subman exited with error", "err", err)
+		os.Exit(1)
+	}
+}
 
+func run(logger *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
-		logger.Error("load config failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("load config: %w", err)
 	}
 
 	if cfg.DevAuthEnabled() {
@@ -66,8 +74,7 @@ func main() {
 
 	store, err := db.Open(cfg.DBPath)
 	if err != nil {
-		logger.Error("open sqlite db failed", "path", cfg.DBPath, "err", err)
-		os.Exit(1)
+		return fmt.Errorf("open sqlite db %q: %w", cfg.DBPath, err)
 	}
 	defer func() { _ = store.Close() }()
 
@@ -75,8 +82,7 @@ func main() {
 	defer stop()
 
 	if err := store.EnsureDefaultServer(ctx, cfg.DefaultXrayGRPCAddr); err != nil {
-		logger.Error("ensure default xray server failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("ensure default xray server: %w", err)
 	}
 
 	// Compact expired hourly traffic (>35d) into lifetime archive tables and cap audit logs on startup & daily.
@@ -95,30 +101,36 @@ func main() {
 		}
 	}
 	runCompaction(ctx)
-	go func() {
+
+	var bgWG sync.WaitGroup
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	defer func() {
+		bgCancel()
+		bgWG.Wait()
+	}()
+	bgWG.Go(func() {
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-bgCtx.Done():
 				return
 			case <-ticker.C:
-				runCompaction(ctx)
+				runCompaction(bgCtx)
 			}
 		}
-	}()
+	})
 
 	xrayMgr := xray.NewManager(store, cfg.XraySyncInterval, cfg.XrayStatsInterval, logger)
 	if cfg.XrayBinPath != "" {
 		xrayMgr.SetXrayBinPath(cfg.XrayBinPath)
 	}
 	defer xrayMgr.Close()
-	xrayMgr.Start(ctx)
+	xrayMgr.Start(bgCtx)
 
 	distFS, err := web.DistFS()
 	if err != nil {
-		logger.Error("load embedded frontend failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("load embedded frontend: %w", err)
 	}
 
 	apiServer := api.NewServer(cfg, store, xrayMgr, distFS, api.BuildInfo{
@@ -127,6 +139,8 @@ func main() {
 		GoVersion: runtime.Version(),
 		GitHubURL: "https://github.com/ibrother/subman",
 	}, logger)
+	defer apiServer.Close()
+
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           apiServer.Handler(),
@@ -150,8 +164,7 @@ func main() {
 		logger.Info("shutting down gracefully...")
 	case err := <-errCh:
 		if err != nil {
-			logger.Error("http server error", "err", err)
-			os.Exit(1)
+			return fmt.Errorf("http server: %w", err)
 		}
 	}
 
@@ -168,21 +181,45 @@ func main() {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown error", "err", err)
 	}
+	return nil
+}
+
+func resolveHealthcheckAddr() string {
+	if envAddr := strings.TrimSpace(os.Getenv("LISTEN_ADDR")); envAddr != "" {
+		return envAddr
+	}
+	if cfgPath := strings.TrimSpace(os.Getenv("CONFIG_FILE")); cfgPath != "" {
+		if raw, err := os.ReadFile(cfgPath); err == nil {
+			var partial struct {
+				ListenAddr string `yaml:"listen_addr"`
+			}
+			if err := yaml.Unmarshal(raw, &partial); err == nil && strings.TrimSpace(partial.ListenAddr) != "" {
+				return strings.TrimSpace(partial.ListenAddr)
+			}
+		}
+	}
+	return config.Default().ListenAddr
 }
 
 func runHealthcheck() error {
-	addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
-	if addr == "" {
-		addr = config.Default().ListenAddr
-	}
+	addr := resolveHealthcheckAddr()
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("invalid LISTEN_ADDR %q: %w", addr, err)
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
+	switch host {
+	case "", "0.0.0.0":
 		host = "127.0.0.1"
+	case "::":
+		host = "::1"
 	}
-	client := &http.Client{Timeout: 2500 * time.Millisecond}
+	client := &http.Client{
+		Timeout:   2500 * time.Millisecond,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
 	if err != nil {
 		return err

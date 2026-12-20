@@ -243,7 +243,7 @@ func (s *Store) ListAllUserInboundIDs(ctx context.Context) (map[int64][]int64, e
 }
 
 func (s *Store) SetUserInbounds(ctx context.Context, userID int64, inboundIDs []int64) error {
-	ids := dedupePositiveIDs(inboundIDs)
+	ids := DedupePositiveIDs(inboundIDs)
 	now := nowRFC3339()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -276,24 +276,36 @@ func (s *Store) SetUserInbounds(ctx context.Context, userID int64, inboundIDs []
 	return tx.Commit()
 }
 
-// AutoBindNewUserInbounds binds a newly provisioned user to all inbounds matching the AND gate:
+// AutoBindNewUserInbounds atomically binds a newly provisioned user to all inbounds matching the AND gate:
 // server.enabled=1 AND server.auto_bind_new_users=1 AND inbound.enabled=1 AND inbound.auto_bind_new_users=1.
 func (s *Store) AutoBindNewUserInbounds(ctx context.Context, userID int64) ([]int64, error) {
 	now := nowRFC3339()
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT si.id
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO user_inbounds (user_id, inbound_id, created_at)
+		SELECT ?, si.id, ?
 		FROM server_inbounds si
 		JOIN servers sv ON sv.id = si.server_id
 		WHERE sv.enabled = 1
 		  AND sv.auto_bind_new_users = 1
 		  AND si.enabled = 1
 		  AND si.auto_bind_new_users = 1
-		ORDER BY si.id ASC
-	`)
+	`, userID, now); err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT inbound_id FROM user_inbounds WHERE user_id = ? ORDER BY inbound_id ASC
+	`, userID)
 	if err != nil {
 		return nil, err
 	}
-	var ids []int64
+	ids := []int64{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
@@ -305,23 +317,6 @@ func (s *Store) AutoBindNewUserInbounds(ctx context.Context, userID int64) ([]in
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	if len(ids) == 0 {
-		return []int64{}, nil
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO user_inbounds (user_id, inbound_id, created_at) VALUES (?, ?, ?)
-		`, userID, id, now); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

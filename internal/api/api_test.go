@@ -1024,6 +1024,23 @@ func TestSSERevocationAndTokenExpiry(t *testing.T) {
 	if !strings.Contains(expRec.Body.String(), "event: auth_expired") || !strings.Contains(expRec.Body.String(), "jwt_expired") {
 		t.Fatalf("expected jwt_expired auth_expired frame, got: %q", expRec.Body.String())
 	}
+
+	// Revocation must drain buffered events before closing so revoked subscribers never see queued refreshes.
+	bus := newEventBus()
+	sub, unsub, ok := bus.subscribeAdmin(77)
+	if !ok {
+		t.Fatalf("subscribeAdmin failed")
+	}
+	defer unsub()
+	bus.publishAdmin("buffered_1", "a")
+	bus.publishAdmin("buffered_2", "b")
+	bus.revokeAdmin(77)
+	if !sub.revoked.Load() {
+		t.Fatalf("expected revoked flag to be set")
+	}
+	if _, open := <-sub.ch; open {
+		t.Fatalf("expected buffered frames to be drained before closing revoked admin channel")
+	}
 }
 
 func TestRouterSecurityHardening(t *testing.T) {

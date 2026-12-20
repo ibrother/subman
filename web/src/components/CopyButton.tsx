@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { AlertTriangle, Check, Copy } from 'lucide-react'
 
 interface Props {
   text: string
@@ -8,7 +8,7 @@ interface Props {
 }
 
 export function CopyButton({ text, label = '复制', className = '' }: Props) {
-  const [copied, setCopied] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -19,19 +19,24 @@ export function CopyButton({ text, label = '复制', className = '' }: Props) {
     }
   }, [])
 
+  const scheduleReset = (delayMs: number) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      setStatus('idle')
+    }, delayMs)
+  }
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(true)
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-      }
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null
-        setCopied(false)
-      }, 1800)
+      setStatus('copied')
+      scheduleReset(1800)
     } catch {
-      // ignore clipboard errors in restricted contexts
+      setStatus('failed')
+      scheduleReset(2200)
     }
   }
 
@@ -40,13 +45,16 @@ export function CopyButton({ text, label = '复制', className = '' }: Props) {
       type="button"
       onClick={handleCopy}
       className={`btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs ${className}`}
+      style={status === 'failed' ? { color: 'var(--danger)', borderColor: 'var(--danger-border)' } : undefined}
     >
-      {copied ? (
+      {status === 'copied' ? (
         <Check className="h-3.5 w-3.5" style={{ color: 'var(--ok)' }} />
+      ) : status === 'failed' ? (
+        <AlertTriangle className="h-3.5 w-3.5" style={{ color: 'var(--danger)' }} />
       ) : (
         <Copy className="h-3.5 w-3.5" />
       )}
-      {copied ? '已复制' : label}
+      {status === 'copied' ? '已复制' : status === 'failed' ? '复制失败' : label}
     </button>
   )
 }

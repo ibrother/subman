@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { Activity, Radio, RefreshCw, Server, Users } from 'lucide-react'
+import { Activity, AlertTriangle, Radio, RefreshCw, Server, Users } from 'lucide-react'
 import {
   AdminNode,
   AdminOverviewResponse,
@@ -21,12 +21,16 @@ export type AdminSubTab = 'users' | 'nodes' | 'servers'
 interface Props {
   currentUserId: number
   subTab?: AdminSubTab
+  sessionExpired?: boolean
   onSubTabChange?: (next: AdminSubTab) => void
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
   onStreamStateChange?: (state: LiveStatus | null) => void
   onStreamOwnedChange?: (owned: boolean) => void
   onUserRefresh?: () => void
+  onSSEDataPulse?: () => void
+  onSSESyncStart?: () => () => void
+  onAuthExpired?: () => Promise<boolean> | void
 }
 
 const subTabStyle = (active: boolean) =>
@@ -45,12 +49,16 @@ const subTabStyle = (active: boolean) =>
 export function AdminPage({
   currentUserId,
   subTab: controlledSubTab,
+  sessionExpired = false,
   onSubTabChange,
   onNotice,
   onConfirm,
   onStreamStateChange,
   onStreamOwnedChange,
   onUserRefresh,
+  onSSEDataPulse,
+  onSSESyncStart,
+  onAuthExpired,
 }: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null)
   const [online, setOnline] = useState<OnlineSnapshot | null>(null)
@@ -58,12 +66,16 @@ export function AdminPage({
   const [autoRefreshOnline, setAutoRefreshOnline] = useState(true)
   const [streamState, setStreamState] = useState<LiveStatus>('connecting')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [internalSubTab, setInternalSubTab] = useState<AdminSubTab>('users')
   const [syncing, setSyncing] = useState(false)
+  const [sseReconnectNonce, setSseReconnectNonce] = useState(0)
 
   const overviewInFlightRef = useRef<Promise<void> | null>(null)
   const overviewRefreshTimerRef = useRef<number | null>(null)
+  const overviewRefreshReleaseRef = useRef<(() => void) | null>(null)
   const overviewEchoSuppressUntilRef = useRef<number>(0)
+  const lastAuthRecoverAtRef = useRef<number>(0)
 
   const subTab = controlledSubTab ?? internalSubTab
   const setSubTab = useCallback(
@@ -84,6 +96,10 @@ export function AdminPage({
         window.clearTimeout(overviewRefreshTimerRef.current)
         overviewRefreshTimerRef.current = null
       }
+      if (overviewRefreshReleaseRef.current) {
+        overviewRefreshReleaseRef.current()
+        overviewRefreshReleaseRef.current = null
+      }
       if (!opts?.refreshXray && overviewInFlightRef.current) {
         return overviewInFlightRef.current
       }
@@ -97,8 +113,11 @@ export function AdminPage({
             overviewEchoSuppressUntilRef.current = Date.now() + 800
           }
           setData(res)
+          setLoadError(null)
         } catch (e) {
-          onNotice(e instanceof Error ? e.message : '加载管理员总览失败', 'err')
+          const msg = e instanceof Error ? e.message : '加载管理员总览失败'
+          setLoadError(msg)
+          onNotice(msg, 'err')
         } finally {
           setLoading(false)
           if (overviewInFlightRef.current === task) {
@@ -142,12 +161,29 @@ export function AdminPage({
     onUserRefresh?.()
   })
   const onAdminSSELoadOverview = useEffectEvent(() => {
-    void loadOverview({ refreshXray: false, fromSSE: true })
+    return loadOverview({ refreshXray: false, fromSSE: true })
+  })
+  const onAdminSSEDataPulse = useEffectEvent(() => {
+    onSSEDataPulse?.()
+  })
+  const onAdminSSESyncStart = useEffectEvent(() => {
+    return onSSESyncStart?.() ?? null
   })
   const onAdminSSEPollOnline = useEffectEvent(() => {
     void loadOnline()
   })
+  const onAdminSSEAuthExpired = useEffectEvent(async () => {
+    const ok = await onAuthExpired?.()
+    if (ok && Date.now() - lastAuthRecoverAtRef.current >= 5000) {
+      lastAuthRecoverAtRef.current = Date.now()
+      setSseReconnectNonce((n) => n + 1)
+    }
+  })
   useEffect(() => {
+    if (sessionExpired) {
+      setStreamState('disconnected')
+      return
+    }
     if (!autoRefreshOnline) {
       setStreamState('paused')
       return
@@ -161,16 +197,28 @@ export function AdminPage({
     let disposed = false
     let errorCount = 0
 
-    const scheduleOverviewRefresh = () => {
-      if (disposed || overviewRefreshTimerRef.current !== null) return
-      if (overviewEchoSuppressUntilRef.current > Date.now()) {
-        overviewEchoSuppressUntilRef.current = 0
+    const scheduleOverviewRefresh = (fromSSEFrame = false) => {
+      if (disposed) return
+      if (overviewRefreshTimerRef.current !== null) {
+        if (fromSSEFrame) onAdminSSEDataPulse()
         return
       }
+      if (overviewEchoSuppressUntilRef.current > Date.now()) {
+        overviewEchoSuppressUntilRef.current = 0
+        if (fromSSEFrame) onAdminSSEDataPulse()
+        return
+      }
+      const release = fromSSEFrame ? onAdminSSESyncStart() : null
+      overviewRefreshReleaseRef.current = release
       overviewRefreshTimerRef.current = window.setTimeout(() => {
         overviewRefreshTimerRef.current = null
+        overviewRefreshReleaseRef.current = null
         if (!disposed) {
-          onAdminSSELoadOverview()
+          void onAdminSSELoadOverview().finally(() => {
+            release?.()
+          })
+        } else {
+          release?.()
         }
       }, 250)
     }
@@ -203,6 +251,7 @@ export function AdminPage({
           const snap = JSON.parse((evt as MessageEvent).data) as OnlineSnapshot
           setOnline(snap)
           setStreamState('live')
+          onAdminSSEDataPulse()
         } catch {
           // Ignore malformed event payload
         }
@@ -217,11 +266,25 @@ export function AdminPage({
         } catch {
           // Ignore malformed metadata; still refresh overview
         }
-        scheduleOverviewRefresh()
+        scheduleOverviewRefresh(true)
         onAdminSSERefreshUser()
+      })
+      source.addEventListener('auth_expired', () => {
+        if (disposed) return
+        closeStream()
+        setStreamState('disconnected')
+        void onAdminSSEAuthExpired()
       })
       source.onerror = () => {
         if (disposed) return
+        if (source.readyState === EventSource.CLOSED) {
+          closeStream()
+          setStreamState('disconnected')
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            void onAdminSSEAuthExpired()
+          }
+          return
+        }
         errorCount += 1
         if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
           setStreamState('disconnected')
@@ -239,7 +302,7 @@ export function AdminPage({
         closeStream()
         setStreamState('paused')
       } else {
-        scheduleOverviewRefresh()
+        scheduleOverviewRefresh(false)
         connectStream()
       }
     }
@@ -273,9 +336,13 @@ export function AdminPage({
         window.clearTimeout(overviewRefreshTimerRef.current)
         overviewRefreshTimerRef.current = null
       }
+      if (overviewRefreshReleaseRef.current) {
+        overviewRefreshReleaseRef.current()
+        overviewRefreshReleaseRef.current = null
+      }
       closeStream()
     }
-  }, [autoRefreshOnline])
+  }, [autoRefreshOnline, sessionExpired, sseReconnectNonce])
 
   useEffect(() => {
     onStreamStateChange?.(streamState)
@@ -365,6 +432,39 @@ export function AdminPage({
     () => (data?.users ?? []).filter((u) => u.enabled).length,
     [data?.users],
   )
+
+  if (!data && !loading) {
+    return (
+      <div className="panel-card mx-auto max-w-lg p-6 text-center">
+        <div
+          className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl"
+          style={{
+            backgroundColor: 'var(--danger-soft)',
+            border: '1px solid var(--danger-border)',
+            color: 'var(--danger)',
+          }}
+        >
+          <AlertTriangle className="h-5 w-5" />
+        </div>
+        <h2 className="mt-3 text-base font-semibold">加载管理后台失败</h2>
+        <p className="mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          {loadError || '网络波动或服务暂不可达，请稍后重试。'}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true)
+            setLoadError(null)
+            void loadOverview({ refreshXray: false })
+          }}
+          className="btn-primary mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          重新加载
+        </button>
+      </div>
+    )
+  }
 
   if (loading || !data) {
     return (

@@ -213,8 +213,19 @@ export class AuthExpiredError extends Error {
   }
 }
 
+export class ForbiddenError extends Error {
+  constructor(message = '无权访问该资源') {
+    super(message)
+    this.name = 'ForbiddenError'
+  }
+}
+
 export function isAuthExpiredError(err: unknown): err is AuthExpiredError {
   return err instanceof AuthExpiredError || (err instanceof Error && err.name === 'AuthExpiredError')
+}
+
+export function isForbiddenError(err: unknown): err is ForbiddenError {
+  return err instanceof ForbiddenError || (err instanceof Error && err.name === 'ForbiddenError')
 }
 
 function notifyAuthExpired() {
@@ -271,7 +282,11 @@ async function parseResponse<T>(res: Response): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new Error((typeof data.error === 'string' && data.error) || `请求失败 (${res.status})`)
+    const msg = (typeof data.error === 'string' && data.error) || `请求失败 (${res.status})`
+    if (res.status === 403) {
+      throw new ForbiddenError(msg)
+    }
+    throw new Error(msg)
   }
   return data as T
 }

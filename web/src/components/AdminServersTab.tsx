@@ -47,6 +47,7 @@ export function AdminServersTab({
   const [editingFlowVal, setEditingFlowVal] = useState('')
   const [busyServerId, setBusyServerId] = useState<number | null>(null)
   const [busyInboundId, setBusyInboundId] = useState<number | null>(null)
+  const [savingServer, setSavingServer] = useState(false)
 
   useEffect(() => {
     if (editingFlowInboundId === null) return
@@ -83,6 +84,8 @@ export function AdminServersTab({
 
   const handleSaveServer = async (e: FormEvent) => {
     e.preventDefault()
+    if (savingServer) return
+    setSavingServer(true)
     try {
       if (editingServer) {
         await api.updateServer(editingServer.id, serverForm)
@@ -100,6 +103,8 @@ export function AdminServersTab({
       await onReloadOverview()
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存 Xray 节点失败', 'err')
+    } finally {
+      setSavingServer(false)
     }
   }
 
@@ -381,8 +386,8 @@ export function AdminServersTab({
               >
                 取消
               </button>
-              <button type="submit" className="btn-primary px-4 py-1.5 text-xs">
-                保存
+              <button type="submit" disabled={savingServer} className="btn-primary px-4 py-1.5 text-xs">
+                {savingServer ? '保存中...' : '保存'}
               </button>
             </div>
           </form>

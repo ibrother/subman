@@ -1,6 +1,6 @@
 import { Activity, lazy, startTransition, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft, Compass, KeyRound, LayoutDashboard, LogOut, Moon, RefreshCw, Shield, ShieldCheck, Sun } from 'lucide-react'
-import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, MeResponse } from './api/client'
+import { api, AUTH_EXPIRED_EVENT, isAuthExpiredError, isForbiddenError, MeResponse } from './api/client'
 import { ConfirmDialog, ConfirmFn, ConfirmOptions } from './components/ConfirmDialog'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { ToastItem, ToastTone, ToastViewport } from './components/ToastViewport'
@@ -18,6 +18,14 @@ function shouldSkipBackgroundPreload(): boolean {
   const conn = (navigator as Navigator & { connection?: NetworkInfoLike }).connection
   if (!conn) return false
   return Boolean(conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g')
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
 }
 
 let keysPagePromise: Promise<typeof import('./pages/KeysPage')> | null = null
@@ -86,7 +94,7 @@ function getInitialTheme(): Theme {
 }
 
 export function App() {
-  const initialRoute = useRef(parseRoute()).current
+  const [initialRoute] = useState(parseRoute)
   const [me, setMe] = useState<MeResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -99,12 +107,62 @@ export function App() {
   const [userStreamState, setUserStreamState] = useState<LiveStatus>('connecting')
   const [adminStreamState, setAdminStreamState] = useState<LiveStatus | null>(null)
   const [adminStreamOwned, setAdminStreamOwned] = useState(true)
+  const [sseReconnectNonce, setSseReconnectNonce] = useState(0)
+  const [sseDataActive, setSseDataActive] = useState(false)
   const nextToastId = useRef(1)
   const removeTimers = useRef<Map<number, number>>(new Map())
   const meRefreshTimerRef = useRef<number | null>(null)
-  const meInFlightRef = useRef<Promise<void> | null>(null)
+  const meRefreshReleaseRef = useRef<(() => void) | null>(null)
+  const meInFlightRef = useRef<Promise<boolean> | null>(null)
   const meEchoSuppressUntilRef = useRef<number>(0)
   const hasMeRef = useRef(false)
+  const lastAuthRecoverAtRef = useRef<number>(0)
+  const sseDataActiveRef = useRef(false)
+  const sseActiveSyncsRef = useRef(0)
+  const ssePulseQueuedRef = useRef(false)
+
+  // Pulse the top-left green SSE dot for one smooth ping cycle when a data frame
+  // arrives (ready / online / echo-suppressed refresh). If already pulsing, queues
+  // one clean follow-up cycle at the next animation iteration boundary.
+  const triggerSSEDataPulse = useCallback(() => {
+    if (prefersReducedMotion()) return
+    if (sseDataActiveRef.current) {
+      ssePulseQueuedRef.current = true
+      return
+    }
+    sseDataActiveRef.current = true
+    setSseDataActive(true)
+  }, [])
+
+  // Track an async SSE-triggered data refresh lifecycle (debounce + HTTP fetch).
+  // Returns an idempotent release function; the dot pulses continuously until all
+  // active SSE syncs finish, then completes its current ripple cleanly at opacity 0.
+  const beginSSESync = useCallback(() => {
+    sseActiveSyncsRef.current += 1
+    if (!prefersReducedMotion()) {
+      sseDataActiveRef.current = true
+      setSseDataActive(true)
+    }
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      sseActiveSyncsRef.current = Math.max(0, sseActiveSyncsRef.current - 1)
+    }
+  }, [])
+
+  const handleSSEWaveIteration = useCallback(() => {
+    if (sseActiveSyncsRef.current > 0) {
+      ssePulseQueuedRef.current = false
+      return
+    }
+    if (ssePulseQueuedRef.current) {
+      ssePulseQueuedRef.current = false
+      return
+    }
+    sseDataActiveRef.current = false
+    setSseDataActive(false)
+  }, [])
 
   // Global theme-matched confirmation dialog state
   const [confirmState, setConfirmState] = useState<{
@@ -146,20 +204,18 @@ export function App() {
   }, [])
 
   const toggleTheme = () => {
-    setTheme((prev) => {
-      const next: Theme = prev === 'dark' ? 'light' : 'dark'
-      document.documentElement.classList.toggle('dark', next === 'dark')
-      const themeMeta = document.querySelector('meta[name="theme-color"]')
-      if (themeMeta) {
-        themeMeta.setAttribute('content', next === 'dark' ? '#09090b' : '#f6f8f7')
-      }
-      try {
-        localStorage.setItem('subman-theme', next)
-      } catch {
-        // ignore storage restrictions
-      }
-      return next
-    })
+    const next: Theme = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    document.documentElement.classList.toggle('dark', next === 'dark')
+    const themeMeta = document.querySelector('meta[name="theme-color"]')
+    if (themeMeta) {
+      themeMeta.setAttribute('content', next === 'dark' ? '#09090b' : '#f6f8f7')
+    }
+    try {
+      localStorage.setItem('subman-theme', next)
+    } catch {
+      // ignore storage restrictions
+    }
   }
 
   const dismissToast = useCallback((id: number) => {
@@ -201,6 +257,10 @@ export function App() {
       if (meRefreshTimerRef.current !== null) {
         window.clearTimeout(meRefreshTimerRef.current)
         meRefreshTimerRef.current = null
+      }
+      if (meRefreshReleaseRef.current) {
+        meRefreshReleaseRef.current()
+        meRefreshReleaseRef.current = null
       }
     }
   }, [])
@@ -256,16 +316,20 @@ export function App() {
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
   }, [])
 
-  const loadMe = useCallback(async (fromSSE = false) => {
+  const loadMe = useCallback(async (fromSSE = false): Promise<boolean> => {
     // Cancel any queued SSE debounce timer since we are fetching fresh state right now.
     if (meRefreshTimerRef.current !== null) {
       window.clearTimeout(meRefreshTimerRef.current)
       meRefreshTimerRef.current = null
     }
+    if (meRefreshReleaseRef.current) {
+      meRefreshReleaseRef.current()
+      meRefreshReleaseRef.current = null
+    }
     if (meInFlightRef.current) {
       return meInFlightRef.current
     }
-    const task = (async () => {
+    const task = (async (): Promise<boolean> => {
       try {
         const data = await api.getMe()
         hasMeRef.current = true
@@ -277,15 +341,29 @@ export function App() {
         setMe(data)
         setLoadError(null)
         setSessionExpired(false)
+        return true
       } catch (e) {
         if (isAuthExpiredError(e)) {
           setSessionExpired(true)
           if (!hasMeRef.current) {
             setLoadError(e.message)
           }
+        } else if (isForbiddenError(e)) {
+          // Account disabled / revoked: immediately clear stale UI rather than leaving
+          // the previous dashboard or admin state visible.
+          hasMeRef.current = false
+          setMe(null)
+          setAdminMounted(false)
+          setLoadError(e.message)
         } else {
-          setLoadError(e instanceof Error ? e.message : '加载失败')
+          const msg = e instanceof Error ? e.message : '加载失败'
+          if (!hasMeRef.current) {
+            setLoadError(msg)
+          } else {
+            showNotice(`后台刷新状态失败（${msg}），页面当前数据已保留`, 'warn')
+          }
         }
+        return false
       } finally {
         setLoading(false)
         meInFlightRef.current = null
@@ -293,31 +371,52 @@ export function App() {
     })()
     meInFlightRef.current = task
     return task
-  }, [])
+  }, [showNotice])
 
-  const scheduleMeRefresh = useCallback(() => {
-    if (meRefreshTimerRef.current !== null) return
-    if (meEchoSuppressUntilRef.current > Date.now()) {
-      meEchoSuppressUntilRef.current = 0
-      return
-    }
-    meRefreshTimerRef.current = window.setTimeout(() => {
-      meRefreshTimerRef.current = null
-      void loadMe(true)
-    }, 250)
+  const refreshMe = useCallback(async () => {
+    await loadMe(false)
   }, [loadMe])
+
+  const scheduleMeRefresh = useCallback(
+    (fromSSEFrame = false) => {
+      if (meRefreshTimerRef.current !== null) {
+        if (fromSSEFrame) triggerSSEDataPulse()
+        return
+      }
+      if (meEchoSuppressUntilRef.current > Date.now()) {
+        meEchoSuppressUntilRef.current = 0
+        if (fromSSEFrame) triggerSSEDataPulse()
+        return
+      }
+      const release = fromSSEFrame ? beginSSESync() : null
+      meRefreshReleaseRef.current = release
+      meRefreshTimerRef.current = window.setTimeout(() => {
+        meRefreshTimerRef.current = null
+        meRefreshReleaseRef.current = null
+        void loadMe(true).finally(() => {
+          release?.()
+        })
+      }, 250)
+    },
+    [loadMe, beginSSESync, triggerSSEDataPulse],
+  )
+
+  const handleAdminSSERefreshUser = useCallback(() => {
+    scheduleMeRefresh(true)
+  }, [scheduleMeRefresh])
 
   useEffect(() => {
     void loadMe()
   }, [loadMe])
 
+  const hasMe = me !== null
   const isAdmin = me?.user.role === 'admin'
   const hasPublicKeys = (me?.public_keys.length ?? 0) > 0
 
   // Hot-connection tiered idle preloading right after first paint while the initial
   // CDN HTTP/2/3 connection & cwnd are warm (skipped automatically on Save-Data / 2G).
   useEffect(() => {
-    if (!me || shouldSkipBackgroundPreload()) return
+    if (!hasMe || shouldSkipBackgroundPreload()) return
     const runPreload = () => {
       void preloadKeysPage().catch(() => {})
       if (!hasPublicKeys) {
@@ -337,7 +436,7 @@ export function App() {
     }
     const timer = window.setTimeout(runPreload, 250)
     return () => window.clearTimeout(timer)
-  }, [me !== null, isAdmin, hasPublicKeys])
+  }, [hasMe, isAdmin, hasPublicKeys])
   useEffect(() => {
     if (!me) return
     if (isAdmin && tab === 'admin' && !adminMounted) {
@@ -354,12 +453,26 @@ export function App() {
 
   // Real-time user SSE stream (/api/me/stream) with visibility pause/resume and debounced refresh.
   const userId = me?.user.id ?? 0
-  const onUserSSERefresh = useEffectEvent(() => {
-    scheduleMeRefresh()
+  const onUserSSERefresh = useEffectEvent((fromSSEFrame: boolean) => {
+    scheduleMeRefresh(fromSSEFrame)
+  })
+  const onUserSSEDataPulse = useEffectEvent(() => {
+    triggerSSEDataPulse()
+  })
+  const onUserSSEAuthExpired = useEffectEvent(async () => {
+    const ok = await loadMe(true)
+    if (ok && Date.now() - lastAuthRecoverAtRef.current >= 5000) {
+      lastAuthRecoverAtRef.current = Date.now()
+      setSseReconnectNonce((n) => n + 1)
+    }
   })
   useEffect(() => {
     if (!userId || typeof EventSource === 'undefined') {
-      setUserStreamState(loadError ? 'disconnected' : 'connecting')
+      setUserStreamState('connecting')
+      return
+    }
+    if (sessionExpired) {
+      setUserStreamState('disconnected')
       return
     }
     if (adminOwnsStream) {
@@ -370,9 +483,9 @@ export function App() {
     let disposed = false
     let errorCount = 0
 
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (fromSSEFrame: boolean) => {
       if (disposed) return
-      onUserSSERefresh()
+      onUserSSERefresh(fromSSEFrame)
     }
 
     const closeStream = () => {
@@ -397,18 +510,37 @@ export function App() {
       }
       source.addEventListener('ready', () => {
         errorCount = 0
-        if (!disposed) setUserStreamState('live')
+        if (!disposed) {
+          setUserStreamState('live')
+          onUserSSEDataPulse()
+        }
       })
       source.addEventListener('refresh', () => {
-        scheduleRefresh()
+        scheduleRefresh(true)
+      })
+      source.addEventListener('auth_expired', () => {
+        if (disposed) return
+        closeStream()
+        setUserStreamState('disconnected')
+        void onUserSSEAuthExpired()
       })
       source.onerror = () => {
         if (disposed) return
+        // Per WHATWG EventSource spec, HTTP 401/403/429 or 302->HTML immediately enters
+        // CLOSED and never retries; close immediately and run one /api/me auth probe.
+        if (source.readyState === EventSource.CLOSED) {
+          closeStream()
+          setUserStreamState('disconnected')
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            void loadMe(true)
+          }
+          return
+        }
         errorCount += 1
         if ((typeof navigator !== 'undefined' && !navigator.onLine) || errorCount >= 3) {
           setUserStreamState('disconnected')
           if (errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
-            void api.getMe().catch(() => {})
+            void loadMe(true)
           }
         } else {
           setUserStreamState('reconnecting')
@@ -421,7 +553,7 @@ export function App() {
         closeStream()
         setUserStreamState('paused')
       } else {
-        scheduleRefresh()
+        scheduleRefresh(false)
         connectStream()
       }
     }
@@ -452,7 +584,7 @@ export function App() {
       window.removeEventListener('online', handleOnline)
       closeStream()
     }
-  }, [userId, loadError, adminOwnsStream])
+  }, [userId, sessionExpired, adminOwnsStream, sseReconnectNonce])
 
   const effectiveLiveStatus: LiveStatus =
     sessionExpired || loadError
@@ -460,6 +592,14 @@ export function App() {
       : adminOwnsStream || (tab === 'admin' && adminStreamState !== null)
         ? (adminStreamState ?? 'connecting')
         : userStreamState
+
+  useEffect(() => {
+    if (effectiveLiveStatus !== 'live') {
+      ssePulseQueuedRef.current = false
+      sseDataActiveRef.current = false
+      setSseDataActive(false)
+    }
+  }, [effectiveLiveStatus])
 
   useLiveFavicon(effectiveLiveStatus)
   const liveMeta = LIVE_STATUS_META[effectiveLiveStatus]
@@ -617,6 +757,13 @@ export function App() {
                   {(effectiveLiveStatus === 'connecting' || effectiveLiveStatus === 'reconnecting') && (
                     <span
                       className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-65"
+                      style={{ backgroundColor: liveMeta.dotCssVar }}
+                    />
+                  )}
+                  {effectiveLiveStatus === 'live' && sseDataActive && (
+                    <span
+                      onAnimationIteration={handleSSEWaveIteration}
+                      className="sse-ping-wave absolute inline-flex h-full w-full rounded-full opacity-65"
                       style={{ backgroundColor: liveMeta.dotCssVar }}
                     />
                   )}
@@ -825,7 +972,7 @@ export function App() {
         <Activity mode={tab === 'dashboard' ? 'visible' : 'hidden'}>
           <Dashboard
             me={me}
-            onRefresh={loadMe}
+            onRefresh={refreshMe}
             onGoKeys={() => navigateTab('keys')}
             onPreloadKeys={() => {
               void preloadKeysPage().catch(() => {})
@@ -852,7 +999,7 @@ export function App() {
             >
               <KeysPage
                 me={me}
-                onRefresh={loadMe}
+                onRefresh={refreshMe}
                 onNotice={showNotice}
                 onConfirm={confirm}
                 onLogoutForPasskey={() => void handleLogout(true)}
@@ -934,12 +1081,16 @@ export function App() {
                 <AdminPage
                   currentUserId={me.user.id}
                   subTab={adminSubTab}
+                  sessionExpired={sessionExpired}
                   onSubTabChange={handleAdminSubTabChange}
                   onNotice={showNotice}
                   onConfirm={confirm}
                   onStreamStateChange={setAdminStreamState}
                   onStreamOwnedChange={setAdminStreamOwned}
-                  onUserRefresh={scheduleMeRefresh}
+                  onUserRefresh={handleAdminSSERefreshUser}
+                  onSSEDataPulse={triggerSSEDataPulse}
+                  onSSESyncStart={beginSSESync}
+                  onAuthExpired={() => loadMe(true)}
                 />
               </Suspense>
             </ErrorBoundary>

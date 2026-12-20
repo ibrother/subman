@@ -59,6 +59,7 @@ export function AdminUsersTab({
   const [managingUserLeaving, setManagingUserLeaving] = useState(false)
   const [managingUserInbounds, setManagingUserInbounds] = useState<number[]>([])
   const [savingUserInbounds, setSavingUserInbounds] = useState(false)
+  const [busyUserId, setBusyUserId] = useState<number | null>(null)
   const modalExitTimerRef = useRef<number | null>(null)
 
   const closeUserInboundsModal = useCallback(() => {
@@ -97,7 +98,37 @@ export function AdminUsersTab({
     }
   }, [managingUser, savingUserInbounds, closeUserInboundsModal])
 
+  const handleAdminToggleUser = async (u: UserAdminView) => {
+    if (busyUserId === u.id) return
+    setBusyUserId(u.id)
+    try {
+      const res = await api.toggleUser(u.id, !u.enabled)
+      onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
+      await onReloadOverview()
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : '操作失败', 'err')
+    } finally {
+      setBusyUserId(null)
+    }
+  }
+
+  const handleAdminSetUserRole = async (u: UserAdminView) => {
+    if (busyUserId === u.id) return
+    const nextRole = u.role === 'admin' ? 'user' : 'admin'
+    setBusyUserId(u.id)
+    try {
+      await api.setUserRole(u.id, nextRole)
+      onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
+      await onReloadOverview()
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : '操作失败', 'err')
+    } finally {
+      setBusyUserId(null)
+    }
+  }
+
   const handleAdminDeleteUser = async (u: UserAdminView) => {
+    if (busyUserId === u.id) return
     const ok = await onConfirm({
       title: `确认永久删除用户 ${u.email}？`,
       description: '将彻底删除该账号及其全部关联数据，此操作不可恢复。',
@@ -110,16 +141,20 @@ export function AdminUsersTab({
       tone: 'danger',
     })
     if (!ok) return
+    setBusyUserId(u.id)
     try {
       const res = await api.deleteUser(u.id)
       onNotice(res.sync_warning || `已删除用户 ${u.email}`, res.sync_warning ? 'warn' : 'ok')
       await onReloadOverview()
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '删除用户失败', 'err')
+    } finally {
+      setBusyUserId(null)
     }
   }
 
   const handleAdminResetUserUUID = async (u: UserAdminView) => {
+    if (busyUserId === u.id) return
     const ok = await onConfirm({
       title: `强制重置 ${u.email} 的 UUID？`,
       description: '旧 UUID 将立即失效，新 UUID 会实时推送至该用户已绑定的启用 Xray 入站。',
@@ -127,16 +162,20 @@ export function AdminUsersTab({
       tone: 'warn',
     })
     if (!ok) return
+    setBusyUserId(u.id)
     try {
       const res = await api.adminResetUserUUID(u.id)
       onNotice(res.sync_warning || `已重置 ${u.email} 的 UUID`, res.sync_warning ? 'warn' : 'ok')
       await onReloadOverview()
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '重置失败', 'err')
+    } finally {
+      setBusyUserId(null)
     }
   }
 
   const handleAdminResetUserSubToken = async (u: UserAdminView) => {
+    if (busyUserId === u.id) return
     const ok = await onConfirm({
       title: `强制重置 ${u.email} 的订阅链接 Token？`,
       description: '旧订阅链接将立即失效并返回 404，该用户需更新客户端订阅 URL。',
@@ -144,12 +183,15 @@ export function AdminUsersTab({
       tone: 'warn',
     })
     if (!ok) return
+    setBusyUserId(u.id)
     try {
       await api.adminResetUserSubToken(u.id)
       onNotice(`已重置 ${u.email} 的订阅 Token`, 'ok')
       await onReloadOverview()
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '重置失败', 'err')
+    } finally {
+      setBusyUserId(null)
     }
   }
 
@@ -489,23 +531,15 @@ export function AdminUsersTab({
                     <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                       <button
                         type="button"
-                        disabled={protectedAdmin && u.enabled}
-                        onClick={async () => {
-                          try {
-                            const res = await api.toggleUser(u.id, !u.enabled)
-                            onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
-                            await onReloadOverview()
-                          } catch (e) {
-                            onNotice(e instanceof Error ? e.message : '操作失败', 'err')
-                          }
-                        }}
+                        disabled={busyUserId === u.id || (protectedAdmin && u.enabled)}
+                        onClick={() => void handleAdminToggleUser(u)}
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                       >
                         {u.enabled ? '禁用账号' : '启用账号'}
                       </button>
                       <button
                         type="button"
-                        disabled={protectedAdmin}
+                        disabled={busyUserId === u.id || protectedAdmin}
                         onClick={() => void handleAdminDeleteUser(u)}
                         className="btn-danger inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
                       >
@@ -514,17 +548,8 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
-                        disabled={protectedAdmin && u.role === 'admin'}
-                        onClick={async () => {
-                          const nextRole = u.role === 'admin' ? 'user' : 'admin'
-                          try {
-                            await api.setUserRole(u.id, nextRole)
-                            onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
-                            await onReloadOverview()
-                          } catch (e) {
-                            onNotice(e instanceof Error ? e.message : '操作失败', 'err')
-                          }
-                        }}
+                        disabled={busyUserId === u.id || (protectedAdmin && u.role === 'admin')}
+                        onClick={() => void handleAdminSetUserRole(u)}
                         className="btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
                       >
                         <Shield className="h-3 w-3" />
@@ -532,6 +557,7 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
+                        disabled={busyUserId === u.id}
                         onClick={() => void handleAdminResetUserUUID(u)}
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                         style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
@@ -540,6 +566,7 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
+                        disabled={busyUserId === u.id}
                         onClick={() => void handleAdminResetUserSubToken(u)}
                         className="btn-secondary col-span-2 py-1.5 text-center text-xs sm:col-span-1 sm:px-3"
                       >
@@ -650,25 +677,17 @@ export function AdminUsersTab({
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={protectedAdmin && u.enabled}
+                              disabled={busyUserId === u.id || (protectedAdmin && u.enabled)}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号受保护' : undefined}
                               data-tip-align="right"
-                              onClick={async () => {
-                                try {
-                                  const res = await api.toggleUser(u.id, !u.enabled)
-                                  onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
-                                  await onReloadOverview()
-                                } catch (e) {
-                                  onNotice(e instanceof Error ? e.message : '操作失败', 'err')
-                                }
-                              }}
+                              onClick={() => void handleAdminToggleUser(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                             >
                               {u.enabled ? '禁用' : '启用'}
                             </button>
                             <button
                               type="button"
-                              disabled={protectedAdmin}
+                              disabled={busyUserId === u.id || protectedAdmin}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号不可删除' : undefined}
                               data-tip-align="right"
                               onClick={() => void handleAdminDeleteUser(u)}
@@ -679,19 +698,10 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
-                              disabled={protectedAdmin && u.role === 'admin'}
+                              disabled={busyUserId === u.id || (protectedAdmin && u.role === 'admin')}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号不可降级' : undefined}
                               data-tip-align="right"
-                              onClick={async () => {
-                                const nextRole = u.role === 'admin' ? 'user' : 'admin'
-                                try {
-                                  await api.setUserRole(u.id, nextRole)
-                                  onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
-                                  await onReloadOverview()
-                                } catch (e) {
-                                  onNotice(e instanceof Error ? e.message : '操作失败', 'err')
-                                }
-                              }}
+                              onClick={() => void handleAdminSetUserRole(u)}
                               className="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                             >
                               <Shield className="h-3 w-3" />
@@ -699,6 +709,7 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
+                              disabled={busyUserId === u.id}
                               onClick={() => void handleAdminResetUserUUID(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                               style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
@@ -707,6 +718,7 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
+                              disabled={busyUserId === u.id}
                               onClick={() => void handleAdminResetUserSubToken(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                             >

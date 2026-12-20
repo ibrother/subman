@@ -29,6 +29,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onPreloadKeys, onNotice, on
     setCooldownSec(rem)
   }, [me.uuid_reset_cooldown_remaining_sec, me.user.uuid_reset_at])
 
+  const hasCooldown = cooldownSec > 0
   useEffect(() => {
     const syncRemaining = () => {
       const deadline = cooldownDeadlineRef.current
@@ -47,7 +48,7 @@ export function Dashboard({ me, onRefresh, onGoKeys, onPreloadKeys, onNotice, on
       }
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [cooldownSec > 0])
+  }, [hasCooldown])
 
   const handleResetUUID = async () => {
     const ok = await onConfirm({

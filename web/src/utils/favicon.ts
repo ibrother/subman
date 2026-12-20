@@ -64,9 +64,11 @@ function setDocumentFavicon(href: string, type: string) {
 }
 
 const pngDataURLCache = new Map<string, string>()
+let faviconRequestSeq = 0
 
 function applyFaviconStatus(status: LiveStatus) {
   if (typeof document === 'undefined') return
+  const seq = ++faviconRequestSeq
   const dotHex = LIVE_STATUS_META[status].dotHex
   document.title = status === 'disconnected' ? `[已断开] ${BASE_TITLE}` : BASE_TITLE
 
@@ -93,20 +95,28 @@ function applyFaviconStatus(status: LiveStatus) {
       canvas.height = 64
       const ctx = canvas.getContext('2d')
       if (!ctx) {
-        setDocumentFavicon(svgUri, 'image/svg+xml')
+        if (seq === faviconRequestSeq) {
+          setDocumentFavicon(svgUri, 'image/svg+xml')
+        }
         return
       }
       ctx.clearRect(0, 0, 64, 64)
       ctx.drawImage(img, 0, 0, 64, 64)
       const pngUri = canvas.toDataURL('image/png')
       pngDataURLCache.set(dotHex, pngUri)
-      setDocumentFavicon(pngUri, 'image/png')
+      if (seq === faviconRequestSeq) {
+        setDocumentFavicon(pngUri, 'image/png')
+      }
     } catch {
-      setDocumentFavicon(svgUri, 'image/svg+xml')
+      if (seq === faviconRequestSeq) {
+        setDocumentFavicon(svgUri, 'image/svg+xml')
+      }
     }
   }
   img.onerror = () => {
-    setDocumentFavicon(svgUri, 'image/svg+xml')
+    if (seq === faviconRequestSeq) {
+      setDocumentFavicon(svgUri, 'image/svg+xml')
+    }
   }
   img.src = svgUri
 }

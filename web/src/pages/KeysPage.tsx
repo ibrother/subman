@@ -90,13 +90,18 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
-    const safeName = (genLabel.trim() || 'subman-pq').replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()
+    const sanitized = genLabel
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase()
+    const safeName = sanitized || 'subman-pq'
     a.href = url
     a.download = `${safeName}-age-pq.key.txt`
     document.body.appendChild(a)
     a.click()
     a.remove()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const handleBindGeneratedPublicKey = async () => {
@@ -226,7 +231,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                   <code className="block break-all text-[11px]" style={{ color: 'var(--text)' }}>
                     {showSecret
                       ? generated.secretKey
-                      : `${generated.secretKey.slice(0, 22)}${'•'.repeat(28)}${generated.secretKey.slice(-6)}`}
+                      : `${generated.secretKey.slice(0, 19)}${'•'.repeat(36)}`}
                   </code>
                 </div>
 
@@ -352,6 +357,10 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                 value={pubKey}
                 onChange={(e) => setPubKey(e.target.value)}
                 placeholder="age1pq1..."
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 className="panel-input w-full px-3 py-2 font-mono text-base sm:text-xs"
                 style={
                   looksLikeSecret

@@ -50,6 +50,7 @@ export function AdminNodesTab({
   const [editingNode, setEditingNode] = useState<AdminNode | null>(null)
   const [showNodeForm, setShowNodeForm] = useState(false)
   const [busyNodeId, setBusyNodeId] = useState<number | null>(null)
+  const [savingNode, setSavingNode] = useState(false)
   const [nodeForm, setNodeForm] = useState({
     name: '',
     mihomo_yaml_template: '',
@@ -108,10 +109,12 @@ export function AdminNodesTab({
 
   const handleSaveNode = async (e: FormEvent) => {
     e.preventDefault()
+    if (savingNode) return
     if (nodeForm.inbound_ids.length === 0) {
       onNotice('请至少勾选 1 个依赖的 Xray Inbound', 'warn')
       return
     }
+    setSavingNode(true)
     try {
       if (editingNode) {
         await api.updateNode(editingNode.id, nodeForm)
@@ -124,10 +127,13 @@ export function AdminNodesTab({
       await onReloadOverview()
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存节点模板失败', 'err')
+    } finally {
+      setSavingNode(false)
     }
   }
 
   const handleDeleteNode = async (n: AdminNode) => {
+    if (busyNodeId === n.id) return
     const ok = await onConfirm({
       title: `确认删除节点模板「${n.name}」？`,
       description: '删除后该模板将立即从所有用户的 Mihomo 订阅中移除，且不可恢复。',
@@ -135,12 +141,15 @@ export function AdminNodesTab({
       tone: 'danger',
     })
     if (!ok) return
+    setBusyNodeId(n.id)
     try {
       await api.deleteNode(n.id)
       onNotice('节点模板已删除', 'ok')
       await onReloadOverview()
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除节点模板失败', 'err')
+    } finally {
+      setBusyNodeId(null)
     }
   }
 
@@ -381,8 +390,12 @@ export function AdminNodesTab({
                 >
                   取消
                 </button>
-                <button type="submit" className="btn-primary flex-1 py-2 text-xs sm:flex-none sm:px-4 sm:py-1.5">
-                  保存模板
+                <button
+                  type="submit"
+                  disabled={savingNode}
+                  className="btn-primary flex-1 py-2 text-xs sm:flex-none sm:px-4 sm:py-1.5"
+                >
+                  {savingNode ? '保存中...' : '保存模板'}
                 </button>
               </div>
             </form>
@@ -466,6 +479,7 @@ export function AdminNodesTab({
                         </button>
                         <button
                           type="button"
+                          disabled={busyNodeId === n.id}
                           onClick={() => void handleDeleteNode(n)}
                           className="btn-danger inline-flex flex-1 items-center justify-center gap-1 py-1.5 text-xs"
                         >
@@ -562,6 +576,7 @@ export function AdminNodesTab({
                               </button>
                               <button
                                 type="button"
+                                disabled={busyNodeId === n.id}
                                 onClick={() => void handleDeleteNode(n)}
                                 className="btn-danger inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                               >

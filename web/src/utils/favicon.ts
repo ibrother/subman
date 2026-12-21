@@ -1,5 +1,3 @@
-import { useEffect, useRef } from 'react'
-
 export type LiveStatus = 'live' | 'connecting' | 'reconnecting' | 'disconnected' | 'paused'
 
 export const LIVE_STATUS_META: Record<
@@ -125,41 +123,19 @@ function applyFaviconStatus(status: LiveStatus) {
  * Syncs browser tab favicon (brand shield + bottom-right status dot) and title with live SSE state.
  * Debounces initial 'connecting' by 300ms so fast <100ms handshakes go straight to green without flashing yellow.
  */
-export function useLiveFavicon(status: LiveStatus) {
-  const timerRef = useRef<number | null>(null)
-  const appliedRef = useRef<LiveStatus | null>(null)
+let appliedFaviconStatus: LiveStatus | null = null
 
-  useEffect(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-
-    if (status === 'connecting') {
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null
-        appliedRef.current = 'connecting'
-        applyFaviconStatus('connecting')
-      }, CONNECTING_DEBOUNCE_MS)
-      return () => {
-        if (timerRef.current !== null) {
-          window.clearTimeout(timerRef.current)
-          timerRef.current = null
-        }
-      }
-    }
-
-    if (appliedRef.current !== status) {
-      appliedRef.current = status
-      applyFaviconStatus(status)
-    }
-  }, [status])
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-      }
-    }
-  }, [])
+export function syncLiveFavicon(status: LiveStatus): (() => void) | void {
+  if (typeof window === 'undefined') return
+  if (status === 'connecting') {
+    const timer = window.setTimeout(() => {
+      appliedFaviconStatus = 'connecting'
+      applyFaviconStatus('connecting')
+    }, CONNECTING_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }
+  if (appliedFaviconStatus !== status) {
+    appliedFaviconStatus = status
+    applyFaviconStatus(status)
+  }
 }

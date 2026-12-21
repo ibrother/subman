@@ -10,11 +10,11 @@
     "isolatedModules": true,
     "moduleDetection": "force",
     "noEmit": true,
-    "jsx": "react-jsx",
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }],
+  "include": ["src/**/*.ts", "src/**/*.svelte"]
 }

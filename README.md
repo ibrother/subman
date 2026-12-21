@@ -33,7 +33,7 @@
 - **零泄露订阅端点 `/sub/{token}`**：仅输出 ASCII Armor 密文 `proxies:` 节点列表，绝不信任客户端 `X-Age-Public-Key` 请求头，不返回明文 `Subscription-Userinfo` 响应头；Token 无效、用户被禁用或未绑定任何公钥时统一返回空 `404`；访问日志自动脱敏为 `/sub/[redacted]`。
 - **Cloudflare Access + Tunnel 边缘隐身**：面板仅监听 `127.0.0.1:8080`，后端拉取 CF JWKS 强验签 `Cf-Access-Jwt-Assertion` JWT；管理员由 `ADMIN_EMAILS` 种子超管指定（不可被降级或禁用），并支持后台提权协管员；首次通过 CF Access 白名单登录自动 JIT 开号并实时同步进 Xray。
 - **纯 gRPC 同步、不碰 Xray 配置文件**：支持 VLESS（含 `flow`）与 VMess；面板 SQLite (WAL) 为唯一真相源，启动全量回放 + 每 15s 自动对账自愈（保留 `config.json` 中非 `u_*` 静态用户）+ `/internal/resync` 仅回环重启钩子；每 60s 原子拉取 `QueryStats(reset=true)` 累加落盘，优雅退出前自动刷盘；管理员页支持实时查看 Xray 在线用户与活跃 IP（优先 `GetUsersStats` 单次批量拉取，逐级降级 `GetAllOnlineUsers` 过滤离线用户 → `GetStatsOnlineIpList` / `GetStatsOnline`）。
-- **单二进制零依赖部署**：Go + 纯 Go SQLite（`CGO_ENABLED=0`）+ `embed.FS` 内嵌 React/Tailwind 前端，支持多 VPS `servers` 扩展。
+- **单二进制零依赖部署**：Go + 纯 Go SQLite（`CGO_ENABLED=0`）+ `embed.FS` 内嵌 Svelte 5 / Tailwind 前端，支持多 VPS `servers` 扩展。
 
 ---
 

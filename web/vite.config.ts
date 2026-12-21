@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
-import react from '@vitejs/plugin-react'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
 import tailwindcss from '@tailwindcss/vite'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -27,7 +27,13 @@ function hashThemeInitPlugin(): Plugin {
       outDir = path.resolve(config.root, config.build.outDir)
     },
     buildStart() {
-      content = fs.readFileSync(srcPath, 'utf8')
+      const raw = fs.readFileSync(srcPath, 'utf8')
+      // Strip full-line comments and leading/trailing whitespace to keep the render-blocking <head> script tiny.
+      content = raw
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.startsWith('//'))
+        .join('\n')
       const hash = crypto.createHash('sha256').update(content).digest('hex').slice(0, 8)
       hashedFile = `assets/theme-init-${hash}.js`
     },
@@ -53,16 +59,16 @@ function hashThemeInitPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), hashThemeInitPlugin()],
+  plugins: [svelte(), tailwindcss(), hashThemeInitPlugin()],
   build: {
     rolldownOptions: {
       output: {
         codeSplitting: {
           minSize: 15000,
           groups: [
-            // 首屏渲染共享的 React 核心 + 图标库 + 轻量 Prism 语法内核（含显式初始化模块），合并为单个强缓存 vendor 包，
-            // 彻底消除跨懒加载路由共享图标（如 trash-*.js <1KB）产生的碎包与额外高延迟请求
-            { name: 'react-vendor', test: /(?:node_modules\/(react|react-dom|scheduler|lucide-react|prismjs)\/|src\/components\/prismInit\.ts$)/ },
+            // 首屏渲染共享的 Svelte 5 运行时 + 图标库 + 轻量 Prism 语法内核（含显式初始化模块），合并为单个强缓存 vendor 包，
+            // 彻底消除跨懒加载路由共享图标产生的碎包与额外高延迟请求
+            { name: 'svelte-vendor', test: /(?:node_modules\/(svelte|@lucide\/svelte|prismjs)\/|src\/components\/prismInit\.ts$)/ },
             // 仅在“密钥页 / 本地生成密钥”按需加载的 ML-KEM-768 + age 后量子密码学依赖
             { name: 'age-pq', test: /node_modules\/(age-encryption|@noble\/|@scure\/)/ },
           ],

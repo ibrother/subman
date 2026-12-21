@@ -1,0 +1,487 @@
+import {
+  api,
+  isAuthExpiredError,
+  isForbiddenError,
+  type AdminNode,
+  type AdminOverviewResponse,
+  type OnlineSnapshot,
+  type OnlineUser,
+  type ServerInbound,
+  type ServerInfo,
+} from '../api/client'
+import type { LiveStatus } from '../utils/favicon'
+import { sessionStore, type ChartWindowDays } from './session.svelte'
+import { toastStore } from './toast.svelte'
+
+function initialChartWindow(): ChartWindowDays {
+  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    return 7
+  }
+  return 30
+}
+
+class AdminStore {
+  activated = $state(false)
+  data = $state<AdminOverviewResponse | null>(null)
+  online = $state<OnlineSnapshot | null>(null)
+  loading = $state(false)
+  loadError = $state<string | null>(null)
+  loadingOnline = $state(false)
+  autoRefreshOnline = $state(true)
+  streamState = $state<LiveStatus>('connecting')
+  syncing = $state(false)
+  chartDays = $state<ChartWindowDays>(initialChartWindow())
+
+  onlineByUserId = $derived(
+    new Map<number, OnlineUser>((this.online?.users ?? []).map((u) => [u.user_id, u])),
+  )
+  inboundById = $derived(
+    new Map<number, ServerInbound>((this.data?.server_inbounds ?? []).map((ib) => [ib.id, ib])),
+  )
+  inboundsByServer = $derived.by(() => {
+    const m = new Map<number, ServerInbound[]>()
+    for (const ib of this.data?.server_inbounds ?? []) {
+      const list = m.get(ib.server_id)
+      if (list) list.push(ib)
+      else m.set(ib.server_id, [ib])
+    }
+    return m
+  })
+  enabledInboundsCount = $derived(
+    (this.data?.server_inbounds ?? []).filter((ib) => ib.server_enabled && ib.enabled).length,
+  )
+  readyNodesCount = $derived(
+    (this.data?.nodes ?? []).filter((n) => n.enabled && (n.inbound_ids?.length ?? 0) > 0).length,
+  )
+  enabledUsersCount = $derived((this.data?.users ?? []).filter((u) => u.enabled).length)
+
+  private inFlight: Promise<void> | null = null
+  private needsRefetch = false
+  private needsNonSSE = false
+  private refreshTimer: number | null = null
+  private refreshRelease: (() => void) | null = null
+  private echoSuppressUntil = 0
+  private lastAuthRecoverAt = 0
+  private backoffTimer: number | null = null
+  private backoffAttempt = 0
+  private es: EventSource | null = null
+  private pollFallbackTimer: number | null = null
+  private errorCount = 0
+  private listenersBound = false
+  private resetGen = 0
+
+  activate() {
+    if (!sessionStore.isAdmin) return
+    if (this.activated) {
+      // Already active: state & multiplexed SSE remain warm across tab switches.
+      if (!this.data && !this.loading) {
+        this.loading = true
+        void this.loadOverview()
+      }
+      return
+    }
+    this.activated = true
+    this.loading = true
+    this.bindGlobalListeners()
+    this.syncStreamMode()
+    void this.loadOverview()
+  }
+
+  toggleAutoRefresh = (enabled: boolean) => {
+    this.autoRefreshOnline = enabled
+    this.syncStreamMode()
+  }
+
+  private syncStreamMode() {
+    if (!this.activated) {
+      sessionStore.setAdminStreamOwnership(false)
+      sessionStore.setAdminStreamState(null)
+      this.closeStream()
+      return
+    }
+    if (sessionStore.sessionExpired) {
+      this.streamState = 'disconnected'
+      sessionStore.setAdminStreamState('disconnected')
+      this.closeStream()
+      return
+    }
+    if (!this.autoRefreshOnline) {
+      this.streamState = 'paused'
+      sessionStore.setAdminStreamOwnership(false)
+      sessionStore.setAdminStreamState(null)
+      this.closeStream()
+      return
+    }
+    sessionStore.setAdminStreamOwnership(true)
+    if (typeof EventSource === 'undefined') {
+      if (this.pollFallbackTimer === null) {
+        this.pollFallbackTimer = window.setInterval(() => void this.loadOnline(), 5000)
+      }
+      return
+    }
+    if (document.hidden) {
+      this.setState('paused')
+    } else {
+      this.connectStream()
+    }
+  }
+
+  private setState(next: LiveStatus) {
+    this.streamState = next
+    if (this.activated && this.autoRefreshOnline) {
+      sessionStore.setAdminStreamState(next)
+    }
+  }
+
+  private closeStream() {
+    if (this.es) {
+      this.es.close()
+      this.es = null
+    }
+    if (this.pollFallbackTimer !== null) {
+      window.clearInterval(this.pollFallbackTimer)
+      this.pollFallbackTimer = null
+    }
+  }
+
+  private scheduleOverviewRefresh(fromSSEFrame = false) {
+    if (!this.activated) return
+    if (this.refreshTimer !== null) {
+      if (fromSSEFrame) sessionStore.triggerPulse()
+      return
+    }
+    if (this.echoSuppressUntil > Date.now()) {
+      this.echoSuppressUntil = 0
+      if (fromSSEFrame) sessionStore.triggerPulse()
+      return
+    }
+    const release = fromSSEFrame ? sessionStore.beginSync() : null
+    this.refreshRelease = release
+    this.refreshTimer = window.setTimeout(() => {
+      this.refreshTimer = null
+      this.refreshRelease = null
+      if (this.activated) {
+        void this.loadOverview({ fromSSE: true }).finally(() => {
+          release?.()
+        })
+      } else {
+        release?.()
+      }
+    }, 250)
+  }
+
+  private async handleAdminAuthRecovery() {
+    const ok = await sessionStore.loadMe(true)
+    if (!ok || !this.activated || !this.autoRefreshOnline || sessionStore.sessionExpired) return
+    if (!sessionStore.isAdmin) {
+      this.reset()
+      return
+    }
+    const now = Date.now()
+    if (now - this.lastAuthRecoverAt >= 5000) {
+      this.lastAuthRecoverAt = now
+      this.backoffAttempt = 0
+      this.connectStream()
+      return
+    }
+    if (this.backoffTimer !== null) return
+    const delayMs = Math.min(30000, 5000 * Math.pow(2, this.backoffAttempt))
+    this.backoffAttempt = Math.min(this.backoffAttempt + 1, 3)
+    this.backoffTimer = window.setTimeout(() => {
+      this.backoffTimer = null
+      this.lastAuthRecoverAt = Date.now()
+      if (this.activated && this.autoRefreshOnline && !sessionStore.sessionExpired) {
+        this.connectStream()
+      }
+    }, delayMs)
+  }
+
+  private connectStream() {
+    if (!this.activated || !this.autoRefreshOnline || this.es || document.hidden || sessionStore.sessionExpired) {
+      return
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.setState('disconnected')
+      return
+    }
+    this.setState('connecting')
+    const source = new EventSource('/api/admin/online/stream', { withCredentials: true })
+    this.es = source
+
+    source.onopen = () => {
+      this.errorCount = 0
+      this.backoffAttempt = 0
+      if (this.es === source) {
+        this.setState('live')
+      }
+    }
+    source.addEventListener('online', (evt) => {
+      if (this.es !== source) return
+      this.errorCount = 0
+      try {
+        const snap = JSON.parse((evt as MessageEvent).data) as OnlineSnapshot
+        this.online = snap
+        this.setState('live')
+        sessionStore.triggerPulse()
+      } catch {
+        // Ignore malformed payload
+      }
+    })
+    source.addEventListener('refresh', (evt) => {
+      if (this.es !== source) return
+      try {
+        const ev = JSON.parse((evt as MessageEvent).data) as { reason?: string; target?: string }
+        if (ev.reason === 'jit_register' && ev.target) {
+          toastStore.show(`新用户 ${ev.target} 已完成首次登录开通`, 'ok')
+        }
+      } catch {
+        // Ignore malformed metadata
+      }
+      this.scheduleOverviewRefresh(true)
+      sessionStore.scheduleMeRefresh(true)
+    })
+    source.addEventListener('auth_expired', () => {
+      if (this.es !== source) return
+      this.closeStream()
+      this.setState('disconnected')
+      void this.handleAdminAuthRecovery()
+    })
+    source.onerror = () => {
+      if (this.es !== source) return
+      if (source.readyState === EventSource.CLOSED) {
+        this.closeStream()
+        this.setState('disconnected')
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          void this.handleAdminAuthRecovery()
+        }
+        return
+      }
+      this.errorCount += 1
+      if ((typeof navigator !== 'undefined' && !navigator.onLine) || this.errorCount >= 3) {
+        this.setState('disconnected')
+        if (this.errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
+          void api.getAdminOnline().catch((err) => {
+            if (isForbiddenError(err)) {
+              void this.handleAdminAuthRecovery()
+            }
+          })
+        }
+      } else {
+        this.setState('reconnecting')
+      }
+    }
+  }
+
+  private onVisibility = () => {
+    if (!this.activated || !this.autoRefreshOnline || sessionStore.sessionExpired) return
+    if (document.hidden) {
+      this.closeStream()
+      this.setState('paused')
+    } else {
+      this.scheduleOverviewRefresh(false)
+      sessionStore.scheduleMeRefresh(false)
+      this.connectStream()
+    }
+  }
+
+  private onOffline = () => {
+    if (this.activated && this.autoRefreshOnline) {
+      this.setState('disconnected')
+    }
+  }
+
+  private onOnline = () => {
+    if (!this.activated || !this.autoRefreshOnline || document.hidden || sessionStore.sessionExpired) return
+    this.errorCount = 0
+    this.closeStream()
+    this.connectStream()
+  }
+
+  private bindGlobalListeners() {
+    if (this.listenersBound || typeof window === 'undefined') return
+    this.listenersBound = true
+    document.addEventListener('visibilitychange', this.onVisibility)
+    window.addEventListener('offline', this.onOffline)
+    window.addEventListener('online', this.onOnline)
+  }
+
+  private unbindGlobalListeners() {
+    if (!this.listenersBound || typeof window === 'undefined') return
+    this.listenersBound = false
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    window.removeEventListener('offline', this.onOffline)
+    window.removeEventListener('online', this.onOnline)
+  }
+
+  loadOverview = async (opts?: { fromSSE?: boolean }): Promise<void> => {
+    if (this.refreshTimer !== null) {
+      window.clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+    if (this.refreshRelease) {
+      this.refreshRelease()
+      this.refreshRelease = null
+    }
+    if (this.inFlight) {
+      this.needsRefetch = true
+      if (!opts?.fromSSE) {
+        this.needsNonSSE = true
+      }
+      return this.inFlight.then(() => {
+        if (this.inFlight) return this.inFlight
+      })
+    }
+
+    const gen = this.resetGen
+    let task: Promise<void> | null = null
+    task = (async () => {
+      let stopRefetch = false
+      let shouldRefetch = false
+      let nextFromSSE = true
+      try {
+        const res = await api.getAdminOverview()
+        if (!this.activated || gen !== this.resetGen) return
+        if (!opts?.fromSSE) {
+          this.echoSuppressUntil = Date.now() + 800
+        }
+        this.data = res
+        this.loadError = null
+      } catch (e) {
+        if (!this.activated || gen !== this.resetGen) return
+        if (isAuthExpiredError(e) || isForbiddenError(e)) {
+          stopRefetch = true
+        }
+        if (isForbiddenError(e)) {
+          void sessionStore.loadMe(true)
+        }
+        const msg = e instanceof Error ? e.message : '加载管理员总览失败'
+        this.loadError = msg
+        if (!isAuthExpiredError(e)) {
+          toastStore.show(msg, 'err')
+        }
+      } finally {
+        if (gen === this.resetGen) {
+          this.loading = false
+          if (this.inFlight === task) {
+            this.inFlight = null
+          }
+          if (this.needsRefetch) {
+            shouldRefetch = this.activated && !stopRefetch
+            nextFromSSE = !this.needsNonSSE
+            this.needsRefetch = false
+            this.needsNonSSE = false
+          }
+        }
+      }
+      if (shouldRefetch && this.activated && gen === this.resetGen) {
+        await this.loadOverview({ fromSSE: nextFromSSE })
+      }
+    })()
+
+    this.inFlight = task
+    return task
+  }
+
+  loadOnline = async () => {
+    const gen = this.resetGen
+    this.loadingOnline = true
+    try {
+      const snap = await api.getAdminOnline()
+      if (!this.activated || gen !== this.resetGen) return
+      this.online = snap
+    } catch (e) {
+      if (this.activated && gen === this.resetGen && isForbiddenError(e)) {
+        void sessionStore.loadMe(true)
+      }
+    } finally {
+      if (gen === this.resetGen) {
+        this.loadingOnline = false
+      }
+    }
+  }
+
+  syncNow = async () => {
+    if (this.syncing) return
+    const gen = this.resetGen
+    this.syncing = true
+    try {
+      const res = await api.triggerXraySync()
+      if (!this.activated || gen !== this.resetGen) return
+      const errs = res.sync_report.results.filter((r) => r.error).map((r) => `${r.server_name}: ${r.error}`)
+      if (errs.length > 0 || res.stats_error) {
+        toastStore.show(`同步完成但存在告警：${[...errs, res.stats_error].filter(Boolean).join('; ')}`, 'warn')
+      } else {
+        const added = res.sync_report.results.reduce((s, r) => s + r.added, 0)
+        const updated = res.sync_report.results.reduce((s, r) => s + r.updated, 0)
+        const removed = res.sync_report.results.reduce((s, r) => s + r.removed, 0)
+        toastStore.show(`Xray 同步与流量采集完成（+${added} / ~${updated} / -${removed}）`, 'ok')
+      }
+      await this.loadOverview()
+      await this.loadOnline()
+    } catch (e) {
+      if (gen === this.resetGen) {
+        sessionStore.handleMutationError(e, '同步失败', { checkForbidden: true })
+      }
+    } finally {
+      if (gen === this.resetGen) {
+        this.syncing = false
+      }
+    }
+  }
+
+  patchNodes = (updater: (prev: AdminNode[]) => AdminNode[]) => {
+    if (this.data) {
+      this.data = { ...this.data, nodes: updater(this.data.nodes) }
+    }
+  }
+
+  patchServers = (updater: (prev: ServerInfo[]) => ServerInfo[]) => {
+    if (this.data) {
+      this.data = { ...this.data, servers: updater(this.data.servers) }
+    }
+  }
+
+  patchInbounds = (updater: (prev: ServerInbound[]) => ServerInbound[]) => {
+    if (this.data) {
+      this.data = { ...this.data, server_inbounds: updater(this.data.server_inbounds) }
+    }
+  }
+
+  onSessionExpired() {
+    if (!this.activated) return
+    this.closeStream()
+    this.setState('disconnected')
+  }
+
+  reset() {
+    this.resetGen += 1
+    this.activated = false
+    this.data = null
+    this.online = null
+    this.loading = false
+    this.loadError = null
+    this.loadingOnline = false
+    this.syncing = false
+    this.inFlight = null
+    this.needsRefetch = false
+    this.needsNonSSE = false
+    this.closeStream()
+    this.unbindGlobalListeners()
+    sessionStore.setAdminStreamOwnership(false)
+    sessionStore.setAdminStreamState(null)
+    if (this.refreshTimer !== null) {
+      window.clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+    if (this.refreshRelease) {
+      this.refreshRelease()
+      this.refreshRelease = null
+    }
+    if (this.backoffTimer !== null) {
+      window.clearTimeout(this.backoffTimer)
+      this.backoffTimer = null
+    }
+  }
+}
+
+export const adminStore = new AdminStore()

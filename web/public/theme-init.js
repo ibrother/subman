@@ -17,7 +17,7 @@
         redirect: 'manual',
         headers: { Accept: 'application/json' },
       })
-      // Prevent unhandled rejection noise if network drops before React mounts;
+      // Prevent unhandled rejection noise if network drops before Svelte mounts;
       // awaiting `p` in client.ts still receives the original rejection cleanly.
       p.catch(function () {})
       var cleanupTimer = setTimeout(function () {

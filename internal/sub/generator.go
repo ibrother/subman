@@ -101,13 +101,6 @@ func compileNodeTemplate(raw string) (*compiledTemplate, error) {
 	return compiled, nil
 }
 
-// ValidateNodeTemplate checks that a Mihomo proxy YAML template contains {{UUID}}
-// and parses into a valid single proxy mapping with required fields.
-func ValidateNodeTemplate(raw string) error {
-	_, _, err := ParseNodeTemplateMeta(raw)
-	return err
-}
-
 // ParseNodeTemplateMeta validates a Mihomo proxy YAML template and returns its name and type.
 func ParseNodeTemplateMeta(raw string) (string, string, error) {
 	trimmed := strings.TrimSpace(raw)

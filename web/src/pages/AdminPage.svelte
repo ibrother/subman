@@ -106,6 +106,7 @@
       <div class="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
         <button
           type="button"
+          aria-current={subTab === 'users' ? 'page' : undefined}
           onclick={() => routerStore.setAdminSubTab('users')}
           style={subTabStyle(subTab === 'users')}
           class="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs"
@@ -115,6 +116,7 @@
         </button>
         <button
           type="button"
+          aria-current={subTab === 'nodes' ? 'page' : undefined}
           onclick={() => routerStore.setAdminSubTab('nodes')}
           style={subTabStyle(subTab === 'nodes')}
           class="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs"
@@ -124,6 +126,7 @@
         </button>
         <button
           type="button"
+          aria-current={subTab === 'servers' ? 'page' : undefined}
           onclick={() => routerStore.setAdminSubTab('servers')}
           style={subTabStyle(subTab === 'servers')}
           class="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs"

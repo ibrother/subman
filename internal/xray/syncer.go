@@ -3,6 +3,7 @@ package xray
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -87,6 +88,9 @@ type Manager struct {
 	inboundState map[int64]serverInboundCache
 	runtimeState map[int64]serverRuntimeCache
 
+	syncMuMap     sync.Mutex
+	serverSyncMus map[int64]*sync.Mutex
+
 	cbMu    sync.RWMutex
 	onSync  func(SyncReport)
 	onStats func(changedUserIDs []int64)
@@ -111,6 +115,7 @@ func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logg
 		healthState:   make(map[int64]serverHealthCache),
 		inboundState:  make(map[int64]serverInboundCache),
 		runtimeState:  make(map[int64]serverRuntimeCache),
+		serverSyncMus: make(map[int64]*sync.Mutex),
 	}
 }
 
@@ -201,6 +206,31 @@ func (m *Manager) Close() {
 		_ = c.Close()
 		delete(m.clients, addr)
 	}
+}
+
+func (m *Manager) serverSyncMu(serverID int64) *sync.Mutex {
+	m.syncMuMap.Lock()
+	defer m.syncMuMap.Unlock()
+	if m.serverSyncMus == nil {
+		m.serverSyncMus = make(map[int64]*sync.Mutex)
+	}
+	mu := m.serverSyncMus[serverID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.serverSyncMus[serverID] = mu
+	}
+	return mu
+}
+
+// ForgetServer closes the gRPC client for grpcAddr and evicts all in-memory
+// health/inbound/runtime caches associated with serverID.
+func (m *Manager) ForgetServer(serverID int64, grpcAddr string) {
+	m.CloseClient(grpcAddr)
+	m.stateMu.Lock()
+	delete(m.healthState, serverID)
+	delete(m.inboundState, serverID)
+	delete(m.runtimeState, serverID)
+	m.stateMu.Unlock()
 }
 
 func (m *Manager) CloseClient(grpcAddr string) {
@@ -318,11 +348,6 @@ func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 		m.logger.Error("list servers for sync", "err", err)
 		return report
 	}
-	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx)
-	if err != nil {
-		m.logger.Error("list bound users for sync", "err", err)
-		return report
-	}
 
 	var enabled []db.Server
 	for _, sv := range servers {
@@ -338,7 +363,7 @@ func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Go(func() {
-			results[i] = m.syncServer(ctx, sv, usersByInbound)
+			results[i] = m.syncServer(ctx, sv)
 		})
 	}
 	wg.Wait()
@@ -351,16 +376,13 @@ func (m *Manager) SyncAll(ctx context.Context) SyncReport {
 func (m *Manager) SyncServer(ctx context.Context, serverID int64) ServerSyncResult {
 	sv, err := m.store.GetServer(ctx, serverID)
 	if err != nil {
-		return ServerSyncResult{ServerID: serverID, Error: err.Error()}
+		m.logger.Error("get server for sync failed", "server_id", serverID, "err", err)
+		return ServerSyncResult{ServerID: serverID, Error: "读取服务器配置失败"}
 	}
 	if !sv.Enabled {
 		return ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name}
 	}
-	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx)
-	if err != nil {
-		return ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name, Error: err.Error()}
-	}
-	return m.syncServer(ctx, sv, usersByInbound)
+	return m.syncServer(ctx, sv)
 }
 
 func effectiveFlow(ib db.ServerInbound) string {
@@ -474,7 +496,8 @@ func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, 
 func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
-		return []string{err.Error()}
+		m.logger.Error("list servers for inbound discovery failed", "err", err)
+		return []string{"读取服务器列表失败"}
 	}
 
 	var enabled []db.Server
@@ -516,8 +539,19 @@ func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 	return errs
 }
 
-func (m *Manager) syncServer(ctx context.Context, sv db.Server, usersByInbound map[int64]map[string]db.User) ServerSyncResult {
+func (m *Manager) syncServer(ctx context.Context, sv db.Server) ServerSyncResult {
+	sMu := m.serverSyncMu(sv.ID)
+	sMu.Lock()
+	defer sMu.Unlock()
+
 	res := ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name}
+
+	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx)
+	if err != nil {
+		m.logger.Error("list bound users for server sync failed", "server_id", sv.ID, "err", err)
+		res.Error = "读取用户绑定关系失败"
+		return res
+	}
 
 	client, err := m.getClient(sv.GRPCAddr)
 	if err != nil {
@@ -609,14 +643,6 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 	if err != nil {
 		return err
 	}
-	boundIDs, err := m.store.ListUserInboundIDs(ctx, user.ID)
-	if err != nil {
-		return err
-	}
-	boundSet := make(map[int64]bool, len(boundIDs))
-	for _, id := range boundIDs {
-		boundSet[id] = true
-	}
 
 	var enabled []db.Server
 	for _, sv := range servers {
@@ -633,6 +659,29 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Go(func() {
+			sMu := m.serverSyncMu(sv.ID)
+			sMu.Lock()
+			defer sMu.Unlock()
+
+			// Re-read authoritative user & inbound bindings inside the per-server lock so
+			// concurrent disable/delete/UUID-reset calls never apply out-of-order state.
+			latestUser := user
+			if u, err := m.store.GetUserByID(ctx, user.ID); err == nil {
+				latestUser = u
+			} else if errors.Is(err, db.ErrNotFound) {
+				latestUser.Enabled = false
+			}
+			ids, err := m.store.ListUserInboundIDs(ctx, user.ID)
+			if err != nil {
+				m.logger.Error("list user inbound ids inside sync failed", "user_id", user.ID, "server_id", sv.ID, "err", err)
+				errsByIdx[i] = []string{fmt.Sprintf("%s: 读取用户绑定失败", sv.Name)}
+				return
+			}
+			latestBoundSet := make(map[int64]bool, len(ids))
+			for _, id := range ids {
+				latestBoundSet[id] = true
+			}
+
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
 				errsByIdx[i] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
@@ -649,14 +698,14 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 
 			var localErrs []string
 			for _, ib := range inbounds {
-				shouldHave := user.Enabled && ib.Enabled && boundSet[ib.ID]
+				shouldHave := latestUser.Enabled && ib.Enabled && latestBoundSet[ib.ID]
 				if !shouldHave || removeFirst {
 					if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
 						localErrs = append(localErrs, fmt.Sprintf("%s/%s remove: %v", sv.Name, ib.InboundTag, err))
 					}
 				}
 				if shouldHave {
-					if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, user.XrayUUID, effectiveFlow(ib)); err != nil {
+					if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, latestUser.XrayUUID, effectiveFlow(ib)); err != nil {
 						localErrs = append(localErrs, fmt.Sprintf("%s/%s add: %v", sv.Name, ib.InboundTag, err))
 					}
 				}
@@ -832,12 +881,14 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
-		snap.Errors = append(snap.Errors, err.Error())
+		m.logger.Error("list servers for online snapshot failed", "err", err)
+		snap.Errors = append(snap.Errors, "读取服务器列表失败")
 		return snap
 	}
 	users, err := m.store.ListUsers(ctx, true)
 	if err != nil {
-		snap.Errors = append(snap.Errors, err.Error())
+		m.logger.Error("list users for online snapshot failed", "err", err)
+		snap.Errors = append(snap.Errors, "读取用户列表失败")
 		return snap
 	}
 	if len(users) == 0 {

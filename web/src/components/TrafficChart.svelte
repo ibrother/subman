@@ -270,6 +270,7 @@
           {const active = $derived(windowDays === opt.days)}
           <button
             type="button"
+            aria-pressed={active}
             onclick={() => (windowDays = opt.days)}
             class="rounded-md px-2 py-0.5 font-medium transition-colors"
             style:background-color={active ? 'var(--surface)' : undefined}

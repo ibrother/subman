@@ -352,14 +352,6 @@ func CurrentHourUTC() string {
 	return time.Now().UTC().Format("2006-01-02T15")
 }
 
-func TodayDateUTC() string {
-	return time.Now().UTC().Format("2006-01-02")
-}
-
-func MonthPrefixUTC() string {
-	return time.Now().UTC().Format("2006-01")
-}
-
 // ClampTZOffsetMinutes restricts a browser timezone offset (minutes east of UTC) to [-720, +840].
 func ClampTZOffsetMinutes(offsetMinutes int) int {
 	if offsetMinutes < -720 || offsetMinutes > 840 {

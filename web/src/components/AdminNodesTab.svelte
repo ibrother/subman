@@ -6,11 +6,11 @@
   import Trash2 from '@lucide/svelte/icons/trash-2'
   import { SvelteSet } from 'svelte/reactivity'
   import {
-    api,
+    adminApi,
     type AdminNode,
     type AdminOverviewResponse,
     type NodePreset,
-  } from '../api/client'
+  } from '../api/admin'
   import { adminStore } from '../stores/admin.svelte'
   import { confirmStore } from '../stores/confirm.svelte'
   import { sessionStore } from '../stores/session.svelte'
@@ -105,10 +105,10 @@
         inbound_ids: [...nodeForm.inbound_ids],
       }
       if (editingNode) {
-        await api.updateNode(editingNode.id, payload)
+        await adminApi.updateNode(editingNode.id, payload)
         toastStore.show('节点模板已更新', 'ok')
       } else {
-        await api.createNode(payload)
+        await adminApi.createNode(payload)
         toastStore.show('节点模板已创建', 'ok')
       }
       showNodeForm = false
@@ -131,7 +131,7 @@
     if (!ok) return
     busyNodeIds.add(n.id)
     try {
-      await api.deleteNode(n.id)
+      await adminApi.deleteNode(n.id)
       toastStore.show('节点模板已删除', 'ok')
       await adminStore.loadOverview()
     } catch (err) {
@@ -155,7 +155,7 @@
       prev.map((item) => (item.id === n.id ? { ...item, enabled: nextEnabled } : item)),
     )
     try {
-      await api.updateNode(n.id, {
+      await adminApi.updateNode(n.id, {
         name: n.name,
         mihomo_yaml_template: n.mihomo_yaml_template,
         sort_order: n.sort_order,

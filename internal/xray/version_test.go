@@ -31,8 +31,8 @@ func TestVersionTrackerLatestReleaseCache(t *testing.T) {
 	vt := NewVersionTracker("")
 	vt.releaseURL = srv.URL
 
-	rel1 := vt.GetLatestRelease(context.Background())
-	rel2 := vt.GetLatestRelease(context.Background())
+	rel1 := vt.getLatestRelease(context.Background())
+	rel2 := vt.getLatestRelease(context.Background())
 	if rel1.Version != "v26.3.1" || rel2.Version != "v26.3.1" || hits != 1 {
 		t.Fatalf("expected cached v26.3.1 with 1 hit, got rel1=%+v hits=%d", rel1, hits)
 	}

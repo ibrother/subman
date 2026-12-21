@@ -1,14 +1,13 @@
 import {
-  api,
-  isAuthExpiredError,
-  isForbiddenError,
+  adminApi,
   type AdminNode,
   type AdminOverviewResponse,
   type OnlineSnapshot,
   type OnlineUser,
   type ServerInbound,
   type ServerInfo,
-} from '../api/client'
+} from '../api/admin'
+import { isAuthExpiredError, isForbiddenError } from '../api/client'
 import type { LiveStatus } from '../utils/favicon'
 import { sessionStore, type ChartWindowDays } from './session.svelte'
 import { toastStore } from './toast.svelte'
@@ -82,6 +81,10 @@ class AdminStore {
     }
     this.activated = true
     this.loading = true
+    sessionStore.registerAdminHooks({
+      reset: () => this.reset(),
+      onSessionExpired: () => this.onSessionExpired(),
+    })
     this.bindGlobalListeners()
     this.syncStreamMode()
     void this.loadOverview()
@@ -170,11 +173,43 @@ class AdminStore {
     }, 250)
   }
 
+  private clearBackoffTimer() {
+    if (this.backoffTimer !== null) {
+      window.clearTimeout(this.backoffTimer)
+      this.backoffTimer = null
+    }
+  }
+
+  private scheduleAdminRecoveryBackoff(retryAuthProbe: boolean) {
+    if (this.backoffTimer !== null) return
+    const delayMs = Math.min(30000, 5000 * Math.pow(2, this.backoffAttempt))
+    this.backoffAttempt = Math.min(this.backoffAttempt + 1, 3)
+    this.backoffTimer = window.setTimeout(() => {
+      this.backoffTimer = null
+      if (!this.activated || !this.autoRefreshOnline || sessionStore.sessionExpired || !sessionStore.me) return
+      if (document.hidden) {
+        this.setState('paused')
+        return
+      }
+      if (retryAuthProbe) {
+        void this.handleAdminAuthRecovery()
+      } else {
+        this.lastAuthRecoverAt = Date.now()
+        this.connectStream()
+      }
+    }, delayMs)
+  }
+
   private async handleAdminAuthRecovery() {
-    const ok = await sessionStore.loadMe(true)
-    if (!ok || !this.activated || !this.autoRefreshOnline || sessionStore.sessionExpired) return
+    const ok = await sessionStore.loadMe(true, true)
+    if (!this.activated || !this.autoRefreshOnline || sessionStore.sessionExpired || !sessionStore.me) return
     if (!sessionStore.isAdmin) {
       this.reset()
+      return
+    }
+    if (!ok) {
+      // Transient 5xx / network drop during probe: keep retrying with bounded exponential backoff.
+      this.scheduleAdminRecoveryBackoff(true)
       return
     }
     const now = Date.now()
@@ -184,16 +219,7 @@ class AdminStore {
       this.connectStream()
       return
     }
-    if (this.backoffTimer !== null) return
-    const delayMs = Math.min(30000, 5000 * Math.pow(2, this.backoffAttempt))
-    this.backoffAttempt = Math.min(this.backoffAttempt + 1, 3)
-    this.backoffTimer = window.setTimeout(() => {
-      this.backoffTimer = null
-      this.lastAuthRecoverAt = Date.now()
-      if (this.activated && this.autoRefreshOnline && !sessionStore.sessionExpired) {
-        this.connectStream()
-      }
-    }, delayMs)
+    this.scheduleAdminRecoveryBackoff(false)
   }
 
   private connectStream() {
@@ -260,7 +286,7 @@ class AdminStore {
       if ((typeof navigator !== 'undefined' && !navigator.onLine) || this.errorCount >= 3) {
         this.setState('disconnected')
         if (this.errorCount === 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
-          void api.getAdminOnline().catch((err) => {
+          void adminApi.getAdminOnline().catch((err) => {
             if (isForbiddenError(err)) {
               void this.handleAdminAuthRecovery()
             }
@@ -275,9 +301,12 @@ class AdminStore {
   private onVisibility = () => {
     if (!this.activated || !this.autoRefreshOnline || sessionStore.sessionExpired) return
     if (document.hidden) {
+      this.clearBackoffTimer()
       this.closeStream()
       this.setState('paused')
     } else {
+      this.clearBackoffTimer()
+      this.backoffAttempt = 0
       this.scheduleOverviewRefresh(false)
       sessionStore.scheduleMeRefresh(false)
       this.connectStream()
@@ -286,14 +315,19 @@ class AdminStore {
 
   private onOffline = () => {
     if (this.activated && this.autoRefreshOnline) {
+      this.clearBackoffTimer()
       this.setState('disconnected')
     }
   }
 
   private onOnline = () => {
     if (!this.activated || !this.autoRefreshOnline || document.hidden || sessionStore.sessionExpired) return
+    this.clearBackoffTimer()
+    this.backoffAttempt = 0
     this.errorCount = 0
     this.closeStream()
+    this.scheduleOverviewRefresh(false)
+    sessionStore.scheduleMeRefresh(false)
     this.connectStream()
   }
 
@@ -339,7 +373,7 @@ class AdminStore {
       let shouldRefetch = false
       let nextFromSSE = true
       try {
-        const res = await api.getAdminOverview()
+        const res = await adminApi.getAdminOverview()
         if (!this.activated || gen !== this.resetGen) return
         if (!opts?.fromSSE) {
           this.echoSuppressUntil = Date.now() + 800
@@ -386,7 +420,7 @@ class AdminStore {
     const gen = this.resetGen
     this.loadingOnline = true
     try {
-      const snap = await api.getAdminOnline()
+      const snap = await adminApi.getAdminOnline()
       if (!this.activated || gen !== this.resetGen) return
       this.online = snap
     } catch (e) {
@@ -405,7 +439,7 @@ class AdminStore {
     const gen = this.resetGen
     this.syncing = true
     try {
-      const res = await api.triggerXraySync()
+      const res = await adminApi.triggerXraySync()
       if (!this.activated || gen !== this.resetGen) return
       const errs = res.sync_report.results.filter((r) => r.error).map((r) => `${r.server_name}: ${r.error}`)
       if (errs.length > 0 || res.stats_error) {

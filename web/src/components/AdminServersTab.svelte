@@ -8,14 +8,12 @@
   import { on } from 'svelte/events'
   import { SvelteSet } from 'svelte/reactivity'
   import {
-    api,
-    formatBytes,
-    formatDateTime,
-    formatUptime,
+    adminApi,
     type AdminOverviewResponse,
     type ServerInbound,
     type ServerInfo,
-  } from '../api/client'
+  } from '../api/admin'
+  import { formatBytes, formatDateTime, formatUptime } from '../api/client'
   import { adminStore } from '../stores/admin.svelte'
   import { confirmStore } from '../stores/confirm.svelte'
   import { sessionStore } from '../stores/session.svelte'
@@ -49,7 +47,7 @@
   $effect(() => {
     if (editingFlowInboundId === null) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !confirmStore.options) {
         editingFlowInboundId = null
       }
     }
@@ -90,13 +88,13 @@
         auto_bind_new_users: serverForm.auto_bind_new_users,
       }
       if (editingServer) {
-        await api.updateServer(editingServer.id, payload)
+        await adminApi.updateServer(editingServer.id, payload)
         toastStore.show(
           payload.enabled ? 'Xray 节点已更新并触发探测同步' : 'Xray 节点已更新',
           'ok',
         )
       } else {
-        await api.createServer(payload)
+        await adminApi.createServer(payload)
         toastStore.show(
           payload.enabled
             ? 'Xray 节点已新增并自动探测 Inbound'
@@ -141,7 +139,7 @@
       ),
     )
     try {
-      await api.updateServer(sv.id, {
+      await adminApi.updateServer(sv.id, {
         name: sv.name,
         grpc_addr: sv.grpc_addr,
         enabled: nextEnabled,
@@ -182,7 +180,7 @@
     if (!ok) return
     busyServerIds.add(sv.id)
     try {
-      await api.deleteServer(sv.id)
+      await adminApi.deleteServer(sv.id)
       toastStore.show(`已删除 Xray 节点「${sv.name}」`, 'ok')
       await adminStore.loadOverview()
     } catch (err) {
@@ -211,7 +209,7 @@
       ),
     )
     try {
-      const res = await api.updateInbound(ib.id, {
+      const res = await adminApi.updateInbound(ib.id, {
         flow: nextFlow,
         enabled: nextEnabled,
         auto_bind_new_users: nextAutoBind,
@@ -254,7 +252,7 @@
     if (!ok) return
     busyInboundIds.add(ib.id)
     try {
-      const res = await api.bindAllUsersToInbound(ib.id)
+      const res = await adminApi.bindAllUsersToInbound(ib.id)
       if (res.sync_result?.error) {
         toastStore.show(
           `已新增绑定 ${res.added_bindings} 人，但 Xray 同步存在告警：${res.sync_result.error}`,
@@ -287,7 +285,7 @@
     if (!ok) return
     busyInboundIds.add(ib.id)
     try {
-      await api.deleteInbound(ib.id)
+      await adminApi.deleteInbound(ib.id)
       toastStore.show(`已删除 Inbound 记录 ${ib.inbound_tag}`, 'ok')
       await adminStore.loadOverview()
     } catch (err) {
@@ -712,12 +710,21 @@
                     </div>
 
                     {#if isEditingFlow}
-                      <div
+                      <form
+                        onsubmit={(e) => {
+                          e.preventDefault()
+                          void handleUpdateInbound(
+                            ib,
+                            { flow: editingFlowVal.trim() },
+                            `已更新 ${ib.inbound_tag} 的 Flow 并同步 Xray`,
+                          )
+                        }}
                         class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t pt-2.5"
                         style="border-color: var(--border)"
                       >
                         <input
                           bind:value={editingFlowVal}
+                          aria-label="VLESS Flow 流控值"
                           placeholder="留空或 xtls-rprx-vision"
                           autocomplete="off"
                           autocapitalize="off"
@@ -739,14 +746,8 @@
                           清空
                         </button>
                         <button
-                          type="button"
+                          type="submit"
                           disabled={inboundBusy}
-                          onclick={() =>
-                            void handleUpdateInbound(
-                              ib,
-                              { flow: editingFlowVal.trim() },
-                              `已更新 ${ib.inbound_tag} 的 Flow 并同步 Xray`,
-                            )}
                           class="btn-primary px-3 py-1 text-[11px]"
                         >
                           保存 Flow
@@ -758,7 +759,7 @@
                         >
                           取消
                         </button>
-                      </div>
+                      </form>
                     {/if}
                   </div>
                 {/each}

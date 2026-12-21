@@ -30,10 +30,10 @@ reality-opts:
   short-id: 0123456789abcdef
 client-fingerprint: chrome`
 
-	if err := ValidateNodeTemplate(tpl); err != nil {
+	if _, _, err := ParseNodeTemplateMeta(tpl); err != nil {
 		t.Fatalf("expected valid template, got %v", err)
 	}
-	if err := ValidateNodeTemplate("name: bad\ntype: vless\nserver: a\nport: 443"); err == nil {
+	if _, _, err := ParseNodeTemplateMeta("name: bad\ntype: vless\nserver: a\nport: 443"); err == nil {
 		t.Fatalf("expected error when {{UUID}} missing")
 	}
 

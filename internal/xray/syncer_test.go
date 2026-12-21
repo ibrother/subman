@@ -485,7 +485,8 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	if err := mgr.CollectStatsAll(ctx); err != nil {
 		t.Fatalf("collect stats: %v", err)
 	}
-	totals, err := store.GetUserTrafficTotals(ctx, alice.ID, db.TodayDateUTC(), db.MonthPrefixUTC(), 0)
+	today, month, _ := db.DatesForTZOffset(0, 0)
+	totals, err := store.GetUserTrafficTotals(ctx, alice.ID, today, month, 0)
 	if err != nil || totals.TotalUplink != 1234 || totals.TotalDownlink != 5678 {
 		t.Fatalf("unexpected traffic totals: %+v err=%v", totals, err)
 	}

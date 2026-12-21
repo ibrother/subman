@@ -7,7 +7,13 @@ import {
 } from '../api/client'
 import type { LiveStatus } from '../utils/favicon'
 import { confirmStore } from './confirm.svelte'
+import { routerStore } from './router.svelte'
 import { toastStore } from './toast.svelte'
+
+export interface AdminLifecycleHooks {
+  reset: () => void
+  onSessionExpired: () => void
+}
 
 export type ChartWindowDays = 7 | 14 | 30
 
@@ -45,6 +51,7 @@ class SessionStore {
   private inFlight: Promise<boolean> | null = null
   private needsRefetch = false
   private needsNonSSE = false
+  private needsAutoConnect = false
   private refreshTimer: number | null = null
   private refreshRelease: (() => void) | null = null
   private echoSuppressUntil = 0
@@ -54,7 +61,7 @@ class SessionStore {
   private es: EventSource | null = null
   private streamRunning = false
   private streamErrorCount = 0
-  private onRevokedCallback: (() => void) | null = null
+  private adminHooks: AdminLifecycleHooks | null = null
 
   get isAdmin(): boolean {
     return this.me?.user.role === 'admin'
@@ -68,8 +75,12 @@ class SessionStore {
     return this.userStreamState
   }
 
-  setOnRevoked(cb: () => void) {
-    this.onRevokedCallback = cb
+  registerAdminHooks(hooks: AdminLifecycleHooks) {
+    this.adminHooks = hooks
+  }
+
+  resetAdminIfLoaded() {
+    this.adminHooks?.reset()
   }
 
   triggerPulse = () => {
@@ -94,9 +105,14 @@ class SessionStore {
     if (this.adminOwnsStream === owned) return
     this.adminOwnsStream = owned
     if (owned) {
+      this.clearBackoffTimer()
       this.closeUserEventSource()
     } else if (this.streamRunning && this.me && !this.sessionExpired) {
-      this.connectUserEventSource()
+      if (document.hidden) {
+        this.userStreamState = 'paused'
+      } else {
+        this.connectUserEventSource()
+      }
     }
   }
 
@@ -104,7 +120,7 @@ class SessionStore {
     this.adminStreamState = state
   }
 
-  loadMe = async (fromSSE = false): Promise<boolean> => {
+  loadMe = async (fromSSE = false, skipAutoConnect = false): Promise<boolean> => {
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer)
       this.refreshTimer = null
@@ -118,6 +134,9 @@ class SessionStore {
       if (!fromSSE) {
         this.needsNonSSE = true
       }
+      if (!skipAutoConnect) {
+        this.needsAutoConnect = true
+      }
       return this.inFlight.then((res) => {
         if (this.inFlight) return this.inFlight
         return res
@@ -129,6 +148,7 @@ class SessionStore {
       let stopRefetch = false
       let shouldRefetch = false
       let nextFromSSE = true
+      let nextSkipAutoConnect = skipAutoConnect
       try {
         const data = await api.getMe()
         if (!fromSSE) {
@@ -139,9 +159,9 @@ class SessionStore {
         this.loadError = null
         this.sessionExpired = false
         if (prevRole === 'admin' && data.user.role !== 'admin') {
-          this.onRevokedCallback?.()
+          this.adminHooks?.reset()
         }
-        if (this.streamRunning && !this.adminOwnsStream && !this.es) {
+        if (!skipAutoConnect && this.streamRunning && !this.adminOwnsStream && !this.es) {
           if (document.hidden) {
             this.userStreamState = 'paused'
           } else {
@@ -154,6 +174,7 @@ class SessionStore {
           stopRefetch = true
           this.sessionExpired = true
           this.closeUserEventSource()
+          this.adminHooks?.onSessionExpired()
           if (!this.me) {
             this.loadError = e.message
           }
@@ -162,7 +183,7 @@ class SessionStore {
           this.closeUserEventSource()
           this.me = null
           this.loadError = e.message
-          this.onRevokedCallback?.()
+          this.adminHooks?.reset()
         } else {
           const msg = e instanceof Error ? e.message : '加载失败'
           if (!this.me) {
@@ -178,12 +199,14 @@ class SessionStore {
         if (this.needsRefetch) {
           shouldRefetch = !stopRefetch
           nextFromSSE = !this.needsNonSSE
+          nextSkipAutoConnect = skipAutoConnect && !this.needsAutoConnect
           this.needsRefetch = false
           this.needsNonSSE = false
+          this.needsAutoConnect = false
         }
       }
       if (shouldRefetch) {
-        return this.loadMe(nextFromSSE)
+        return this.loadMe(nextFromSSE, nextSkipAutoConnect)
       }
       return ok
     })()
@@ -224,9 +247,42 @@ class SessionStore {
     }
   }
 
+  private clearBackoffTimer() {
+    if (this.backoffTimer !== null) {
+      window.clearTimeout(this.backoffTimer)
+      this.backoffTimer = null
+    }
+  }
+
+  private scheduleUserRecoveryBackoff(retryAuthProbe: boolean) {
+    if (this.backoffTimer !== null) return
+    const delayMs = Math.min(30000, 5000 * Math.pow(2, this.backoffAttempt))
+    this.backoffAttempt = Math.min(this.backoffAttempt + 1, 3)
+    this.backoffTimer = window.setTimeout(() => {
+      this.backoffTimer = null
+      if (!this.streamRunning || this.adminOwnsStream || this.sessionExpired || !this.me) return
+      if (document.hidden) {
+        this.userStreamState = 'paused'
+        return
+      }
+      if (retryAuthProbe) {
+        void this.handleUserAuthRecovery()
+      } else {
+        this.lastAuthRecoverAt = Date.now()
+        this.connectUserEventSource()
+      }
+    }, delayMs)
+  }
+
   private async handleUserAuthRecovery() {
-    const ok = await this.loadMe(true)
-    if (!ok || !this.streamRunning || this.adminOwnsStream || this.sessionExpired) return
+    // Pass skipAutoConnect=true so loadMe() never bypasses rate limiting & exponential backoff.
+    const ok = await this.loadMe(true, true)
+    if (!this.streamRunning || this.adminOwnsStream || this.sessionExpired || !this.me) return
+    if (!ok) {
+      // Transient 5xx / network drop during probe: keep retrying with bounded exponential backoff.
+      this.scheduleUserRecoveryBackoff(true)
+      return
+    }
     const now = Date.now()
     if (now - this.lastAuthRecoverAt >= 5000) {
       this.lastAuthRecoverAt = now
@@ -234,16 +290,7 @@ class SessionStore {
       this.connectUserEventSource()
       return
     }
-    if (this.backoffTimer !== null) return
-    const delayMs = Math.min(30000, 5000 * Math.pow(2, this.backoffAttempt))
-    this.backoffAttempt = Math.min(this.backoffAttempt + 1, 3)
-    this.backoffTimer = window.setTimeout(() => {
-      this.backoffTimer = null
-      this.lastAuthRecoverAt = Date.now()
-      if (this.streamRunning && !this.adminOwnsStream && !this.sessionExpired) {
-        this.connectUserEventSource()
-      }
-    }, delayMs)
+    this.scheduleUserRecoveryBackoff(false)
   }
 
   private connectUserEventSource() {
@@ -310,26 +357,34 @@ class SessionStore {
       this.sessionExpired = true
       this.closeUserEventSource()
       this.userStreamState = 'disconnected'
+      this.adminHooks?.onSessionExpired()
     }
     const onVisibility = () => {
       if (this.adminOwnsStream || !this.me || this.sessionExpired) return
       if (document.hidden) {
+        this.clearBackoffTimer()
         this.closeUserEventSource()
         this.userStreamState = 'paused'
       } else {
+        this.clearBackoffTimer()
+        this.backoffAttempt = 0
         this.scheduleMeRefresh(false)
         this.connectUserEventSource()
       }
     }
     const onOffline = () => {
       if (!this.adminOwnsStream) {
+        this.clearBackoffTimer()
         this.userStreamState = 'disconnected'
       }
     }
     const onOnline = () => {
       if (this.adminOwnsStream || !this.me || this.sessionExpired || document.hidden) return
+      this.clearBackoffTimer()
+      this.backoffAttempt = 0
       this.streamErrorCount = 0
       this.closeUserEventSource()
+      this.scheduleMeRefresh(false)
       this.connectUserEventSource()
     }
 
@@ -342,6 +397,7 @@ class SessionStore {
 
     return () => {
       this.streamRunning = false
+      this.adminHooks?.reset()
       window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('offline', onOffline)
@@ -370,9 +426,37 @@ class SessionStore {
     toastStore.show(err instanceof Error ? err.message : fallback, 'err')
   }
 
+  reloadForReauth = async () => {
+    if (routerStore.unsavedSecret) {
+      const ok = await confirmStore.ask({
+        title: '本地生成的后量子私钥尚未保存，确认刷新重新验证？',
+        description: '刷新页面会立即销毁内存中未备份的后量子私钥且无法找回。',
+        details: ['即使当前登录会话已过期，本机的「复制私钥」和「下载 .key.txt」仍完全离线可用，建议先取消并保存后再刷新'],
+        confirmLabel: '确认刷新并丢弃私钥',
+        tone: 'danger',
+      })
+      if (!ok) return
+      routerStore.unsavedSecret = false
+    }
+    window.location.reload()
+  }
+
   logout = async (forPasskey = false) => {
     if (this.me?.dev_auth_enabled) {
       toastStore.show('当前为本地 DEV_AUTH_EMAIL 调试模式，无需通过 Cloudflare Access 退出', 'warn')
+      return
+    }
+    if (routerStore.unsavedSecret) {
+      const ok = await confirmStore.ask({
+        title: '本地生成的后量子私钥尚未保存，确认退出登录？',
+        description: '退出后将跳转至 Cloudflare Access 登录页，页面内存中未备份的后量子私钥将被永久销毁且无法找回。',
+        details: ['请先取消并在「密钥与引导」页点击「复制私钥」或「下载 .key.txt」完成本机备份'],
+        confirmLabel: '确认退出并丢弃私钥',
+        tone: 'danger',
+      })
+      if (!ok) return
+      routerStore.unsavedSecret = false
+      window.location.assign('/cdn-cgi/access/logout')
       return
     }
     const ok = await confirmStore.ask({

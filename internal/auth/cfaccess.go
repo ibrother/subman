@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -31,11 +32,12 @@ type Verifier struct {
 	httpClient *http.Client
 	now        func() time.Time
 
-	mu          sync.RWMutex
-	keys        map[string]*rsa.PublicKey
-	fetchedAt   time.Time
-	refreshMu   sync.Mutex
-	lastRefresh time.Time
+	mu             sync.RWMutex
+	keys           map[string]*rsa.PublicKey
+	fetchedAt      time.Time
+	refreshMu      sync.Mutex
+	lastRefresh    time.Time
+	lastRefreshErr error
 }
 
 func NewCFAccessVerifier(teamDomain, audience string) *Verifier {
@@ -115,6 +117,10 @@ func (v *Verifier) VerifyTokenWithExpiry(ctx context.Context, rawToken string) (
 // Cf-Access-Jwt-Assertion (Cloudflare edge consumes CF-Access-Client-Secret and replaces it
 // with a signed JWT whose common_name claim equals the Service Token Client ID).
 func (v *Verifier) VerifyServiceToken(ctx context.Context, rawToken, expectedClientID string) (string, error) {
+	expID := strings.TrimSpace(expectedClientID)
+	if expID == "" {
+		return "", fmt.Errorf("%w: expected service token client id is required", ErrInvalidToken)
+	}
 	claims, err := v.verifyClaims(ctx, rawToken)
 	if err != nil {
 		return "", err
@@ -123,7 +129,7 @@ func (v *Verifier) VerifyServiceToken(ctx context.Context, rawToken, expectedCli
 	if cn == "" {
 		return "", fmt.Errorf("%w: missing service token common_name claim", ErrInvalidToken)
 	}
-	if expID := strings.TrimSpace(expectedClientID); expID != "" && !strings.EqualFold(cn, expID) {
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(cn)), []byte(strings.ToLower(expID))) != 1 {
 		return "", fmt.Errorf("%w: service token client id mismatch", ErrInvalidToken)
 	}
 	return cn, nil
@@ -244,8 +250,16 @@ func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
 	if !forceOnMiss && !fetchedAt.IsZero() && v.now().Sub(fetchedAt) < 5*time.Minute {
 		return nil
 	}
-	if !v.lastRefresh.IsZero() && v.now().Sub(v.lastRefresh) < 10*time.Second && hasKeys {
-		return nil
+	if !v.lastRefresh.IsZero() {
+		elapsed := v.now().Sub(v.lastRefresh)
+		if hasKeys && elapsed < 10*time.Second {
+			return nil
+		}
+		// Apply a short cold-start failure cooldown so queued callers do not serialize
+		// repeated 8s outbound fetches when Cloudflare certs are unreachable.
+		if !hasKeys && v.lastRefreshErr != nil && elapsed < 3*time.Second {
+			return v.lastRefreshErr
+		}
 	}
 	// Bail out if the caller already timed out while queued behind refreshMu (e.g. cold-start outage).
 	if err := ctx.Err(); err != nil {
@@ -264,20 +278,24 @@ func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
 	resp, err := v.httpClient.Do(req)
 	v.lastRefresh = v.now()
 	if err != nil {
-		return fmt.Errorf("fetch cf access certs: %w", err)
+		v.lastRefreshErr = fmt.Errorf("fetch cf access certs: %w", err)
+		return v.lastRefreshErr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch cf access certs: status %d", resp.StatusCode)
+		v.lastRefreshErr = fmt.Errorf("fetch cf access certs: status %d", resp.StatusCode)
+		return v.lastRefreshErr
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
+		v.lastRefreshErr = err
 		return err
 	}
 
 	var parsed jwksResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return fmt.Errorf("parse cf access certs: %w", err)
+		v.lastRefreshErr = fmt.Errorf("parse cf access certs: %w", err)
+		return v.lastRefreshErr
 	}
 
 	next := make(map[string]*rsa.PublicKey, len(parsed.Keys))
@@ -316,12 +334,14 @@ func (v *Verifier) refreshKeys(ctx context.Context, forceOnMiss bool) error {
 		}
 	}
 	if len(next) == 0 {
-		return errors.New("no valid RSA keys in cf access certs")
+		v.lastRefreshErr = errors.New("no valid RSA keys in cf access certs")
+		return v.lastRefreshErr
 	}
 
 	v.mu.Lock()
 	v.keys = next
 	v.fetchedAt = v.now()
 	v.mu.Unlock()
+	v.lastRefreshErr = nil
 	return nil
 }

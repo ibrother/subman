@@ -1,6 +1,7 @@
 <script lang="ts">
   import RefreshCw from '@lucide/svelte/icons/refresh-cw'
-  import { formatDateTime, type OnlineSnapshot } from '../api/client'
+  import type { OnlineSnapshot } from '../api/admin'
+  import { formatDateTime } from '../api/client'
   import type { LiveStatus } from '../utils/favicon'
 
   interface Props {

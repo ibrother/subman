@@ -100,7 +100,28 @@ func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr strin
 }
 
 func (s *Store) DeleteServer(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Atomically disable any node templates depending on any inbound of this server BEFORE
+	// ON DELETE CASCADE removes server_inbounds/node_inbounds rows.
+	now := nowRFC3339()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE nodes
+		SET enabled = 0, updated_at = ?
+		WHERE id IN (
+			SELECT ni.node_id
+			FROM node_inbounds ni
+			JOIN server_inbounds si ON si.id = ni.inbound_id
+			WHERE si.server_id = ?
+		)
+	`, now, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -108,7 +129,7 @@ func (s *Store) DeleteServer(ctx context.Context, id int64) error {
 	if aff == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) UpdateServerHealth(ctx context.Context, id int64, seen bool, lastErr string) error {

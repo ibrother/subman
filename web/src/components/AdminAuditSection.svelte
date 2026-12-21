@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { formatBytes, formatDateTime, type AuditLog, type InboundTrafficSummary } from '../api/client'
+  import type { AuditLog, InboundTrafficSummary } from '../api/admin'
+  import { formatBytes, formatDateTime } from '../api/client'
 
   interface Props {
     inboundTraffic: InboundTrafficSummary[]

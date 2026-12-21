@@ -9,8 +9,14 @@ SECRET="${INTERNAL_RESYNC_SECRET:-}"
 sleep 1
 
 if [[ -n "${SECRET}" ]]; then
-  # Pass secret via curl config stdin (never in process argv) and bypass proxy env vars.
-  printf 'header = "X-Internal-Secret: %s"\n' "${SECRET}" \
+  if [[ "${SECRET}" == *$'\n'* || "${SECRET}" == *$'\r'* ]]; then
+    echo "INTERNAL_RESYNC_SECRET must not contain newlines" >&2
+    exit 1
+  fi
+  # Pass secret via curl config stdin (never in process argv) with curl-config escaping and proxy bypass.
+  ESCAPED_SECRET="${SECRET//\\/\\\\}"
+  ESCAPED_SECRET="${ESCAPED_SECRET//\"/\\\"}"
+  printf 'header = "X-Internal-Secret: %s"\n' "${ESCAPED_SECRET}" \
     | curl --noproxy '*' -fsS -m 5 -X POST -K - "${PANEL_URL}" >/dev/null || true
 else
   curl --noproxy '*' -fsS -m 5 -X POST "${PANEL_URL}" >/dev/null || true

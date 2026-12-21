@@ -48,9 +48,12 @@
   let genLabel = $state('')
   let showSecret = $state(false)
   let bindingGen = $state(false)
-  let boundGen = $state(false)
   let secretSaved = $state(false)
 
+  const boundGen = $derived.by(() => {
+    const pub = generated?.publicKey
+    return Boolean(pub && me.public_keys.some((k) => k.public_key === pub))
+  })
   const hasUnsavedSecret = $derived(Boolean(generated && !secretSaved))
 
   $effect(() => {
@@ -114,7 +117,6 @@
       generated = kp
       genLabel = guessDeviceLabel()
       showSecret = false
-      boundGen = false
       secretSaved = false
       toastStore.show('已在浏览器本地生成后量子密钥对，请妥善保存私钥（私钥不会上传服务端）', 'ok')
     } catch (err) {
@@ -151,7 +153,6 @@
     try {
       // ONLY the public key (age1pq1...) is sent to the server.
       await api.addMyKey(genLabel.trim() || guessDeviceLabel(), generated.publicKey)
-      boundGen = true
       toastStore.show('公钥已绑定！请确认你已复制或下载私钥后再清除本页私钥显示', 'ok')
       await sessionStore.refreshMe()
     } catch (err) {
@@ -176,7 +177,6 @@
     }
     generated = null
     showSecret = false
-    boundGen = false
     secretSaved = false
   }
 

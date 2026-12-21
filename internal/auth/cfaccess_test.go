@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -296,5 +297,77 @@ func TestCFAccessVerifierStaleOutageBackoffAndStrictJWK(t *testing.T) {
 	dupTok := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 	if _, err := v.VerifyToken(t.Context(), dupTok); err == nil {
 		t.Fatalf("expected JWT with duplicate email claim to be rejected by json/v2")
+	}
+}
+
+func TestVerifyServiceTokenFailClosedAndColdStartBackoff(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa: %v", err)
+	}
+	const kid = "svc-kid-1"
+	jwksBody, _ := json.Marshal(map[string]any{
+		"keys": []map[string]any{{
+			"kid": kid,
+			"kty": "RSA",
+			"alg": "RS256",
+			"use": "sig",
+			"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.PublicKey.E)).Bytes()),
+		}},
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwksBody)
+	}))
+	defer srv.Close()
+
+	v := NewCFAccessVerifier("demo.cloudflareaccess.com", "aud-sub")
+	v.certsURL = srv.URL
+
+	svcTok := signTestJWT(t, priv, kid, map[string]any{
+		"iss":         "https://demo.cloudflareaccess.com",
+		"aud":         []string{"aud-sub"},
+		"common_name": "client-id-abc.access",
+		"exp":         time.Now().Add(10 * time.Minute).Unix(),
+	})
+
+	// Empty expectedClientID must fail closed.
+	if _, err := v.VerifyServiceToken(t.Context(), svcTok, ""); err == nil {
+		t.Fatalf("expected VerifyServiceToken with empty expectedClientID to fail closed")
+	}
+	// Matching expectedClientID succeeds (case-insensitive).
+	if cn, err := v.VerifyServiceToken(t.Context(), svcTok, "CLIENT-ID-ABC.ACCESS"); err != nil || cn != "client-id-abc.access" {
+		t.Fatalf("expected VerifyServiceToken to succeed, got cn=%q err=%v", cn, err)
+	}
+
+	// Cold-start JWKS outage must apply failure cooldown instead of hitting certs endpoint repeatedly.
+	var hits atomic.Int32
+	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer downSrv.Close()
+
+	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	vDown := NewCFAccessVerifier("demo.cloudflareaccess.com", "aud-sub")
+	vDown.certsURL = downSrv.URL
+	vDown.now = func() time.Time { return now }
+
+	if err := vDown.refreshKeys(t.Context(), true); err == nil {
+		t.Fatalf("expected first cold-start fetch to fail")
+	}
+	if err := vDown.refreshKeys(t.Context(), true); err == nil {
+		t.Fatalf("expected cooldown fetch to return cached error")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected cold-start failure cooldown to prevent immediate retry, got %d hits", got)
+	}
+	now = now.Add(4 * time.Second)
+	if err := vDown.refreshKeys(t.Context(), true); err == nil {
+		t.Fatalf("expected post-cooldown fetch to fail")
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected retry after cooldown elapsed, got %d hits", got)
 	}
 }

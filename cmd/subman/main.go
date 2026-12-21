@@ -81,6 +81,10 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if cfg.InternalResyncSecret == "replace-with-random-secret" {
+		logger.Warn("internal_resync_secret is set to the example placeholder; replace it with a random secret or unset it")
+	}
+
 	if err := store.EnsureDefaultServer(ctx, cfg.DefaultXrayGRPCAddr); err != nil {
 		return fmt.Errorf("ensure default xray server: %w", err)
 	}
@@ -168,18 +172,19 @@ func run(logger *slog.Logger) error {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// Close SSE streams first so graceful HTTP shutdown doesn't wait for open admin tabs.
+	// 1. Stop SSE streams and HTTP listener first so no new clients hit closed hubs.
 	apiServer.Close()
-
-	// Flush pending Xray traffic deltas before exit so restart loses zero stats.
-	if err := xrayMgr.CollectStatsAll(shutdownCtx); err != nil {
-		logger.Warn("final stats flush failed", "err", err)
-	}
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer httpCancel()
+	if err := httpServer.Shutdown(httpCtx); err != nil {
 		logger.Error("http server shutdown error", "err", err)
+	}
+
+	// 2. Flush pending Xray traffic deltas with a dedicated bounded timeout before closing clients/DB.
+	statsCtx, statsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer statsCancel()
+	if err := xrayMgr.CollectStatsAll(statsCtx); err != nil {
+		logger.Warn("final stats flush failed", "err", err)
 	}
 	return nil
 }

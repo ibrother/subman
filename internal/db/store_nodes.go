@@ -29,17 +29,12 @@ func (s *Store) listNodeInboundIDMap(ctx context.Context) (map[int64][]int64, er
 	return out, rows.Err()
 }
 
-func (s *Store) ListNodes(ctx context.Context, enabledOnly bool) ([]Node, error) {
-	q := `
+func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at
 		FROM nodes
-	`
-	if enabledOnly {
-		q += ` WHERE enabled = 1`
-	}
-	q += ` ORDER BY sort_order ASC, id ASC`
-
-	rows, err := s.readDB.QueryContext(ctx, q)
+		ORDER BY sort_order ASC, id ASC
+	`)
 	if err != nil {
 		return nil, err
 	}

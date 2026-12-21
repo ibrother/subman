@@ -191,7 +191,24 @@ func (s *Store) UpdateServerInbound(ctx context.Context, id int64, flow string, 
 }
 
 func (s *Store) DeleteServerInbound(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM server_inbounds WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Atomically disable any node templates depending on this inbound BEFORE ON DELETE CASCADE
+	// removes node_inbounds rows, preventing multi-inbound split templates from silently relaxing
+	// access requirements and exposing broken configs to partially-bound users.
+	now := nowRFC3339()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE nodes
+		SET enabled = 0, updated_at = ?
+		WHERE id IN (SELECT node_id FROM node_inbounds WHERE inbound_id = ?)
+	`, now, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM server_inbounds WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -199,7 +216,7 @@ func (s *Store) DeleteServerInbound(ctx context.Context, id int64) error {
 	if aff == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) ListUserInboundIDs(ctx context.Context, userID int64) ([]int64, error) {

@@ -3,7 +3,7 @@ import { confirmStore } from './confirm.svelte'
 export type Tab = 'dashboard' | 'keys' | 'admin' | 'not-found'
 export type AdminSubTab = 'users' | 'nodes' | 'servers'
 
-export function parseRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
+function parseRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
   if (typeof window === 'undefined') {
     return { tab: 'dashboard', adminSubTab: 'users' }
   }
@@ -18,7 +18,7 @@ export function parseRoute(): { tab: Tab; adminSubTab: AdminSubTab } {
   return { tab: 'not-found', adminSubTab: 'users' }
 }
 
-export function buildRoute(tab: Exclude<Tab, 'not-found'>, adminSubTab: AdminSubTab): string {
+function buildRoute(tab: Exclude<Tab, 'not-found'>, adminSubTab: AdminSubTab): string {
   if (tab === 'keys') return '/keys'
   if (tab === 'admin') return adminSubTab === 'users' ? '/admin' : `/admin/${adminSubTab}`
   return '/'

@@ -581,8 +581,7 @@ func TestAtomicUUIDCooldownKeyLimitAndLoginTouchSafety(t *testing.T) {
 		t.Fatalf("first uuid reset failed: %v", err)
 	}
 	_, err = st.UpdateUserUUIDWithCooldown(ctx, u.ID, "33333333-3333-4333-8333-333333333333", time.Minute)
-	var cdErr *CooldownError
-	if !errors.As(err, &cdErr) || cdErr.Remaining <= 0 {
+	if cdErr, ok := errors.AsType[*CooldownError](err); !ok || cdErr.Remaining <= 0 {
 		t.Fatalf("expected CooldownError on immediate second reset, got: %v", err)
 	}
 
@@ -634,5 +633,103 @@ func TestAtomicUUIDCooldownKeyLimitAndLoginTouchSafety(t *testing.T) {
 	// SQLite files should be restricted to 0600.
 	if info, err := os.Stat(dbFile); err == nil && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected db file mode 0600, got %o", info.Mode().Perm())
+	}
+}
+
+func TestDeleteInboundOrServerDisablesDependentMultiInboundNodes(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(filepath.Join(t.TempDir(), "cascade-guard.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	svA, err := st.CreateServer(ctx, "sv-a", "127.0.0.1:10085", true, false)
+	if err != nil {
+		t.Fatalf("create svA: %v", err)
+	}
+	svB, err := st.CreateServer(ctx, "sv-b", "127.0.0.1:10086", true, false)
+	if err != nil {
+		t.Fatalf("create svB: %v", err)
+	}
+
+	ibsA, err := st.SyncDiscoveredInbounds(ctx, svA.ID, false, []DiscoveredInboundInput{{Tag: "up-a", Protocol: "vless"}})
+	if err != nil || len(ibsA) != 1 {
+		t.Fatalf("sync svA inbounds: %+v err=%v", ibsA, err)
+	}
+	ibsB, err := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []DiscoveredInboundInput{{Tag: "down-b", Protocol: "vless"}})
+	if err != nil || len(ibsB) != 1 {
+		t.Fatalf("sync svB inbounds: %+v err=%v", ibsB, err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, false); err != nil {
+		t.Fatalf("enable ibA: %v", err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, false); err != nil {
+		t.Fatalf("enable ibB: %v", err)
+	}
+
+	// User alice is ONLY bound to ibA, NOT ibB.
+	alice, _, err := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-alice")
+	if err != nil {
+		t.Fatalf("provision alice: %v", err)
+	}
+	if err := st.SetUserInbounds(ctx, alice.ID, []int64{ibsA[0].ID}); err != nil {
+		t.Fatalf("bind alice to ibA: %v", err)
+	}
+
+	// Multi-inbound node requires BOTH ibA and ibB.
+	splitNode, err := st.CreateNode(ctx, Node{
+		Name:               "Split-AB",
+		Protocol:           "vless",
+		MihomoYAMLTemplate: "name: Split-AB\ntype: vless\nserver: a.example.com\nport: 443\nuuid: {{UUID}}",
+		Enabled:            true,
+		InboundIDs:         []int64{ibsA[0].ID, ibsB[0].ID},
+	})
+	if err != nil {
+		t.Fatalf("create splitNode: %v", err)
+	}
+	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 0 {
+		t.Fatalf("alice must not see Split-AB before deletion, got %d err=%v", len(acc), err)
+	}
+
+	// Deleting ibB must disable Split-AB atomically so alice STILL cannot see it.
+	if err := st.DeleteServerInbound(ctx, ibsB[0].ID); err != nil {
+		t.Fatalf("delete ibB: %v", err)
+	}
+	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 0 {
+		t.Fatalf("alice must NOT gain access to Split-AB after ibB deletion, got %d err=%v", len(acc), err)
+	}
+	nodes, err := st.ListNodes(ctx)
+	if err != nil || len(nodes) != 1 || nodes[0].ID != splitNode.ID || nodes[0].Enabled {
+		t.Fatalf("expected Split-AB to be disabled after DeleteServerInbound, got %+v err=%v", nodes, err)
+	}
+
+	// Re-create ibB on svB, re-enable Split-AB depending on both, then test DeleteServer(svB).
+	ibsB2, err := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []DiscoveredInboundInput{{Tag: "down-b2", Protocol: "vless"}})
+	if err != nil || len(ibsB2) != 1 {
+		t.Fatalf("sync svB2 inbounds: %+v err=%v", ibsB2, err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, ibsB2[0].ID, "", true, false); err != nil {
+		t.Fatalf("enable ibB2: %v", err)
+	}
+	if _, err := st.UpdateNode(ctx, Node{
+		ID:                 splitNode.ID,
+		Name:               splitNode.Name,
+		Protocol:           splitNode.Protocol,
+		MihomoYAMLTemplate: splitNode.MihomoYAMLTemplate,
+		Enabled:            true,
+		InboundIDs:         []int64{ibsA[0].ID, ibsB2[0].ID},
+	}); err != nil {
+		t.Fatalf("re-enable Split-AB: %v", err)
+	}
+	if err := st.DeleteServer(ctx, svB.ID); err != nil {
+		t.Fatalf("delete svB: %v", err)
+	}
+	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 0 {
+		t.Fatalf("alice must NOT gain access to Split-AB after DeleteServer(svB), got %d err=%v", len(acc), err)
+	}
+	nodes, err = st.ListNodes(ctx)
+	if err != nil || len(nodes) != 1 || nodes[0].Enabled {
+		t.Fatalf("expected Split-AB to be disabled after DeleteServer(svB), got %+v err=%v", nodes, err)
 	}
 }

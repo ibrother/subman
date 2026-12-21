@@ -177,7 +177,7 @@ func (vt *VersionTracker) GetLatestReleaseAsync() LatestReleaseInfo {
 	return cached
 }
 
-func (vt *VersionTracker) GetLatestRelease(ctx context.Context) LatestReleaseInfo {
+func (vt *VersionTracker) getLatestRelease(ctx context.Context) LatestReleaseInfo {
 	vt.mu.Lock()
 	if vt.isLatestCacheFreshLocked() {
 		cached := vt.latestRel

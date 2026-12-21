@@ -7,14 +7,12 @@
   import { on } from 'svelte/events'
   import { MediaQuery, SvelteSet } from 'svelte/reactivity'
   import {
-    api,
-    formatBytes,
-    formatDateTime,
-    getBrowserTimezone,
+    adminApi,
     type AdminOverviewResponse,
     type OnlineUser,
     type UserAdminView,
-  } from '../api/client'
+  } from '../api/admin'
+  import { formatBytes, formatDateTime, getBrowserTimezone } from '../api/client'
   import { adminStore } from '../stores/admin.svelte'
   import { confirmStore } from '../stores/confirm.svelte'
   import { sessionStore } from '../stores/session.svelte'
@@ -91,7 +89,11 @@
       }
       if (e.key === 'Tab' && modalPanelEl) {
         const focusables = Array.from(modalPanelEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        if (focusables.length === 0) return
+        if (focusables.length === 0) {
+          e.preventDefault()
+          modalPanelEl.focus()
+          return
+        }
         const first = focusables[0]
         const last = focusables[focusables.length - 1]
         const active = document.activeElement
@@ -113,7 +115,7 @@
     if (busyUserIds.has(u.id)) return
     busyUserIds.add(u.id)
     try {
-      const res = await api.toggleUser(u.id, !u.enabled)
+      const res = await adminApi.toggleUser(u.id, !u.enabled)
       toastStore.show(
         res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`,
         res.sync_warning ? 'warn' : 'ok',
@@ -131,7 +133,7 @@
     const nextRole = u.role === 'admin' ? 'user' : 'admin'
     busyUserIds.add(u.id)
     try {
-      await api.setUserRole(u.id, nextRole)
+      await adminApi.setUserRole(u.id, nextRole)
       toastStore.show(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
       await adminStore.loadOverview()
     } catch (e) {
@@ -157,7 +159,7 @@
     if (!ok) return
     busyUserIds.add(u.id)
     try {
-      const res = await api.deleteUser(u.id)
+      const res = await adminApi.deleteUser(u.id)
       toastStore.show(res.sync_warning || `已删除用户 ${u.email}`, res.sync_warning ? 'warn' : 'ok')
       await adminStore.loadOverview()
     } catch (e) {
@@ -178,7 +180,7 @@
     if (!ok) return
     busyUserIds.add(u.id)
     try {
-      const res = await api.adminResetUserUUID(u.id)
+      const res = await adminApi.adminResetUserUUID(u.id)
       toastStore.show(
         res.sync_warning || `已重置 ${u.email} 的 UUID`,
         res.sync_warning ? 'warn' : 'ok',
@@ -202,7 +204,7 @@
     if (!ok) return
     busyUserIds.add(u.id)
     try {
-      await api.adminResetUserSubToken(u.id)
+      await adminApi.adminResetUserSubToken(u.id)
       toastStore.show(`已重置 ${u.email} 的订阅 Token`, 'ok')
       await adminStore.loadOverview()
     } catch (e) {
@@ -237,7 +239,7 @@
     const targetUser = managingUser
     savingUserInbounds = true
     try {
-      const res = await api.setUserInbounds(targetUser.id, managingUserInbounds)
+      const res = await adminApi.setUserInbounds(targetUser.id, managingUserInbounds)
       if (res.sync_warning) {
         toastStore.show(res.sync_warning, 'warn')
       } else {
@@ -574,7 +576,7 @@
         {/if}
       </div>
     {:else}
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto {filteredUsers.length === 1 ? 'pb-8' : ''}">
         <table class="w-full text-left text-xs">
           <thead style="background-color: var(--surface-subtle); color: var(--text-muted)">
             <tr class="border-b" style="border-color: var(--border)">
@@ -648,6 +650,7 @@
                         ? 'var(--accent-text)'
                         : 'var(--text-muted)'}; border: 1px solid var(--border)"
                       data-tip="点击管理该用户绑定的 Inbound"
+                      data-tip-pos={rowTipPos}
                     >
                       <Link2 class="h-3 w-3" />
                       <span>
@@ -671,6 +674,7 @@
                         type="button"
                         disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled)}
                         data-tip={protectedAdmin ? '种子超管或当前登录账号受保护' : undefined}
+                        data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminToggleUser(u)}
                         class="btn-secondary px-2 py-1 text-[11px]"
@@ -681,6 +685,7 @@
                         type="button"
                         disabled={busyUserIds.has(u.id) || protectedAdmin}
                         data-tip={protectedAdmin ? '种子超管或当前登录账号不可删除' : undefined}
+                        data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminDeleteUser(u)}
                         class="btn-danger inline-flex items-center gap-1 px-2 py-1 text-[11px]"
@@ -692,6 +697,7 @@
                         type="button"
                         disabled={busyUserIds.has(u.id) || (protectedAdmin && u.role === 'admin')}
                         data-tip={protectedAdmin ? '种子超管或当前登录账号不可降级' : undefined}
+                        data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminSetUserRole(u)}
                         class="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"

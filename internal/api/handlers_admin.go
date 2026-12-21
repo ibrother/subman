@@ -162,7 +162,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		serverInbounds, inboundsErr = s.store.ListServerInbounds(ctx)
 	})
 	wg.Go(func() {
-		nodes, nodesErr = s.store.ListNodes(ctx, false)
+		nodes, nodesErr = s.store.ListNodes(ctx)
 	})
 	wg.Go(func() {
 		users, usersErr = s.store.ListUsersAdminView(ctx, month, tzOffset)
@@ -909,7 +909,7 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 	}
 	if s.xrayMgr != nil {
 		if existing.GRPCAddr != sv.GRPCAddr || !sv.Enabled {
-			s.xrayMgr.CloseClient(existing.GRPCAddr)
+			s.xrayMgr.ForgetServer(existing.ID, existing.GRPCAddr)
 		}
 		if sv.Enabled {
 			_ = s.xrayMgr.SyncServer(r.Context(), sv.ID)
@@ -944,7 +944,7 @@ func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if s.xrayMgr != nil {
-		s.xrayMgr.CloseClient(existing.GRPCAddr)
+		s.xrayMgr.ForgetServer(existing.ID, existing.GRPCAddr)
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_delete", existing.Name, "grpc="+existing.GRPCAddr)
 	s.events.publishAdminAndAllUsers("server_delete", existing.Name)

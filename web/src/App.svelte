@@ -17,7 +17,6 @@
   import ToastViewport from './components/ToastViewport.svelte'
   import { preloadAgePQ } from './crypto/agePq'
   import Dashboard from './pages/Dashboard.svelte'
-  import { adminStore } from './stores/admin.svelte'
   import { confirmStore } from './stores/confirm.svelte'
   import {
     loadAdminPageModule,
@@ -111,13 +110,11 @@
   // Root lifecycle runs once on mount so themeStore.current toggles never tear down SSE or admin state.
   onMount(() => {
     themeStore.syncDOM()
-    sessionStore.setOnRevoked(() => adminStore.reset())
     const stopRouter = routerStore.init()
     const stopSession = sessionStore.startLifecycle()
     return () => {
       stopRouter()
       stopSession()
-      adminStore.reset()
       toastStore.cleanup()
       confirmStore.cleanup()
     }
@@ -126,13 +123,6 @@
   // Sync favicon + tab title with effective SSE connection state.
   $effect(() => {
     return syncLiveFavicon(sessionStore.effectiveLiveStatus)
-  })
-
-  // Close admin SSE promptly if the session expires while user is on another tab.
-  $effect(() => {
-    if (sessionStore.sessionExpired) {
-      adminStore.onSessionExpired()
-    }
   })
 
   // Guard /admin route for non-admin users & kick off lazy chunk loads on demand.
@@ -145,7 +135,7 @@
       if (me.user.role === 'admin') {
         ensureAdminPage(false)
       } else {
-        adminStore.reset()
+        sessionStore.resetAdminIfLoaded()
         routerStore.tab = 'not-found'
       }
     }
@@ -381,6 +371,7 @@
             <nav class="hidden items-center gap-1.5 md:flex">
               <button
                 type="button"
+                aria-current={tab === 'dashboard' ? 'page' : undefined}
                 onclick={() => void routerStore.navigate('dashboard')}
                 style={navBtnStyle(tab === 'dashboard')}
                 class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition"
@@ -390,6 +381,7 @@
               </button>
               <button
                 type="button"
+                aria-current={tab === 'keys' ? 'page' : undefined}
                 onmouseenter={() => ensureKeysPage(true)}
                 onfocus={() => ensureKeysPage(true)}
                 onclick={() => void routerStore.navigate('keys')}
@@ -402,6 +394,7 @@
               {#if me.user.role === 'admin'}
                 <button
                   type="button"
+                  aria-current={tab === 'admin' ? 'page' : undefined}
                   onmouseenter={() => ensureAdminPage(true)}
                   onfocus={() => ensureAdminPage(true)}
                   onclick={() => void routerStore.navigate('admin')}
@@ -471,6 +464,7 @@
         >
           <button
             type="button"
+            aria-current={tab === 'dashboard' ? 'page' : undefined}
             onclick={() => void routerStore.navigate('dashboard')}
             style={navBtnStyle(tab === 'dashboard')}
             class="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition"
@@ -480,6 +474,7 @@
           </button>
           <button
             type="button"
+            aria-current={tab === 'keys' ? 'page' : undefined}
             ontouchstart={() => ensureKeysPage(true)}
             onclick={() => void routerStore.navigate('keys')}
             style={navBtnStyle(tab === 'keys')}
@@ -491,6 +486,7 @@
           {#if me.user.role === 'admin'}
             <button
               type="button"
+              aria-current={tab === 'admin' ? 'page' : undefined}
               ontouchstart={() => ensureAdminPage(true)}
               onclick={() => void routerStore.navigate('admin')}
               style={navBtnStyle(tab === 'admin')}
@@ -523,7 +519,7 @@
           </div>
           <button
             type="button"
-            onclick={() => window.location.reload()}
+            onclick={() => void sessionStore.reloadForReauth()}
             class="btn-primary inline-flex w-full shrink-0 items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:w-auto"
           >
             <RefreshCw class="h-3.5 w-3.5 shrink-0" />

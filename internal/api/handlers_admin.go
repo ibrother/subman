@@ -139,9 +139,6 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取服务器列表失败")
 		return
 	}
-	if servers == nil {
-		servers = []db.Server{}
-	}
 
 	var (
 		serverInbounds []db.ServerInbound
@@ -194,18 +191,9 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取 Inbound 列表失败")
 		return
 	}
-	if serverInbounds == nil {
-		serverInbounds = []db.ServerInbound{}
-	}
-	if serverRuntime == nil {
-		serverRuntime = map[int64]xray.ServerRuntimeInfo{}
-	}
 	if nodesErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取节点列表失败")
 		return
-	}
-	if nodes == nil {
-		nodes = []db.Node{}
 	}
 	if usersErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取用户列表失败")
@@ -213,9 +201,6 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range users {
 		users[i].IsSeedAdmin = s.cfg.IsSeedAdmin(users[i].Email)
-	}
-	if users == nil {
-		users = []db.UserAdminView{}
 	}
 	if totalsErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取全局流量失败")
@@ -225,22 +210,13 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取全局每日流量失败")
 		return
 	}
-	if globalDaily == nil {
-		globalDaily = []db.DailyTrafficPoint{}
-	}
 	if ibTrafficErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取入站流量失败")
 		return
 	}
-	if inboundTraffic == nil {
-		inboundTraffic = []db.InboundTrafficSummary{}
-	}
 	if auditErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取审计日志失败")
 		return
-	}
-	if auditLogs == nil {
-		auditLogs = []db.AuditLog{}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

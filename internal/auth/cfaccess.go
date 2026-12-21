@@ -6,12 +6,14 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,12 +61,12 @@ type jwtHeader struct {
 }
 
 type jwtClaims struct {
-	Iss        string          `json:"iss"`
-	Email      string          `json:"email"`
-	CommonName string          `json:"common_name"`
-	Aud        json.RawMessage `json:"aud"`
-	Exp        int64           `json:"exp"`
-	Nbf        int64           `json:"nbf"`
+	Iss        string         `json:"iss"`
+	Email      string         `json:"email"`
+	CommonName string         `json:"common_name"`
+	Aud        jsontext.Value `json:"aud"`
+	Exp        int64          `json:"exp"`
+	Nbf        int64          `json:"nbf"`
 }
 
 type jwksResponse struct {
@@ -189,23 +191,20 @@ func (v *Verifier) verifyClaims(ctx context.Context, rawToken string) (jwtClaims
 	return claims, nil
 }
 
-func audienceMatches(raw json.RawMessage, expected string) bool {
+func audienceMatches(raw jsontext.Value, expected string) bool {
 	if len(raw) == 0 || expected == "" {
 		return false
 	}
-	var single string
-	if err := json.Unmarshal(raw, &single); err == nil {
-		return single == expected
+	switch raw.Kind() {
+	case '"':
+		var single string
+		return json.Unmarshal(raw, &single) == nil && single == expected
+	case '[':
+		var list []string
+		return json.Unmarshal(raw, &list) == nil && slices.Contains(list, expected)
+	default:
+		return false
 	}
-	var list []string
-	if err := json.Unmarshal(raw, &list); err == nil {
-		for _, a := range list {
-			if a == expected {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (v *Verifier) getKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {

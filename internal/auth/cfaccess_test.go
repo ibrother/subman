@@ -7,7 +7,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
+	json "encoding/json/v2"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -236,7 +237,7 @@ func TestCFAccessVerifierStaleOutageBackoffAndStrictJWK(t *testing.T) {
 		"email": "alice@example.com",
 		"exp":   time.Now().Add(10 * time.Minute).Unix(),
 	})
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if _, err := v.VerifyToken(context.Background(), tok); err != nil {
 			t.Fatalf("call %d expected fallback to cached key, got err=%v", i, err)
 		}
@@ -278,5 +279,22 @@ func TestCFAccessVerifierStaleOutageBackoffAndStrictJWK(t *testing.T) {
 	vBad.certsURL = badSrv.URL
 	if err := vBad.refreshKeys(context.Background(), true); err == nil {
 		t.Fatalf("expected padded weak RSA and use=enc keys to be rejected")
+	}
+
+	// 3. Reject JWT containing duplicate JSON claim keys (json/v2 smuggling defense).
+	hdrJSON := `{"alg":"RS256","kid":"` + kid + `","typ":"JWT"}`
+	dupPayload := fmt.Sprintf(
+		`{"iss":"https://demo.cloudflareaccess.com","aud":["aud-tag-123"],"email":"victim@example.com","email":"admin@example.com","exp":%d}`,
+		time.Now().Add(10*time.Minute).Unix(),
+	)
+	signingInput := base64.RawURLEncoding.EncodeToString([]byte(hdrJSON)) + "." + base64.RawURLEncoding.EncodeToString([]byte(dupPayload))
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatalf("sign dup jwt: %v", err)
+	}
+	dupTok := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	if _, err := v.VerifyToken(t.Context(), dupTok); err == nil {
+		t.Fatalf("expected JWT with duplicate email claim to be rejected by json/v2")
 	}
 }

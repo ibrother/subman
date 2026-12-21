@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -143,9 +143,6 @@ func (h *onlineHub) sampleAndBroadcast(ctx context.Context, force bool) {
 
 	if ctx.Err() != nil {
 		return
-	}
-	if snap.Users == nil {
-		snap.Users = []xray.OnlineUser{}
 	}
 
 	payload, err := json.Marshal(snap)

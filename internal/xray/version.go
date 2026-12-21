@@ -2,7 +2,7 @@ package xray
 
 import (
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"io"
 	"net"
 	"net/http"
@@ -19,7 +19,7 @@ type LatestReleaseInfo struct {
 	Version     string     `json:"version"`
 	URL         string     `json:"url"`
 	PublishedAt string     `json:"published_at,omitempty"`
-	CheckedAt   *time.Time `json:"checked_at,omitempty"`
+	CheckedAt   *time.Time `json:"checked_at,omitzero"`
 	Error       string     `json:"error,omitempty"`
 }
 

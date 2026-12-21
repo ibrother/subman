@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"net/http"
 	"sync"
@@ -354,10 +354,7 @@ func newTokenExpiryTimer(exp time.Time) (*time.Timer, <-chan time.Time) {
 	if exp.IsZero() {
 		return nil, nil
 	}
-	d := time.Until(exp)
-	if d < 0 {
-		d = 0
-	}
+	d := max(time.Until(exp), 0)
 	t := time.NewTimer(d)
 	return t, t.C
 }

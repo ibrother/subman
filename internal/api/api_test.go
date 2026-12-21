@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -421,10 +421,10 @@ func TestAdminOnlineSSEStream(t *testing.T) {
 	var gotEvent, gotData string
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.HasPrefix(line, "event: ") {
-			gotEvent = strings.TrimPrefix(line, "event: ")
-		} else if strings.HasPrefix(line, "data: ") {
-			gotData = strings.TrimPrefix(line, "data: ")
+		if after, ok := strings.CutPrefix(line, "event: "); ok {
+			gotEvent = after
+		} else if after, ok := strings.CutPrefix(line, "data: "); ok {
+			gotData = after
 			break
 		}
 	}
@@ -487,10 +487,10 @@ func TestMultiplexedAdminAndUserSSEStreams(t *testing.T) {
 			var ev, data string
 			for scanner.Scan() {
 				line := scanner.Text()
-				if strings.HasPrefix(line, "event: ") {
-					ev = strings.TrimPrefix(line, "event: ")
-				} else if strings.HasPrefix(line, "data: ") {
-					data = strings.TrimPrefix(line, "data: ")
+				if after, ok := strings.CutPrefix(line, "event: "); ok {
+					ev = after
+				} else if after, ok := strings.CutPrefix(line, "data: "); ok {
+					data = after
 					ch <- res{ev: ev, data: data}
 					return
 				}
@@ -592,9 +592,9 @@ func TestSecurityHeadersCSRFAndSPACache(t *testing.T) {
 	cfg.DevAuthEmail = "boss@example.com"
 
 	webFS := fstest.MapFS{
-		"index.html":            &fstest.MapFile{Data: []byte("<!doctype html><html></html>")},
-		"theme-init.js":         &fstest.MapFile{Data: []byte("console.log('ok')")},
-		"assets/app-abc123.js":  &fstest.MapFile{Data: []byte("export default 1")},
+		"index.html":           &fstest.MapFile{Data: []byte("<!doctype html><html></html>")},
+		"theme-init.js":        &fstest.MapFile{Data: []byte("console.log('ok')")},
+		"assets/app-abc123.js": &fstest.MapFile{Data: []byte("export default 1")},
 	}
 	srv := NewServer(cfg, st, nil, webFS, BuildInfo{Version: "0.2.9", Commit: "deadbee"}, nil)
 	t.Cleanup(srv.Close)
@@ -889,7 +889,7 @@ func TestSSEConnectionCaps(t *testing.T) {
 
 	// Per-user cap: allow up to maxUserStreamsPerUser, reject the next one, then recover after release.
 	userUnsubs := make([]func(), 0, maxUserStreamsPerUser)
-	for i := 0; i < maxUserStreamsPerUser; i++ {
+	for i := range maxUserStreamsPerUser {
 		_, unsub, ok := bus.subscribeUser(42)
 		if !ok {
 			t.Fatalf("expected user subscription %d to succeed", i+1)
@@ -918,7 +918,7 @@ func TestSSEConnectionCaps(t *testing.T) {
 
 	// Admin stream cap: allow up to maxAdminStreams, reject the next one, recover after release.
 	adminUnsubs := make([]func(), 0, maxAdminStreams)
-	for i := 0; i < maxAdminStreams; i++ {
+	for i := range maxAdminStreams {
 		_, unsub, ok := bus.subscribeAdmin(1)
 		if !ok {
 			t.Fatalf("expected admin subscription %d to succeed", i+1)
@@ -968,8 +968,7 @@ func TestSSERevocationAndTokenExpiry(t *testing.T) {
 	}
 
 	// Open co-admin SSE stream in background goroutine.
-	streamCtx, cancelStream := context.WithCancel(context.Background())
-	defer cancelStream()
+	streamCtx := t.Context()
 	streamReq := httptest.NewRequest(http.MethodGet, "/api/admin/online/stream", nil).WithContext(streamCtx)
 	streamReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
 	streamRec := httptest.NewRecorder()
@@ -1131,5 +1130,61 @@ func TestRouterSecurityHardening(t *testing.T) {
 	rIPv6.Host = "[::1]:8080"
 	if got := srv.publicBaseURL(rIPv6); got != "http://[::1]:8080" {
 		t.Fatalf("expected IPv6 loopback [::1]:8080 to use http, got %q", got)
+	}
+}
+
+func TestJSONV2StrictDecodeAndEmptyCollections(t *testing.T) {
+	srv, _ := setupTestAPI(t)
+	h := srv.Handler()
+
+	// Bootstrap seed admin and inspect /api/me + /api/admin/overview empty JSON arrays/maps.
+	meRec := httptest.NewRecorder()
+	h.ServeHTTP(meRec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/me: %d %s", meRec.Code, meRec.Body.String())
+	}
+	meBody := meRec.Body.String()
+	for _, want := range []string{`"public_keys":[]`, `"traffic_daily":[]`, `"enabled_nodes":[]`} {
+		if !strings.Contains(meBody, want) {
+			t.Fatalf("expected %s in /api/me response, got: %s", want, meBody)
+		}
+	}
+
+	ovRec := httptest.NewRecorder()
+	h.ServeHTTP(ovRec, httptest.NewRequest(http.MethodGet, "/api/admin/overview", nil))
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/admin/overview: %d %s", ovRec.Code, ovRec.Body.String())
+	}
+	ovBody := ovRec.Body.String()
+	for _, want := range []string{`"nodes":[]`, `"server_inbounds":[]`, `"global_traffic_daily":[]`, `"inbound_traffic":[]`} {
+		if !strings.Contains(ovBody, want) {
+			t.Fatalf("expected %s in /api/admin/overview response, got: %s", want, ovBody)
+		}
+	}
+	// Verify nil map serializes to {} when xrayMgr is nil.
+	srvNoXray := NewServer(srv.cfg, srv.store, nil, nil, srv.build, nil)
+	t.Cleanup(srvNoXray.Close)
+	ovRec2 := httptest.NewRecorder()
+	srvNoXray.Handler().ServeHTTP(ovRec2, httptest.NewRequest(http.MethodGet, "/api/admin/overview", nil))
+	if !strings.Contains(ovRec2.Body.String(), `"server_runtime":{}`) {
+		t.Fatalf("expected server_runtime:{} for nil map under json/v2, got: %s", ovRec2.Body.String())
+	}
+
+	// decodeJSON must reject duplicate keys, case-folded field names, unknown fields, and trailing JSON.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"duplicate_key", `{"label":"a","label":"b","public_key":"age1pq1x"}`},
+		{"case_folded_field", `{"LABEL":"a","public_key":"age1pq1x"}`},
+		{"unknown_field", `{"label":"a","public_key":"age1pq1x","extra":1}`},
+		{"trailing_garbage", `{"label":"a","public_key":"age1pq1x"}{"extra":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/me/keys", strings.NewReader(tc.body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400 from json/v2 strict decode, got %d %s", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 }

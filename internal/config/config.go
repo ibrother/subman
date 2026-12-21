@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -158,12 +159,7 @@ func (c Config) IsSeedAdmin(email string) bool {
 	if target == "" {
 		return false
 	}
-	for _, a := range c.AdminEmails {
-		if a == target {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.AdminEmails, target)
 }
 
 func (c Config) DevAuthEnabled() bool {

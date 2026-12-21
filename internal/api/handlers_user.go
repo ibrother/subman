@@ -56,9 +56,6 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取公钥列表失败")
 		return
 	}
-	if keys == nil {
-		keys = []db.UserPublicKey{}
-	}
 	if totalsErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取流量汇总失败")
 		return
@@ -66,9 +63,6 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	if dailyErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取每日流量失败")
 		return
-	}
-	if daily == nil {
-		daily = []db.DailyTrafficPoint{}
 	}
 	if nodesErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取可用节点失败")
@@ -104,23 +98,23 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			"last_login_at": user.LastLoginAt,
 			"is_seed_admin": s.cfg.IsSeedAdmin(user.Email),
 		},
-		"sub_url":                          subURL,
-		"sub_cf_service_token_enabled":     s.cfg.SubCFServiceTokenEnabled(),
-		"sub_cf_client_id":                 s.cfg.SubCFClientID,
-		"sub_cf_client_secret":             s.cfg.SubCFClientSecret,
-		"provider_snippet":                 sub.ProxyProviderSnippet(subURL, s.cfg.SubCFClientID, s.cfg.SubCFClientSecret),
-		"public_keys":                      keys,
-		"max_public_keys":                  s.cfg.MaxPublicKeysPerUser,
+		"sub_url":                           subURL,
+		"sub_cf_service_token_enabled":      s.cfg.SubCFServiceTokenEnabled(),
+		"sub_cf_client_id":                  s.cfg.SubCFClientID,
+		"sub_cf_client_secret":              s.cfg.SubCFClientSecret,
+		"provider_snippet":                  sub.ProxyProviderSnippet(subURL, s.cfg.SubCFClientID, s.cfg.SubCFClientSecret),
+		"public_keys":                       keys,
+		"max_public_keys":                   s.cfg.MaxPublicKeysPerUser,
 		"uuid_reset_cooldown_remaining_sec": cooldownRem,
-		"traffic_totals":                   totals,
-		"traffic_daily":                    daily,
-		"tz_offset_minutes":                tzOffset,
-		"enabled_nodes":                    pubNodes,
-		"dev_auth_enabled":                 s.cfg.DevAuthEnabled(),
-		"app_version":                      s.build.Version,
-		"app_commit":                       s.build.Commit,
-		"app_go_version":                   s.build.GoVersion,
-		"github_url":                       s.build.GitHubURL,
+		"traffic_totals":                    totals,
+		"traffic_daily":                     daily,
+		"tz_offset_minutes":                 tzOffset,
+		"enabled_nodes":                     pubNodes,
+		"dev_auth_enabled":                  s.cfg.DevAuthEnabled(),
+		"app_version":                       s.build.Version,
+		"app_commit":                        s.build.Commit,
+		"app_go_version":                    s.build.GoVersion,
+		"github_url":                        s.build.GitHubURL,
 	})
 }
 
@@ -153,9 +147,9 @@ func (s *Server) handleResetMyUUID(w http.ResponseWriter, r *http.Request) {
 	s.events.publishAdminAndUser(user.ID, "uuid_reset", user.Email)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"xray_uuid":    updated.XrayUUID,
+		"xray_uuid":     updated.XrayUUID,
 		"uuid_reset_at": updated.UUIDResetAt,
-		"sync_warning": syncWarning,
+		"sync_warning":  syncWarning,
 	})
 }
 

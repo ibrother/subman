@@ -47,6 +47,13 @@
   let modalTriggerEl: HTMLElement | null = null
   let modalExitTimer: number | null = null
 
+  const isActorSeedAdmin = $derived(Boolean(sessionStore.me?.user.is_seed_admin))
+
+  function isProtectedFromCoAdmin(u: UserAdminView): boolean {
+    if (isActorSeedAdmin) return false
+    return u.is_seed_admin || (u.role === 'admin' && u.id !== currentUserId)
+  }
+
   $effect(() => {
     return () => {
       if (modalExitTimer !== null) {
@@ -215,6 +222,7 @@
   }
 
   function openUserInboundsModal(u: UserAdminView) {
+    if (isProtectedFromCoAdmin(u)) return
     if (modalExitTimer !== null) {
       window.clearTimeout(modalExitTimer)
       modalExitTimer = null
@@ -456,6 +464,8 @@
         {:else}
           {#each filteredUsers as u (u.id)}
             {const protectedAdmin = $derived(u.is_seed_admin || u.id === currentUserId)}
+            {const cannotManageAdminTarget = $derived(isProtectedFromCoAdmin(u))}
+            {const cannotToggleAdmin = $derived(!isActorSeedAdmin && u.role === 'admin')}
             {const ou = $derived(adminStore.onlineByUserId.get(u.id))}
             <div class="space-y-3 p-4 text-xs">
               <div class="flex flex-wrap items-start justify-between gap-2">
@@ -490,8 +500,9 @@
               <div class="panel-subtle grid grid-cols-2 gap-2 p-2.5 text-[11px] sm:grid-cols-4">
                 <button
                   type="button"
+                  disabled={cannotManageAdminTarget}
                   onclick={() => openUserInboundsModal(u)}
-                  class="text-left transition hover:opacity-80"
+                  class="text-left transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span class="block" style="color: var(--text-muted)">Inbound / 节点</span>
                   <span
@@ -529,7 +540,7 @@
               <div class="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                 <button
                   type="button"
-                  disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled)}
+                  disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled) || cannotToggleAdmin}
                   onclick={() => void handleAdminToggleUser(u)}
                   class="btn-secondary py-1.5 text-center text-xs sm:px-3"
                 >
@@ -537,7 +548,7 @@
                 </button>
                 <button
                   type="button"
-                  disabled={busyUserIds.has(u.id) || protectedAdmin}
+                  disabled={busyUserIds.has(u.id) || protectedAdmin || !isActorSeedAdmin}
                   onclick={() => void handleAdminDeleteUser(u)}
                   class="btn-danger inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
                 >
@@ -546,7 +557,7 @@
                 </button>
                 <button
                   type="button"
-                  disabled={busyUserIds.has(u.id) || (protectedAdmin && u.role === 'admin')}
+                  disabled={busyUserIds.has(u.id) || !isActorSeedAdmin || (protectedAdmin && u.role === 'admin')}
                   onclick={() => void handleAdminSetUserRole(u)}
                   class="btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
                 >
@@ -555,7 +566,7 @@
                 </button>
                 <button
                   type="button"
-                  disabled={busyUserIds.has(u.id)}
+                  disabled={busyUserIds.has(u.id) || cannotManageAdminTarget}
                   onclick={() => void handleAdminResetUserUUID(u)}
                   class="btn-secondary py-1.5 text-center text-xs sm:px-3"
                   style="color: var(--warn); border-color: var(--warn-border); background-color: var(--warn-soft)"
@@ -564,7 +575,7 @@
                 </button>
                 <button
                   type="button"
-                  disabled={busyUserIds.has(u.id)}
+                  disabled={busyUserIds.has(u.id) || cannotManageAdminTarget}
                   onclick={() => void handleAdminResetUserSubToken(u)}
                   class="btn-secondary col-span-2 py-1.5 text-center text-xs sm:col-span-1 sm:px-3"
                 >
@@ -610,6 +621,8 @@
             {:else}
               {#each filteredUsers as u, idx (u.id)}
                 {const protectedAdmin = $derived(u.is_seed_admin || u.id === currentUserId)}
+                {const cannotManageAdminTarget = $derived(isProtectedFromCoAdmin(u))}
+                {const cannotToggleAdmin = $derived(!isActorSeedAdmin && u.role === 'admin')}
                 {const ou = $derived(adminStore.onlineByUserId.get(u.id))}
                 {const rowTipPos = $derived(idx === 0 ? ('bottom' as const) : undefined)}
                 <tr class="border-b last:border-b-0" style="border-color: var(--border)">
@@ -642,14 +655,17 @@
                   <td class="px-4 py-3">
                     <button
                       type="button"
+                      disabled={cannotManageAdminTarget}
                       onclick={() => openUserInboundsModal(u)}
-                      class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition hover:opacity-85"
+                      class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
                       style="background-color: {(u.inbound_ids?.length ?? 0) > 0
                         ? 'var(--accent-soft)'
                         : 'var(--surface-subtle)'}; color: {(u.inbound_ids?.length ?? 0) > 0
                         ? 'var(--accent-text)'
                         : 'var(--text-muted)'}; border: 1px solid var(--border)"
-                      data-tip="点击管理该用户绑定的 Inbound"
+                      data-tip={cannotManageAdminTarget
+                        ? '仅种子超管可修改种子超管或其他管理员的 Inbound 绑定'
+                        : '点击管理该用户绑定的 Inbound'}
                       data-tip-pos={rowTipPos}
                     >
                       <Link2 class="h-3 w-3" />
@@ -672,8 +688,12 @@
                     <div class="inline-flex flex-wrap justify-end gap-1.5">
                       <button
                         type="button"
-                        disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled)}
-                        data-tip={protectedAdmin ? '种子超管或当前登录账号受保护' : undefined}
+                        disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled) || cannotToggleAdmin}
+                        data-tip={protectedAdmin
+                          ? '种子超管或当前登录账号受保护'
+                          : cannotToggleAdmin
+                            ? '仅种子超管可启用或禁用管理员账号'
+                            : undefined}
                         data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminToggleUser(u)}
@@ -683,8 +703,12 @@
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserIds.has(u.id) || protectedAdmin}
-                        data-tip={protectedAdmin ? '种子超管或当前登录账号不可删除' : undefined}
+                        disabled={busyUserIds.has(u.id) || protectedAdmin || !isActorSeedAdmin}
+                        data-tip={!isActorSeedAdmin
+                          ? '仅种子超管可删除用户账号'
+                          : protectedAdmin
+                            ? '种子超管或当前登录账号不可删除'
+                            : undefined}
                         data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminDeleteUser(u)}
@@ -695,8 +719,12 @@
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserIds.has(u.id) || (protectedAdmin && u.role === 'admin')}
-                        data-tip={protectedAdmin ? '种子超管或当前登录账号不可降级' : undefined}
+                        disabled={busyUserIds.has(u.id) || !isActorSeedAdmin || (protectedAdmin && u.role === 'admin')}
+                        data-tip={!isActorSeedAdmin
+                          ? '仅种子超管可变更管理员角色（协管员权限不可传递）'
+                          : protectedAdmin && u.role === 'admin'
+                            ? '种子超管或当前登录账号不可降级'
+                            : undefined}
                         data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminSetUserRole(u)}
@@ -707,7 +735,12 @@
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserIds.has(u.id)}
+                        disabled={busyUserIds.has(u.id) || cannotManageAdminTarget}
+                        data-tip={cannotManageAdminTarget
+                          ? '仅种子超管可重置种子超管或其他管理员的 UUID'
+                          : undefined}
+                        data-tip-pos={rowTipPos}
+                        data-tip-align="right"
                         onclick={() => void handleAdminResetUserUUID(u)}
                         class="btn-secondary px-2 py-1 text-[11px]"
                         style="color: var(--warn); border-color: var(--warn-border); background-color: var(--warn-soft)"
@@ -716,7 +749,12 @@
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserIds.has(u.id)}
+                        disabled={busyUserIds.has(u.id) || cannotManageAdminTarget}
+                        data-tip={cannotManageAdminTarget
+                          ? '仅种子超管可重置种子超管或其他管理员的订阅 Token'
+                          : undefined}
+                        data-tip-pos={rowTipPos}
+                        data-tip-align="right"
                         onclick={() => void handleAdminResetUserSubToken(u)}
                         class="btn-secondary px-2 py-1 text-[11px]"
                       >

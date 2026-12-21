@@ -830,7 +830,37 @@ func TestSecurityHardeningSuite(t *testing.T) {
 		t.Fatalf("toggle response leaked sub_token: %s", rec.Body.String())
 	}
 
-	// 3. Non-seed co-admin must get 403 when mutating seed admin's UUID, sub_token, or inbounds.
+	// Bootstrap a regular user and a second co-admin to verify co-admin RBAC boundaries.
+	for _, em := range []string{"member@example.com", "co2@example.com"} {
+		uReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		uReq.Header.Set("X-Dev-User-Email", em)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, uReq)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bootstrap %s: %d", em, rec.Code)
+		}
+	}
+	member, err := st.GetUserByEmail(ctx, "member@example.com")
+	if err != nil {
+		t.Fatalf("get member: %v", err)
+	}
+	co2, err := st.GetUserByEmail(ctx, "co2@example.com")
+	if err != nil {
+		t.Fatalf("get co2: %v", err)
+	}
+	// Seed admin promotes co2 to admin as well.
+	roleReq2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", co2.ID), strings.NewReader(`{"role":"admin"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, roleReq2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote co2: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Non-seed co-admin must get 403 when:
+	//    - mutating seed admin's or peer co-admin's UUID, sub_token, or inbounds
+	//    - promoting any regular user to admin (no privilege contagion) or changing any role (including unknown IDs -> fail-fast 403)
+	//    - deleting any user account (regular user, peer co-admin, seed admin, or unknown IDs -> fail-fast 403)
+	//    - disabling or re-enabling a peer co-admin
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -839,6 +869,17 @@ func TestSecurityHardeningSuite(t *testing.T) {
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-uuid", boss.ID), ""},
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-sub-token", boss.ID), ""},
 		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", boss.ID), `{"inbound_ids":[]}`},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-uuid", co2.ID), ""},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-sub-token", co2.ID), ""},
+		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", co2.ID), `{"inbound_ids":[]}`},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", member.ID), `{"role":"admin"}`},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", co2.ID), `{"role":"user"}`},
+		{http.MethodPost, "/api/admin/users/999999/role", `{"role":"admin"}`},
+		{http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", member.ID), ""},
+		{http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", co2.ID), ""},
+		{http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", boss.ID), ""},
+		{http.MethodDelete, "/api/admin/users/999999", ""},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/toggle", co2.ID), `{"enabled":false}`},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("X-Dev-User-Email", "co@example.com")
@@ -847,6 +888,49 @@ func TestSecurityHardeningSuite(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("co-admin %s %s expected 403, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+
+	// 3a. Seed admin disables co2; co-admin must NOT be able to re-enable a disabled peer admin.
+	disableCo2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/users/%d/toggle", co2.ID), strings.NewReader(`{"enabled":false}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, disableCo2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed admin disable co2 expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	reenableCo2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/users/%d/toggle", co2.ID), strings.NewReader(`{"enabled":true}`))
+	reenableCo2.Header.Set("X-Dev-User-Email", "co@example.com")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reenableCo2)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("co-admin re-enable disabled peer admin expected 403, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3b. Co-admin CAN still manage regular users' enabled state, UUID, and sub_token.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/toggle", member.ID), `{"enabled":false}`},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/toggle", member.ID), `{"enabled":true}`},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-uuid", member.ID), ""},
+		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-sub-token", member.ID), ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("X-Dev-User-Email", "co@example.com")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("co-admin regular user op %s %s expected 200, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3c. Seed admin CAN delete a regular user account.
+	delMemberReq := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", member.ID), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, delMemberReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed admin delete member expected 200, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 4. /healthz rejects non-loopback and proxied requests with opaque 404, allows direct loopback.

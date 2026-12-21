@@ -236,6 +236,13 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) isProtectedFromCoAdmin(actor, target db.User) bool {
+	if s.cfg.IsSeedAdmin(actor.Email) {
+		return false
+	}
+	return s.cfg.IsSeedAdmin(target.Email) || (target.Role == "admin" && target.ID != actor.ID)
+}
+
 func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
 	targetID, err := parsePathID(r)
@@ -269,6 +276,10 @@ func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "不可禁用当前登录管理员账号")
 		return
 	}
+	if target.Role == "admin" && !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可启用或禁用管理员账号")
+		return
+	}
 
 	updated, err := s.store.SetUserEnabled(r.Context(), targetID, req.Enabled)
 	if err != nil {
@@ -297,6 +308,10 @@ func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可删除用户账号")
+		return
+	}
 	targetID, err := parsePathID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的用户 ID")
@@ -353,6 +368,10 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminSetUserRole(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可变更用户管理员角色（协管员权限不可传递）")
+		return
+	}
 	targetID, err := parsePathID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的用户 ID")
@@ -419,8 +438,8 @@ func (s *Server) handleAdminResetUserUUID(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	if s.cfg.IsSeedAdmin(target.Email) && !s.cfg.IsSeedAdmin(actor.Email) {
-		writeError(w, http.StatusForbidden, "仅种子超管可重置种子超管的 UUID")
+	if s.isProtectedFromCoAdmin(actor, target) {
+		writeError(w, http.StatusForbidden, "仅种子超管可重置种子超管或其他管理员的 UUID")
 		return
 	}
 	updated, err := s.store.UpdateUserUUID(r.Context(), targetID, crypto.GenerateUUID(), false)
@@ -462,8 +481,8 @@ func (s *Server) handleAdminResetUserSubToken(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	if s.cfg.IsSeedAdmin(target.Email) && !s.cfg.IsSeedAdmin(actor.Email) {
-		writeError(w, http.StatusForbidden, "仅种子超管可重置种子超管的订阅 Token")
+	if s.isProtectedFromCoAdmin(actor, target) {
+		writeError(w, http.StatusForbidden, "仅种子超管可重置种子超管或其他管理员的订阅 Token")
 		return
 	}
 	newTok, err := crypto.GenerateSubToken()
@@ -509,8 +528,8 @@ func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	if s.cfg.IsSeedAdmin(target.Email) && !s.cfg.IsSeedAdmin(actor.Email) {
-		writeError(w, http.StatusForbidden, "仅种子超管可修改种子超管的 Inbound 绑定")
+	if s.isProtectedFromCoAdmin(actor, target) {
+		writeError(w, http.StatusForbidden, "仅种子超管可修改种子超管或其他管理员的 Inbound 绑定")
 		return
 	}
 

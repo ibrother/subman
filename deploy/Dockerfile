@@ -1,4 +1,4 @@
-# Stage 1: Build embedded React frontend
+# Stage 1: Build embedded Svelte 5 frontend
 FROM node:22-alpine AS web-builder
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./

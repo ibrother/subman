@@ -152,9 +152,11 @@
     bindingGen = true
     try {
       // ONLY the public key (age1pq1...) is sent to the server.
-      await api.addMyKey(genLabel.trim() || guessDeviceLabel(), generated.publicKey)
+      const created = await api.addMyKey(genLabel.trim() || guessDeviceLabel(), generated.publicKey)
+      sessionStore.patchMe((m) => {
+        m.public_keys.push(created)
+      })
       toastStore.show('公钥已绑定！请确认你已复制或下载私钥后再清除本页私钥显示', 'ok')
-      await sessionStore.refreshMe()
     } catch (err) {
       sessionStore.handleMutationError(err, '绑定公钥失败')
     } finally {
@@ -185,11 +187,13 @@
     if (!canSubmit) return
     submitting = true
     try {
-      await api.addMyKey(label.trim() || '我的设备', trimmed)
+      const created = await api.addMyKey(label.trim() || '我的设备', trimmed)
       label = ''
       pubKey = ''
+      sessionStore.patchMe((m) => {
+        m.public_keys.push(created)
+      })
       toastStore.show('后量子公钥已绑定，订阅将自动加密给该设备', 'ok')
-      await sessionStore.refreshMe()
     } catch (err) {
       sessionStore.handleMutationError(err, '添加公钥失败')
     } finally {
@@ -213,8 +217,10 @@
     deletingKeyIds.add(id)
     try {
       await api.deleteMyKey(id)
+      sessionStore.patchMe((m) => {
+        m.public_keys = m.public_keys.filter((k) => k.id !== id)
+      })
       toastStore.show('已移除设备公钥', 'ok')
-      await sessionStore.refreshMe()
     } catch (err) {
       sessionStore.handleMutationError(err, '删除失败')
     } finally {

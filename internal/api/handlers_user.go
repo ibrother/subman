@@ -146,10 +146,15 @@ func (s *Server) handleResetMyUUID(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AddAuditLog(r.Context(), &user.ID, "uuid_reset", user.Email, "self-service")
 	s.events.publishAdminAndUser(user.ID, "uuid_reset", user.Email)
 
+	cooldownRem := 0
+	if s.cfg.UUIDResetCooldown > 0 {
+		cooldownRem = int(math.Ceil(s.cfg.UUIDResetCooldown.Seconds()))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"xray_uuid":     updated.XrayUUID,
-		"uuid_reset_at": updated.UUIDResetAt,
-		"sync_warning":  syncWarning,
+		"xray_uuid":                         updated.XrayUUID,
+		"uuid_reset_at":                     updated.UUIDResetAt,
+		"uuid_reset_cooldown_remaining_sec": cooldownRem,
+		"sync_warning":                      syncWarning,
 	})
 }
 

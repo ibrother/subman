@@ -126,6 +126,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	tzOffset := parseTZOffsetMinutes(r)
 	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
 	refreshXray := r.URL.Query().Get("refresh_xray") != "0"
+	includePresets := r.URL.Query().Get("include_presets") != "0"
 
 	var discoveryErrs []string
 	var serverRuntime map[int64]xray.ServerRuntimeInfo
@@ -219,7 +220,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"servers":               servers,
 		"server_inbounds":       serverInbounds,
 		"discovery_errors":      discoveryErrs,
@@ -232,8 +233,11 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"tz_offset_minutes":     tzOffset,
 		"inbound_traffic":       inboundTraffic,
 		"audit_logs":            auditLogs,
-		"node_presets":          defaultNodePresets,
-	})
+	}
+	if includePresets {
+		payload["node_presets"] = defaultNodePresets
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) isProtectedFromCoAdmin(actor, target db.User) bool {

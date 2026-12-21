@@ -1313,3 +1313,38 @@ func TestSSESubscribePostAuthTOCTOU(t *testing.T) {
 		t.Fatalf("expected 403 when disabled before subscribeUser, got %d %s", userRec.Code, userRec.Body.String())
 	}
 }
+
+func TestOverviewIncludePresetsAndResetUUIDCooldownPayload(t *testing.T) {
+	srv, _ := setupTestAPI(t)
+	h := srv.Handler()
+
+	// Default overview includes node_presets; include_presets=0 omits them to save bandwidth on repeat refreshes.
+	fullRec := httptest.NewRecorder()
+	h.ServeHTTP(fullRec, httptest.NewRequest(http.MethodGet, "/api/admin/overview?refresh_xray=0", nil))
+	if fullRec.Code != http.StatusOK || !strings.Contains(fullRec.Body.String(), `"node_presets":[`) {
+		t.Fatalf("expected node_presets in default overview, code=%d body=%s", fullRec.Code, fullRec.Body.String())
+	}
+
+	slimRec := httptest.NewRecorder()
+	h.ServeHTTP(slimRec, httptest.NewRequest(http.MethodGet, "/api/admin/overview?refresh_xray=0&include_presets=0", nil))
+	if slimRec.Code != http.StatusOK || strings.Contains(slimRec.Body.String(), `"node_presets"`) {
+		t.Fatalf("expected node_presets omitted when include_presets=0, code=%d body=%s", slimRec.Code, slimRec.Body.String())
+	}
+
+	// POST /api/me/uuid/reset returns uuid_reset_cooldown_remaining_sec for 0-RTT client-side patching.
+	resetRec := httptest.NewRecorder()
+	h.ServeHTTP(resetRec, httptest.NewRequest(http.MethodPost, "/api/me/uuid/reset", nil))
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/me/uuid/reset failed: %d %s", resetRec.Code, resetRec.Body.String())
+	}
+	var resetResp struct {
+		XrayUUID                      string `json:"xray_uuid"`
+		UUIDResetCooldownRemainingSec int    `json:"uuid_reset_cooldown_remaining_sec"`
+	}
+	if err := json.Unmarshal(resetRec.Body.Bytes(), &resetResp); err != nil {
+		t.Fatalf("unmarshal reset response: %v", err)
+	}
+	if resetResp.XrayUUID == "" || resetResp.UUIDResetCooldownRemainingSec <= 0 {
+		t.Fatalf("expected non-empty xray_uuid and positive cooldown remaining, got %+v", resetResp)
+	}
+}

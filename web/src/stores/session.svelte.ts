@@ -55,6 +55,7 @@ class SessionStore {
   private refreshTimer: number | null = null
   private refreshRelease: (() => void) | null = null
   private echoSuppressUntil = 0
+  private mutationSeq = 0
   private lastAuthRecoverAt = 0
   private backoffTimer: number | null = null
   private backoffAttempt = 0
@@ -149,26 +150,33 @@ class SessionStore {
       let shouldRefetch = false
       let nextFromSSE = true
       let nextSkipAutoConnect = skipAutoConnect
+      const mutSeq = this.mutationSeq
       try {
         const data = await api.getMe()
-        if (!fromSSE) {
-          this.echoSuppressUntil = Date.now() + 800
-        }
-        const prevRole = this.me?.user.role
-        this.me = data
-        this.loadError = null
-        this.sessionExpired = false
-        if (prevRole === 'admin' && data.user.role !== 'admin') {
-          this.adminHooks?.reset()
-        }
-        if (!skipAutoConnect && this.streamRunning && !this.adminOwnsStream && !this.es) {
-          if (document.hidden) {
-            this.userStreamState = 'paused'
-          } else {
-            this.connectUserEventSource()
+        if (mutSeq !== this.mutationSeq) {
+          this.needsRefetch = true
+          this.needsNonSSE = true
+          ok = true
+        } else {
+          if (!fromSSE) {
+            this.echoSuppressUntil = Date.now() + 800
           }
+          const prevRole = this.me?.user.role
+          this.me = data
+          this.loadError = null
+          this.sessionExpired = false
+          if (prevRole === 'admin' && data.user.role !== 'admin') {
+            this.adminHooks?.reset()
+          }
+          if (!skipAutoConnect && this.streamRunning && !this.adminOwnsStream && !this.es) {
+            if (document.hidden) {
+              this.userStreamState = 'paused'
+            } else {
+              this.connectUserEventSource()
+            }
+          }
+          ok = true
         }
-        ok = true
       } catch (e) {
         if (isAuthExpiredError(e)) {
           stopRefetch = true
@@ -215,8 +223,29 @@ class SessionStore {
     return task
   }
 
-  refreshMe = async () => {
-    await this.loadMe(false)
+  suppressNextEcho() {
+    this.echoSuppressUntil = Date.now() + 800
+  }
+
+  // Mutates deep reactive $state in-place from a 200 write response so UI settles in 0ms
+  // without paying an extra full /api/me roundtrip on high-latency CDNs.
+  patchMe(updater: (me: MeResponse) => void) {
+    if (!this.me) return
+    this.mutationSeq += 1
+    if (this.refreshTimer !== null) {
+      window.clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+    if (this.refreshRelease) {
+      this.refreshRelease()
+      this.refreshRelease = null
+    }
+    updater(this.me)
+    this.suppressNextEcho()
+    if (this.inFlight) {
+      this.needsRefetch = true
+      this.needsNonSSE = true
+    }
   }
 
   scheduleMeRefresh = (fromSSEFrame = false) => {
@@ -224,9 +253,9 @@ class SessionStore {
       if (fromSSEFrame) this.triggerPulse()
       return
     }
-    if (this.echoSuppressUntil > Date.now()) {
+    if (fromSSEFrame && this.echoSuppressUntil > Date.now()) {
       this.echoSuppressUntil = 0
-      if (fromSSEFrame) this.triggerPulse()
+      this.triggerPulse()
       return
     }
     const release = fromSSEFrame ? this.beginSync() : null
@@ -234,7 +263,7 @@ class SessionStore {
     this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = null
       this.refreshRelease = null
-      void this.loadMe(true).finally(() => {
+      void this.loadMe(fromSSEFrame).finally(() => {
         release?.()
       })
     }, 250)

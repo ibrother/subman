@@ -2,10 +2,12 @@ import {
   adminApi,
   type AdminNode,
   type AdminOverviewResponse,
+  type NodePreset,
   type OnlineSnapshot,
   type OnlineUser,
   type ServerInbound,
   type ServerInfo,
+  type UserAdminView,
 } from '../api/admin'
 import { isAuthExpiredError, isForbiddenError } from '../api/client'
 import type { LiveStatus } from '../utils/favicon'
@@ -68,6 +70,8 @@ class AdminStore {
   private errorCount = 0
   private listenersBound = false
   private resetGen = 0
+  private mutationSeq = 0
+  private cachedNodePresets: NodePreset[] = []
 
   activate() {
     if (!sessionStore.isAdmin) return
@@ -147,15 +151,33 @@ class AdminStore {
     }
   }
 
+  // Coalesced non-blocking background sync after local in-place mutations to refresh
+  // secondary aggregates (audit_logs, bound counts, discovered inbounds) without blocking buttons.
+  scheduleBackgroundRefresh = () => {
+    if (!this.activated) return
+    if (this.inFlight) {
+      this.needsRefetch = true
+      this.needsNonSSE = true
+      return
+    }
+    if (this.refreshTimer !== null) return
+    this.refreshTimer = window.setTimeout(() => {
+      this.refreshTimer = null
+      if (this.activated) {
+        void this.loadOverview({ fromSSE: false })
+      }
+    }, 250)
+  }
+
   private scheduleOverviewRefresh(fromSSEFrame = false) {
     if (!this.activated) return
     if (this.refreshTimer !== null) {
       if (fromSSEFrame) sessionStore.triggerPulse()
       return
     }
-    if (this.echoSuppressUntil > Date.now()) {
+    if (fromSSEFrame && this.echoSuppressUntil > Date.now()) {
       this.echoSuppressUntil = 0
-      if (fromSSEFrame) sessionStore.triggerPulse()
+      sessionStore.triggerPulse()
       return
     }
     const release = fromSSEFrame ? sessionStore.beginSync() : null
@@ -164,7 +186,7 @@ class AdminStore {
       this.refreshTimer = null
       this.refreshRelease = null
       if (this.activated) {
-        void this.loadOverview({ fromSSE: true }).finally(() => {
+        void this.loadOverview({ fromSSE: fromSSEFrame }).finally(() => {
           release?.()
         })
       } else {
@@ -367,18 +389,33 @@ class AdminStore {
     }
 
     const gen = this.resetGen
+    const mutSeq = this.mutationSeq
     let task: Promise<void> | null = null
     task = (async () => {
       let stopRefetch = false
       let shouldRefetch = false
       let nextFromSSE = true
       try {
-        const res = await adminApi.getAdminOverview()
+        const includePresets = this.cachedNodePresets.length === 0
+        const res = await adminApi.getAdminOverview(includePresets)
         if (!this.activated || gen !== this.resetGen) return
+        if (res.node_presets && res.node_presets.length > 0) {
+          this.cachedNodePresets = res.node_presets
+        }
+        if (mutSeq !== this.mutationSeq) {
+          this.needsRefetch = true
+          this.needsNonSSE = true
+          return
+        }
+        const normalized: AdminOverviewResponse = {
+          ...res,
+          node_presets:
+            res.node_presets && res.node_presets.length > 0 ? res.node_presets : this.cachedNodePresets,
+        }
         if (!opts?.fromSSE) {
           this.echoSuppressUntil = Date.now() + 800
         }
-        this.data = res
+        this.data = normalized
         this.loadError = null
       } catch (e) {
         if (!this.activated || gen !== this.resetGen) return
@@ -463,19 +500,127 @@ class AdminStore {
     }
   }
 
+  patchUser = (id: number, patch: Partial<UserAdminView>) => {
+    this.mutationSeq += 1
+    const user = this.data?.users.find((u) => u.id === id)
+    if (user) {
+      Object.assign(user, patch)
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  removeUser = (id: number) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      this.data.users = this.data.users.filter((u) => u.id !== id)
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  upsertNode = (node: AdminNode) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      const idx = this.data.nodes.findIndex((n) => n.id === node.id)
+      if (idx >= 0) {
+        this.data.nodes[idx] = node
+      } else {
+        this.data.nodes.push(node)
+      }
+      this.data.nodes.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  removeNode = (id: number) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      this.data.nodes = this.data.nodes.filter((n) => n.id !== id)
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  upsertServer = (sv: ServerInfo) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      const idx = this.data.servers.findIndex((s) => s.id === sv.id)
+      if (idx >= 0) {
+        this.data.servers[idx] = sv
+      } else {
+        this.data.servers.push(sv)
+      }
+      for (const ib of this.data.server_inbounds) {
+        if (ib.server_id === sv.id) {
+          ib.server_name = sv.name
+          ib.server_enabled = sv.enabled
+        }
+      }
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  removeServer = (id: number) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      const removedInboundIds = new Set(
+        this.data.server_inbounds.filter((ib) => ib.server_id === id).map((ib) => ib.id),
+      )
+      this.data.servers = this.data.servers.filter((s) => s.id !== id)
+      this.data.server_inbounds = this.data.server_inbounds.filter((ib) => ib.server_id !== id)
+      if (removedInboundIds.size > 0) {
+        for (const n of this.data.nodes) {
+          if (n.inbound_ids?.some((ibId) => removedInboundIds.has(ibId))) {
+            n.enabled = false
+            n.inbound_ids = n.inbound_ids.filter((ibId) => !removedInboundIds.has(ibId))
+          }
+        }
+      }
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  upsertInbound = (ib: ServerInbound) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      const idx = this.data.server_inbounds.findIndex((item) => item.id === ib.id)
+      if (idx >= 0) {
+        this.data.server_inbounds[idx] = ib
+      } else {
+        this.data.server_inbounds.push(ib)
+      }
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  removeInbound = (id: number) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      this.data.server_inbounds = this.data.server_inbounds.filter((ib) => ib.id !== id)
+      for (const n of this.data.nodes) {
+        if (n.inbound_ids?.includes(id)) {
+          n.enabled = false
+          n.inbound_ids = n.inbound_ids.filter((ibId) => ibId !== id)
+        }
+      }
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
   patchNodes = (updater: (prev: AdminNode[]) => AdminNode[]) => {
+    this.mutationSeq += 1
     if (this.data) {
       this.data = { ...this.data, nodes: updater(this.data.nodes) }
     }
   }
 
   patchServers = (updater: (prev: ServerInfo[]) => ServerInfo[]) => {
+    this.mutationSeq += 1
     if (this.data) {
       this.data = { ...this.data, servers: updater(this.data.servers) }
     }
   }
 
   patchInbounds = (updater: (prev: ServerInbound[]) => ServerInbound[]) => {
+    this.mutationSeq += 1
     if (this.data) {
       this.data = { ...this.data, server_inbounds: updater(this.data.server_inbounds) }
     }
@@ -489,6 +634,7 @@ class AdminStore {
 
   reset() {
     this.resetGen += 1
+    this.mutationSeq += 1
     this.activated = false
     this.data = null
     this.online = null
@@ -499,6 +645,7 @@ class AdminStore {
     this.inFlight = null
     this.needsRefetch = false
     this.needsNonSSE = false
+    this.cachedNodePresets = []
     this.closeStream()
     this.unbindGlobalListeners()
     sessionStore.setAdminStreamOwnership(false)

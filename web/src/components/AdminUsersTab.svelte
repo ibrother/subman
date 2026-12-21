@@ -120,14 +120,15 @@
 
   async function handleAdminToggleUser(u: UserAdminView) {
     if (busyUserIds.has(u.id)) return
+    const wasEnabled = u.enabled
     busyUserIds.add(u.id)
     try {
-      const res = await adminApi.toggleUser(u.id, !u.enabled)
+      const res = await adminApi.toggleUser(u.id, !wasEnabled)
+      adminStore.patchUser(u.id, { enabled: res.user?.enabled ?? !wasEnabled })
       toastStore.show(
-        res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`,
+        res.sync_warning || `已${wasEnabled ? '禁用并踢出' : '启用'} ${u.email}`,
         res.sync_warning ? 'warn' : 'ok',
       )
-      await adminStore.loadOverview()
     } catch (e) {
       sessionStore.handleMutationError(e, '操作失败', { checkForbidden: true })
     } finally {
@@ -140,9 +141,9 @@
     const nextRole = u.role === 'admin' ? 'user' : 'admin'
     busyUserIds.add(u.id)
     try {
-      await adminApi.setUserRole(u.id, nextRole)
+      const res = await adminApi.setUserRole(u.id, nextRole)
+      adminStore.patchUser(u.id, { role: res.user?.role ?? nextRole })
       toastStore.show(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
-      await adminStore.loadOverview()
     } catch (e) {
       sessionStore.handleMutationError(e, '操作失败', { checkForbidden: true })
     } finally {
@@ -167,8 +168,8 @@
     busyUserIds.add(u.id)
     try {
       const res = await adminApi.deleteUser(u.id)
+      adminStore.removeUser(u.id)
       toastStore.show(res.sync_warning || `已删除用户 ${u.email}`, res.sync_warning ? 'warn' : 'ok')
-      await adminStore.loadOverview()
     } catch (e) {
       sessionStore.handleMutationError(e, '删除用户失败', { checkForbidden: true })
     } finally {
@@ -188,11 +189,14 @@
     busyUserIds.add(u.id)
     try {
       const res = await adminApi.adminResetUserUUID(u.id)
+      adminStore.patchUser(u.id, { xray_uuid: res.xray_uuid })
+      if (u.id === currentUserId) {
+        sessionStore.scheduleMeRefresh(false)
+      }
       toastStore.show(
         res.sync_warning || `已重置 ${u.email} 的 UUID`,
         res.sync_warning ? 'warn' : 'ok',
       )
-      await adminStore.loadOverview()
     } catch (e) {
       sessionStore.handleMutationError(e, '重置失败', { checkForbidden: true })
     } finally {
@@ -212,8 +216,11 @@
     busyUserIds.add(u.id)
     try {
       await adminApi.adminResetUserSubToken(u.id)
+      adminStore.scheduleBackgroundRefresh()
+      if (u.id === currentUserId) {
+        sessionStore.scheduleMeRefresh(false)
+      }
       toastStore.show(`已重置 ${u.email} 的订阅 Token`, 'ok')
-      await adminStore.loadOverview()
     } catch (e) {
       sessionStore.handleMutationError(e, '重置失败', { checkForbidden: true })
     } finally {
@@ -248,6 +255,13 @@
     savingUserInbounds = true
     try {
       const res = await adminApi.setUserInbounds(targetUser.id, managingUserInbounds)
+      adminStore.patchUser(targetUser.id, {
+        inbound_ids: res.inbound_ids,
+        accessible_node_count: res.accessible_node_count,
+      })
+      if (targetUser.id === currentUserId) {
+        sessionStore.scheduleMeRefresh(false)
+      }
       if (res.sync_warning) {
         toastStore.show(res.sync_warning, 'warn')
       } else {
@@ -257,7 +271,6 @@
         )
       }
       closeUserInboundsModal()
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '保存用户 Inbound 绑定失败', { checkForbidden: true })
     } finally {

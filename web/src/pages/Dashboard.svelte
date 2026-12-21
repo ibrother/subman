@@ -67,12 +67,19 @@
     resettingUUID = true
     try {
       const res = await api.resetMyUUID()
+      sessionStore.patchMe((m) => {
+        m.user.xray_uuid = res.xray_uuid
+        m.user.uuid_reset_at = res.uuid_reset_at
+        if (typeof res.uuid_reset_cooldown_remaining_sec === 'number') {
+          m.uuid_reset_cooldown_remaining_sec = res.uuid_reset_cooldown_remaining_sec
+          m._fetchedAtMs = Date.now()
+        }
+      })
       if (res.sync_warning) {
         toastStore.show(res.sync_warning, 'warn')
       } else {
         toastStore.show('UUID 已重置并实时同步到 Xray 服务端，请刷新 Mihomo 订阅', 'ok')
       }
-      await sessionStore.refreshMe()
     } catch (e) {
       sessionStore.handleMutationError(e, '重置失败')
     } finally {
@@ -94,9 +101,12 @@
     if (!ok) return
     resettingToken = true
     try {
-      await api.resetMySubToken()
+      const res = await api.resetMySubToken()
+      sessionStore.patchMe((m) => {
+        m.sub_url = res.sub_url
+        m.provider_snippet = res.provider_snippet
+      })
       toastStore.show('订阅链接已重置，旧链接已失效', 'ok')
-      await sessionStore.refreshMe()
     } catch (e) {
       sessionStore.handleMutationError(e, '重置失败')
     } finally {

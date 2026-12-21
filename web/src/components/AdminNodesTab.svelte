@@ -105,14 +105,15 @@
         inbound_ids: [...nodeForm.inbound_ids],
       }
       if (editingNode) {
-        await adminApi.updateNode(editingNode.id, payload)
+        const updated = await adminApi.updateNode(editingNode.id, payload)
+        adminStore.upsertNode(updated)
         toastStore.show('节点模板已更新', 'ok')
       } else {
-        await adminApi.createNode(payload)
+        const created = await adminApi.createNode(payload)
+        adminStore.upsertNode(created)
         toastStore.show('节点模板已创建', 'ok')
       }
       showNodeForm = false
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '保存节点模板失败', { checkForbidden: true })
     } finally {
@@ -132,8 +133,8 @@
     busyNodeIds.add(n.id)
     try {
       await adminApi.deleteNode(n.id)
+      adminStore.removeNode(n.id)
       toastStore.show('节点模板已删除', 'ok')
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '删除节点模板失败', { checkForbidden: true })
     } finally {
@@ -155,15 +156,15 @@
       prev.map((item) => (item.id === n.id ? { ...item, enabled: nextEnabled } : item)),
     )
     try {
-      await adminApi.updateNode(n.id, {
+      const updated = await adminApi.updateNode(n.id, {
         name: n.name,
         mihomo_yaml_template: n.mihomo_yaml_template,
         sort_order: n.sort_order,
         enabled: nextEnabled,
         inbound_ids: depIds,
       })
+      adminStore.upsertNode(updated)
       toastStore.show(`节点模板「${n.name}」已${nextEnabled ? '启用' : '停用'}`, 'ok')
-      await adminStore.loadOverview()
     } catch (err) {
       adminStore.patchNodes((prev) =>
         prev.map((item) => (item.id === n.id ? { ...item, enabled: n.enabled } : item)),

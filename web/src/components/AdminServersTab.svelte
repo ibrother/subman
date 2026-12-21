@@ -88,13 +88,15 @@
         auto_bind_new_users: serverForm.auto_bind_new_users,
       }
       if (editingServer) {
-        await adminApi.updateServer(editingServer.id, payload)
+        const updated = await adminApi.updateServer(editingServer.id, payload)
+        adminStore.upsertServer(updated)
         toastStore.show(
           payload.enabled ? 'Xray 节点已更新并触发探测同步' : 'Xray 节点已更新',
           'ok',
         )
       } else {
-        await adminApi.createServer(payload)
+        const created = await adminApi.createServer(payload)
+        adminStore.upsertServer(created)
         toastStore.show(
           payload.enabled
             ? 'Xray 节点已新增并自动探测 Inbound'
@@ -103,7 +105,6 @@
         )
       }
       showServerForm = false
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '保存 Xray 节点失败', { checkForbidden: true })
     } finally {
@@ -139,12 +140,13 @@
       ),
     )
     try {
-      await adminApi.updateServer(sv.id, {
+      const updated = await adminApi.updateServer(sv.id, {
         name: sv.name,
         grpc_addr: sv.grpc_addr,
         enabled: nextEnabled,
         auto_bind_new_users: nextAutoBind,
       })
+      adminStore.upsertServer(updated)
       if (field === 'enabled') {
         toastStore.show(
           nextEnabled
@@ -155,7 +157,6 @@
       } else {
         toastStore.show(`已${nextAutoBind ? '开启' : '关闭'}「${sv.name}」的新用户自动绑定`, 'ok')
       }
-      await adminStore.loadOverview()
     } catch (err) {
       adminStore.patchServers((prev) => prev.map((item) => (item.id === sv.id ? sv : item)))
       sessionStore.handleMutationError(err, '更新节点开关失败', { checkForbidden: true })
@@ -181,8 +182,8 @@
     busyServerIds.add(sv.id)
     try {
       await adminApi.deleteServer(sv.id)
+      adminStore.removeServer(sv.id)
       toastStore.show(`已删除 Xray 节点「${sv.name}」`, 'ok')
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '删除 Xray 节点失败', { checkForbidden: true })
     } finally {
@@ -214,6 +215,7 @@
         enabled: nextEnabled,
         auto_bind_new_users: nextAutoBind,
       })
+      adminStore.upsertInbound(res.inbound)
       if (res.sync_result?.error) {
         toastStore.show(`${successMsg}，但 Xray 同步存在告警：${res.sync_result.error}`, 'warn')
       } else {
@@ -222,7 +224,6 @@
       if (patch.flow !== undefined) {
         editingFlowInboundId = null
       }
-      await adminStore.loadOverview()
     } catch (err) {
       adminStore.patchInbounds((prev) => prev.map((item) => (item.id === ib.id ? ib : item)))
       sessionStore.handleMutationError(err, '更新 Inbound 失败', { checkForbidden: true })
@@ -253,6 +254,7 @@
     busyInboundIds.add(ib.id)
     try {
       const res = await adminApi.bindAllUsersToInbound(ib.id)
+      adminStore.upsertInbound(res.inbound)
       if (res.sync_result?.error) {
         toastStore.show(
           `已新增绑定 ${res.added_bindings} 人，但 Xray 同步存在告警：${res.sync_result.error}`,
@@ -261,7 +263,6 @@
       } else {
         toastStore.show(`已为 ${ib.inbound_tag} 批量新增绑定 ${res.added_bindings} 名用户`, 'ok')
       }
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '批量绑定失败', { checkForbidden: true })
     } finally {
@@ -286,8 +287,8 @@
     busyInboundIds.add(ib.id)
     try {
       await adminApi.deleteInbound(ib.id)
+      adminStore.removeInbound(ib.id)
       toastStore.show(`已删除 Inbound 记录 ${ib.inbound_tag}`, 'ok')
-      await adminStore.loadOverview()
     } catch (err) {
       sessionStore.handleMutationError(err, '删除 Inbound 记录失败', { checkForbidden: true })
     } finally {

@@ -206,7 +206,12 @@ export const api = {
     return { ...data, _fetchedAtMs: Date.now() }
   },
   resetMyUUID: () =>
-    request<{ xray_uuid: string; uuid_reset_at: string; sync_warning?: string }>('/api/me/uuid/reset', {
+    request<{
+      xray_uuid: string
+      uuid_reset_at: string
+      uuid_reset_cooldown_remaining_sec?: number
+      sync_warning?: string
+    }>('/api/me/uuid/reset', {
       method: 'POST',
     }),
   resetMySubToken: () =>

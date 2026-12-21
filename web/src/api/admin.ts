@@ -127,6 +127,10 @@ export interface AdminOverviewResponse {
   node_presets: NodePreset[]
 }
 
+export type AdminOverviewWireResponse = Omit<AdminOverviewResponse, 'node_presets'> & {
+  node_presets?: NodePreset[]
+}
+
 export interface OnlineIP {
   ip: string
   server_id: number
@@ -150,22 +154,25 @@ export interface OnlineSnapshot {
 }
 
 export const adminApi = {
-  getAdminOverview: () =>
-    request<AdminOverviewResponse>(
-      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}&refresh_xray=0`,
+  getAdminOverview: (includePresets = true) =>
+    request<AdminOverviewWireResponse>(
+      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}&refresh_xray=0${includePresets ? '' : '&include_presets=0'}`,
     ),
   getAdminOnline: () => request<OnlineSnapshot>('/api/admin/online'),
   toggleUser: (id: number, enabled: boolean) =>
-    request<{ sync_warning?: string }>(`/api/admin/users/${id}/toggle`, {
-      method: 'POST',
-      body: JSON.stringify({ enabled }),
-    }),
+    request<{ user?: { id: number; enabled: boolean }; sync_warning?: string }>(
+      `/api/admin/users/${id}/toggle`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      },
+    ),
   deleteUser: (id: number) =>
     request<{ deleted: boolean; sync_warning?: string }>(`/api/admin/users/${id}`, {
       method: 'DELETE',
     }),
   setUserRole: (id: number, role: 'user' | 'admin') =>
-    request(`/api/admin/users/${id}/role`, {
+    request<{ user?: { id: number; role: 'user' | 'admin' } }>(`/api/admin/users/${id}/role`, {
       method: 'POST',
       body: JSON.stringify({ role }),
     }),

@@ -1188,3 +1188,44 @@ func TestJSONV2StrictDecodeAndEmptyCollections(t *testing.T) {
 		}
 	}
 }
+
+func TestSSESubscribePostAuthTOCTOU(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	ctx := t.Context()
+
+	// Provision a co-admin user, then disable/demote them in DB AFTER constructing a stale context
+	// (simulating the race between requireUser/requireAdmin middleware and subscribeUser/subscribeAdmin).
+	u, _, err := st.GetOrProvisionUser(ctx, "race@example.com", false, "11111111-2222-4333-8444-555555555555", "racetoken1234567890abcdef")
+	if err != nil {
+		t.Fatalf("provision user: %v", err)
+	}
+	u, err = st.SetUserRole(ctx, u.ID, "admin")
+	if err != nil {
+		t.Fatalf("promote user: %v", err)
+	}
+
+	// Demote in DB while request still carries stale role="admin" in context -> handleAdminOnlineStream must return 403 and leak 0 subs.
+	if _, err := st.SetUserRole(ctx, u.ID, "user"); err != nil {
+		t.Fatalf("demote user: %v", err)
+	}
+	adminCtx := context.WithValue(ctx, ctxUserKey, u)
+	adminRec := httptest.NewRecorder()
+	srv.handleAdminOnlineStream(adminRec, httptest.NewRequest(http.MethodGet, "/api/admin/online/stream", nil).WithContext(adminCtx))
+	if adminRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when demoted before subscribeAdmin, got %d %s", adminRec.Code, adminRec.Body.String())
+	}
+	if srv.events.adminSubscriberCount() != 0 {
+		t.Fatalf("expected 0 leaked admin subscribers, got %d", srv.events.adminSubscriberCount())
+	}
+
+	// Disable in DB while request still carries stale enabled=true -> handleUserStream must return 403 and leak 0 subs.
+	if _, err := st.SetUserEnabled(ctx, u.ID, false); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+	userCtx := context.WithValue(ctx, ctxUserKey, u)
+	userRec := httptest.NewRecorder()
+	srv.handleUserStream(userRec, httptest.NewRequest(http.MethodGet, "/api/me/stream", nil).WithContext(userCtx))
+	if userRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when disabled before subscribeUser, got %d %s", userRec.Code, userRec.Body.String())
+	}
+}

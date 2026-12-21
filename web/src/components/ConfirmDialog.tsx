@@ -20,16 +20,24 @@ interface Props {
   onResolve: (confirmed: boolean) => void
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
 export function ConfirmDialog({ options, leaving, onResolve }: Props) {
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
+  const prevFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     if (!options) return
+    prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
       document.body.style.overflow = prevOverflow
+      prevFocusRef.current?.focus?.()
+      prevFocusRef.current = null
     }
   }, [options])
 
@@ -44,6 +52,23 @@ export function ConfirmDialog({ options, leaving, onResolve }: Props) {
       if (e.key === 'Escape') {
         e.preventDefault()
         onResolve(false)
+        return
+      }
+      if (e.key === 'Tab' && panelRef.current) {
+        const focusables = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+        if (focusables.length === 0) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const active = document.activeElement
+        if (e.shiftKey) {
+          if (active === first || !panelRef.current.contains(active)) {
+            e.preventDefault()
+            last.focus()
+          }
+        } else if (active === last || !panelRef.current.contains(active)) {
+          e.preventDefault()
+          first.focus()
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -106,6 +131,7 @@ export function ConfirmDialog({ options, leaving, onResolve }: Props) {
       role="presentation"
     >
       <div
+        ref={panelRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="subman-confirm-title"
@@ -184,6 +210,7 @@ export function ConfirmDialog({ options, leaving, onResolve }: Props) {
           <button
             ref={cancelBtnRef}
             type="button"
+            disabled={leaving}
             onClick={() => onResolve(false)}
             className="btn-secondary w-full px-3.5 py-2 text-xs sm:w-auto sm:py-1.5"
           >
@@ -192,6 +219,7 @@ export function ConfirmDialog({ options, leaving, onResolve }: Props) {
           <button
             ref={confirmBtnRef}
             type="button"
+            disabled={leaving}
             onClick={() => onResolve(true)}
             style={palette.confirmStyle}
             className="w-full rounded-lg px-4 py-2 text-xs font-semibold transition hover:opacity-90 sm:w-auto sm:py-1.5"

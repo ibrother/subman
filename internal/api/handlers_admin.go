@@ -757,7 +757,7 @@ func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if existing.ServerEnabled && existing.PresentInXray {
-		writeError(w, http.StatusBadRequest, "该 Inbound 当前仍在 Xray 中在线，请先将其禁用或在 Xray 配置中移除后再删除记录")
+		writeError(w, http.StatusBadRequest, "该 Inbound 当前仍在 Xray 中在线，请先在 Xray 配置中移除或禁用所属服务器后再删除记录")
 		return
 	}
 	if err := s.store.DeleteServerInbound(r.Context(), inboundID); err != nil {

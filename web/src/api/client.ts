@@ -57,6 +57,7 @@ export interface MeResponse {
   app_commit: string
   app_go_version?: string
   github_url: string
+  _fetchedAtMs?: number
 }
 
 export interface ServerInfo {
@@ -265,7 +266,7 @@ async function parseResponse<T>(res: Response): Promise<T> {
   }
   const contentType = res.headers.get('content-type') || ''
   const text = await res.text()
-  if (contentType.includes('text/html') && !contentType.includes('application/json')) {
+  if (res.status < 500 && contentType.includes('text/html') && !contentType.includes('application/json')) {
     notifyAuthExpired()
     throw new AuthExpiredError()
   }
@@ -316,8 +317,13 @@ interface BrowserTimezone {
   displayLabel: string
 }
 
+let cachedBrowserTz: BrowserTimezone | null = null
+
 export function getBrowserTimezone(): BrowserTimezone {
   const offsetMinutes = -new Date().getTimezoneOffset()
+  if (cachedBrowserTz && cachedBrowserTz.offsetMinutes === offsetMinutes) {
+    return cachedBrowserTz
+  }
   const sign = offsetMinutes >= 0 ? '+' : '-'
   const abs = Math.abs(offsetMinutes)
   const h = Math.floor(abs / 60)
@@ -330,18 +336,18 @@ export function getBrowserTimezone(): BrowserTimezone {
     iana = ''
   }
   const displayLabel = iana && iana !== 'UTC' ? `${iana} · ${offsetLabel}` : offsetLabel
-  return { offsetMinutes, offsetLabel, iana, displayLabel }
+  cachedBrowserTz = { offsetMinutes, offsetLabel, iana, displayLabel }
+  return cachedBrowserTz
 }
 
 export const api = {
   getMe: async (): Promise<MeResponse> => {
     const url = `/api/me?tz_offset=${getBrowserTimezone().offsetMinutes}`
     const prefetched = consumeEarlyMePrefetch(url)
-    if (prefetched) {
-      const res = await prefetched
-      return parseResponse<MeResponse>(res)
-    }
-    return request<MeResponse>(url)
+    const data = prefetched
+      ? await parseResponse<MeResponse>(await prefetched)
+      : await request<MeResponse>(url)
+    return { ...data, _fetchedAtMs: Date.now() }
   },
   resetMyUUID: () =>
     request<{ xray_uuid: string; uuid_reset_at: string; sync_warning?: string }>('/api/me/uuid/reset', {
@@ -492,11 +498,21 @@ export function formatBytes(bytes: number): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`
 }
 
+const zhDateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+})
+
 export function formatDateTime(iso: string | null): string {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString('zh-CN', { hour12: false })
+  return zhDateTimeFormatter.format(d)
 }
 
 export function formatUptime(seconds: number): string {

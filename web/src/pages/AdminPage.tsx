@@ -73,10 +73,14 @@ export function AdminPage({
   const [sseReconnectNonce, setSseReconnectNonce] = useState(0)
 
   const overviewInFlightRef = useRef<Promise<void> | null>(null)
+  const overviewNeedsRefetchRef = useRef(false)
+  const overviewNeedsNonSSERef = useRef(false)
   const overviewRefreshTimerRef = useRef<number | null>(null)
   const overviewRefreshReleaseRef = useRef<(() => void) | null>(null)
   const overviewEchoSuppressUntilRef = useRef<number>(0)
   const lastAuthRecoverAtRef = useRef<number>(0)
+  const sseBackoffTimerRef = useRef<number | null>(null)
+  const sseBackoffAttemptRef = useRef(0)
   const initialLoadedRef = useRef(false)
   const onAuthExpiredRef = useRef(onAuthExpired)
   useEffect(() => {
@@ -97,10 +101,19 @@ export function AdminPage({
         overviewRefreshReleaseRef.current = null
       }
       if (overviewInFlightRef.current) {
-        return overviewInFlightRef.current
+        overviewNeedsRefetchRef.current = true
+        if (!opts?.fromSSE) {
+          overviewNeedsNonSSERef.current = true
+        }
+        return overviewInFlightRef.current.then(() => {
+          if (overviewInFlightRef.current) return overviewInFlightRef.current
+        })
       }
       let task: Promise<void> | null = null
       task = (async () => {
+        let stopRefetch = false
+        let shouldRefetch = false
+        let nextFromSSE = true
         try {
           const res = await api.getAdminOverview()
           if (!opts?.fromSSE) {
@@ -111,6 +124,9 @@ export function AdminPage({
           setData(res)
           setLoadError(null)
         } catch (e) {
+          if (isAuthExpiredError(e) || isForbiddenError(e)) {
+            stopRefetch = true
+          }
           if (isForbiddenError(e)) {
             void onAuthExpiredRef.current?.()
           }
@@ -126,6 +142,15 @@ export function AdminPage({
           if (overviewInFlightRef.current === task) {
             overviewInFlightRef.current = null
           }
+          if (overviewNeedsRefetchRef.current) {
+            shouldRefetch = !stopRefetch
+            nextFromSSE = !overviewNeedsNonSSERef.current
+            overviewNeedsRefetchRef.current = false
+            overviewNeedsNonSSERef.current = false
+          }
+        }
+        if (shouldRefetch) {
+          await loadOverview({ fromSSE: nextFromSSE })
         }
       })()
       overviewInFlightRef.current = task
@@ -177,10 +202,22 @@ export function AdminPage({
   })
   const onAdminSSEAuthExpired = useEffectEvent(async () => {
     const ok = await onAuthExpired?.()
-    if (ok && Date.now() - lastAuthRecoverAtRef.current >= 5000) {
+    if (!ok) return
+    const now = Date.now()
+    if (now - lastAuthRecoverAtRef.current >= 5000) {
+      lastAuthRecoverAtRef.current = now
+      sseBackoffAttemptRef.current = 0
+      setSseReconnectNonce((n) => n + 1)
+      return
+    }
+    if (sseBackoffTimerRef.current !== null) return
+    const delayMs = Math.min(30000, 5000 * Math.pow(2, sseBackoffAttemptRef.current))
+    sseBackoffAttemptRef.current = Math.min(sseBackoffAttemptRef.current + 1, 3)
+    sseBackoffTimerRef.current = window.setTimeout(() => {
+      sseBackoffTimerRef.current = null
       lastAuthRecoverAtRef.current = Date.now()
       setSseReconnectNonce((n) => n + 1)
-    }
+    }, delayMs)
   })
   useEffect(() => {
     if (sessionExpired) {
@@ -245,6 +282,7 @@ export function AdminPage({
 
       source.onopen = () => {
         errorCount = 0
+        sseBackoffAttemptRef.current = 0
         if (!disposed) setStreamState('live')
       }
       source.addEventListener('online', (evt) => {
@@ -310,6 +348,7 @@ export function AdminPage({
         setStreamState('paused')
       } else {
         scheduleOverviewRefresh(false)
+        onAdminSSERefreshUser()
         connectStream()
       }
     }
@@ -346,6 +385,10 @@ export function AdminPage({
       if (overviewRefreshReleaseRef.current) {
         overviewRefreshReleaseRef.current()
         overviewRefreshReleaseRef.current = null
+      }
+      if (sseBackoffTimerRef.current !== null) {
+        window.clearTimeout(sseBackoffTimerRef.current)
+        sseBackoffTimerRef.current = null
       }
       closeStream()
     }

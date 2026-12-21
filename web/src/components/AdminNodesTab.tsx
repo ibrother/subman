@@ -49,7 +49,15 @@ export function AdminNodesTab({
   const [selectedRefPreset, setSelectedRefPreset] = useState<string>('vless-reality-vision')
   const [editingNode, setEditingNode] = useState<AdminNode | null>(null)
   const [showNodeForm, setShowNodeForm] = useState(false)
-  const [busyNodeId, setBusyNodeId] = useState<number | null>(null)
+  const [busyNodeIds, setBusyNodeIds] = useState<Set<number>>(() => new Set())
+  const markNodeBusy = (id: number, busy: boolean) => {
+    setBusyNodeIds((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
   const [savingNode, setSavingNode] = useState(false)
   const [nodeForm, setNodeForm] = useState({
     name: '',
@@ -133,7 +141,7 @@ export function AdminNodesTab({
   }
 
   const handleDeleteNode = async (n: AdminNode) => {
-    if (busyNodeId === n.id) return
+    if (busyNodeIds.has(n.id)) return
     const ok = await onConfirm({
       title: `确认删除节点模板「${n.name}」？`,
       description: '删除后该模板将立即从所有用户的 Mihomo 订阅中移除，且不可恢复。',
@@ -141,7 +149,7 @@ export function AdminNodesTab({
       tone: 'danger',
     })
     if (!ok) return
-    setBusyNodeId(n.id)
+    markNodeBusy(n.id, true)
     try {
       await api.deleteNode(n.id)
       onNotice('节点模板已删除', 'ok')
@@ -149,11 +157,12 @@ export function AdminNodesTab({
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除节点模板失败', 'err')
     } finally {
-      setBusyNodeId(null)
+      markNodeBusy(n.id, false)
     }
   }
 
   const handleToggleNodeEnabled = async (n: AdminNode) => {
+    if (busyNodeIds.has(n.id)) return
     const depIds = n.inbound_ids ?? []
     if (depIds.length === 0) {
       onNotice(`模板「${n.name}」尚未绑定依赖 Inbound，请先勾选至少 1 个 Inbound 后保存`, 'warn')
@@ -161,7 +170,7 @@ export function AdminNodesTab({
       return
     }
     const nextEnabled = !n.enabled
-    setBusyNodeId(n.id)
+    markNodeBusy(n.id, true)
     onPatchNodes((prev) => prev.map((item) => (item.id === n.id ? { ...item, enabled: nextEnabled } : item)))
     try {
       await api.updateNode(n.id, {
@@ -177,7 +186,7 @@ export function AdminNodesTab({
       onPatchNodes((prev) => prev.map((item) => (item.id === n.id ? { ...item, enabled: n.enabled } : item)))
       onNotice(err instanceof Error ? err.message : '切换模板状态失败', 'err')
     } finally {
-      setBusyNodeId(null)
+      markNodeBusy(n.id, false)
     }
   }
 
@@ -378,6 +387,10 @@ export function AdminNodesTab({
                   rows={13}
                   value={nodeForm.mihomo_yaml_template}
                   onChange={(e) => setNodeForm({ ...nodeForm, mihomo_yaml_template: e.target.value })}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   className="panel-input w-full p-3 font-mono text-base leading-relaxed sm:text-xs"
                 />
               </div>
@@ -434,7 +447,7 @@ export function AdminNodesTab({
                           label={n.enabled ? '已启用' : '已停用'}
                           tone="ok"
                           dashedInactive={depIds.length === 0}
-                          disabled={busyNodeId === n.id}
+                          disabled={busyNodeIds.has(n.id)}
                           onClick={() => void handleToggleNodeEnabled(n)}
                         />
                       </div>
@@ -479,7 +492,7 @@ export function AdminNodesTab({
                         </button>
                         <button
                           type="button"
-                          disabled={busyNodeId === n.id}
+                          disabled={busyNodeIds.has(n.id)}
                           onClick={() => void handleDeleteNode(n)}
                           className="btn-danger inline-flex flex-1 items-center justify-center gap-1 py-1.5 text-xs"
                         >
@@ -560,7 +573,7 @@ export function AdminNodesTab({
                               label={n.enabled ? '已启用' : '已停用'}
                               tone="ok"
                               dashedInactive={depIds.length === 0}
-                              disabled={busyNodeId === n.id}
+                              disabled={busyNodeIds.has(n.id)}
                               onClick={() => void handleToggleNodeEnabled(n)}
                             />
                           </td>
@@ -576,7 +589,7 @@ export function AdminNodesTab({
                               </button>
                               <button
                                 type="button"
-                                disabled={busyNodeId === n.id}
+                                disabled={busyNodeIds.has(n.id)}
                                 onClick={() => void handleDeleteNode(n)}
                                 className="btn-danger inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                               >

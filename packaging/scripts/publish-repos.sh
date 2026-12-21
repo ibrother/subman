@@ -107,7 +107,7 @@ for suite in trixie noble resolute; do
   mkdir -p "${pool_dir}"
   cp -f "${DIST_DIR}"/subman_"${VERSION}"-1+"${suffix}"_*.deb "${pool_dir}/"
 
-  prune_by_version "${pool_dir}" 'subman_*_*.deb' 's/^subman_([^-]+)-.*$/\1/'
+  prune_by_version "${pool_dir}" 'subman_*_*.deb' 's/^subman_(.+)-1\+[^_]+_[^_]+\.deb$/\1/'
 
   for arch in amd64 arm64; do
     bin_dir="${GH_PAGES_DIR}/apt/dists/${suite}/main/binary-${arch}"
@@ -143,7 +143,7 @@ for rpm_arch in x86_64 aarch64; do
   mkdir -p "${rpm_dir}"
   cp -f "${DIST_DIR}"/subman-"${VERSION}"-1.fc"${FEDORA_VER}"."${rpm_arch}".rpm "${rpm_dir}/"
 
-  prune_by_version "${rpm_dir}" "subman-*-1.fc${FEDORA_VER}.${rpm_arch}.rpm" "s/^subman-([^-]+)-1\.fc${FEDORA_VER}\.${rpm_arch}\.rpm$/\1/"
+  prune_by_version "${rpm_dir}" "subman-*-1.fc${FEDORA_VER}.${rpm_arch}.rpm" "s/^subman-(.+)-1\.fc${FEDORA_VER}\.${rpm_arch}\.rpm$/\1/"
 
   rm -rf "${rpm_dir}/repodata"
   createrepo_c --no-database "${rpm_dir}"

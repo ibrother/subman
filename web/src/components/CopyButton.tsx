@@ -1,42 +1,45 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, Copy } from 'lucide-react'
 
 interface Props {
   text: string
   label?: string
   className?: string
+  onCopied?: () => void
 }
 
-export function CopyButton({ text, label = '复制', className = '' }: Props) {
+export function CopyButton({ text, label = '复制', className = '', onCopied }: Props) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timerRef = useRef<number | null>(null)
+  const [copySeq, setCopySeq] = useState(0)
 
+  // Reset status if React 19 <Activity> hides or unmounts the button mid-confirmation.
   useEffect(() => {
     return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-      }
+      setStatus('idle')
     }
   }, [])
 
-  const scheduleReset = (delayMs: number) => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current)
-    }
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null
+  // Extend the reset timer cleanly on repeated clicks without clearing status.
+  useEffect(() => {
+    if (status === 'idle') return
+    const delayMs = status === 'copied' ? 1800 : 2200
+    const timer = window.setTimeout(() => {
       setStatus('idle')
     }, delayMs)
-  }
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [status, copySeq])
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(text)
       setStatus('copied')
-      scheduleReset(1800)
+      setCopySeq((n) => n + 1)
+      onCopied?.()
     } catch {
       setStatus('failed')
-      scheduleReset(2200)
+      setCopySeq((n) => n + 1)
     }
   }
 

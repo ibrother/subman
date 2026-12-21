@@ -45,9 +45,26 @@ export function AdminServersTab({
   // Explicit flow editing & inline busy indicators for persisted inbounds / servers
   const [editingFlowInboundId, setEditingFlowInboundId] = useState<number | null>(null)
   const [editingFlowVal, setEditingFlowVal] = useState('')
-  const [busyServerId, setBusyServerId] = useState<number | null>(null)
-  const [busyInboundId, setBusyInboundId] = useState<number | null>(null)
+  const [busyServerIds, setBusyServerIds] = useState<Set<number>>(() => new Set())
+  const [busyInboundIds, setBusyInboundIds] = useState<Set<number>>(() => new Set())
   const [savingServer, setSavingServer] = useState(false)
+
+  const markServerBusy = (id: number, busy: boolean) => {
+    setBusyServerIds((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+  const markInboundBusy = (id: number, busy: boolean) => {
+    setBusyInboundIds((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
 
   useEffect(() => {
     if (editingFlowInboundId === null) return
@@ -109,6 +126,7 @@ export function AdminServersTab({
   }
 
   const handleQuickToggleServer = async (sv: ServerInfo, field: 'enabled' | 'auto_bind_new_users') => {
+    if (busyServerIds.has(sv.id)) return
     const nextEnabled = field === 'enabled' ? !sv.enabled : sv.enabled
     const nextAutoBind = field === 'auto_bind_new_users' ? !sv.auto_bind_new_users : sv.auto_bind_new_users
     if (field === 'enabled' && !nextEnabled) {
@@ -125,7 +143,7 @@ export function AdminServersTab({
       })
       if (!ok) return
     }
-    setBusyServerId(sv.id)
+    markServerBusy(sv.id, true)
     onPatchServers((prev) =>
       prev.map((item) =>
         item.id === sv.id ? { ...item, enabled: nextEnabled, auto_bind_new_users: nextAutoBind } : item,
@@ -153,11 +171,12 @@ export function AdminServersTab({
       onPatchServers((prev) => prev.map((item) => (item.id === sv.id ? sv : item)))
       onNotice(err instanceof Error ? err.message : '更新节点开关失败', 'err')
     } finally {
-      setBusyServerId(null)
+      markServerBusy(sv.id, false)
     }
   }
 
   const handleDeleteServer = async (sv: ServerInfo) => {
+    if (busyServerIds.has(sv.id)) return
     const ok = await onConfirm({
       title: `确认删除 Xray 节点「${sv.name}」？`,
       description: `将删除节点记录 ${sv.grpc_addr} 及其全部关联数据，此操作不可恢复。`,
@@ -170,7 +189,7 @@ export function AdminServersTab({
       tone: 'danger',
     })
     if (!ok) return
-    setBusyServerId(sv.id)
+    markServerBusy(sv.id, true)
     try {
       await api.deleteServer(sv.id)
       onNotice(`已删除 Xray 节点「${sv.name}」`, 'ok')
@@ -178,7 +197,7 @@ export function AdminServersTab({
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除 Xray 节点失败', 'err')
     } finally {
-      setBusyServerId(null)
+      markServerBusy(sv.id, false)
     }
   }
 
@@ -187,7 +206,8 @@ export function AdminServersTab({
     patch: { flow?: string; enabled?: boolean; auto_bind_new_users?: boolean },
     successMsg: string,
   ) => {
-    setBusyInboundId(ib.id)
+    if (busyInboundIds.has(ib.id)) return
+    markInboundBusy(ib.id, true)
     const nextFlow = patch.flow !== undefined ? patch.flow : ib.flow
     const nextEnabled = patch.enabled !== undefined ? patch.enabled : ib.enabled
     const nextAutoBind = patch.auto_bind_new_users !== undefined ? patch.auto_bind_new_users : ib.auto_bind_new_users
@@ -217,11 +237,12 @@ export function AdminServersTab({
       onPatchInbounds((prev) => prev.map((item) => (item.id === ib.id ? ib : item)))
       onNotice(err instanceof Error ? err.message : '更新 Inbound 失败', 'err')
     } finally {
-      setBusyInboundId(null)
+      markInboundBusy(ib.id, false)
     }
   }
 
   const handleBindAllUsersToInbound = async (ib: ServerInbound) => {
+    if (busyInboundIds.has(ib.id)) return
     const ok = await onConfirm({
       title: `一键绑定全员至「${ib.inbound_tag}」？`,
       description: `将当前所有已启用用户批量绑定到 ${ib.server_name} / ${ib.inbound_tag}（已绑定用户自动跳过）。`,
@@ -233,7 +254,7 @@ export function AdminServersTab({
       tone: 'accent',
     })
     if (!ok) return
-    setBusyInboundId(ib.id)
+    markInboundBusy(ib.id, true)
     try {
       const res = await api.bindAllUsersToInbound(ib.id)
       if (res.sync_result?.error) {
@@ -245,11 +266,12 @@ export function AdminServersTab({
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '批量绑定失败', 'err')
     } finally {
-      setBusyInboundId(null)
+      markInboundBusy(ib.id, false)
     }
   }
 
   const handleDeleteInbound = async (ib: ServerInbound) => {
+    if (busyInboundIds.has(ib.id)) return
     const ok = await onConfirm({
       title: `确认删除残留 Inbound「${ib.inbound_tag}」？`,
       description: `将从数据库移除 ${ib.server_name} / ${ib.inbound_tag} 的历史记录。`,
@@ -262,7 +284,7 @@ export function AdminServersTab({
       tone: 'danger',
     })
     if (!ok) return
-    setBusyInboundId(ib.id)
+    markInboundBusy(ib.id, true)
     try {
       await api.deleteInbound(ib.id)
       onNotice(`已删除 Inbound 记录 ${ib.inbound_tag}`, 'ok')
@@ -270,7 +292,7 @@ export function AdminServersTab({
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除 Inbound 记录失败', 'err')
     } finally {
-      setBusyInboundId(null)
+      markInboundBusy(ib.id, false)
     }
   }
 
@@ -356,6 +378,10 @@ export function AdminServersTab({
                   value={serverForm.grpc_addr}
                   onChange={(e) => setServerForm({ ...serverForm, grpc_addr: e.target.value })}
                   placeholder="127.0.0.1:10085"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   className="panel-input w-full px-3 py-2 font-mono text-base sm:text-xs"
                 />
               </div>
@@ -403,7 +429,7 @@ export function AdminServersTab({
             const hasUpdate =
               curVer !== '' && latestVer !== '' && curVer.toLowerCase() !== latestVer.toLowerCase()
             const svInbounds = inboundsByServer.get(sv.id) ?? []
-            const serverBusy = busyServerId === sv.id
+            const serverBusy = busyServerIds.has(sv.id)
 
             return (
               <div key={sv.id} className="panel-subtle">
@@ -528,7 +554,7 @@ export function AdminServersTab({
                     <div className="space-y-2.5">
                       {svInbounds.map((ib) => {
                         const isEditingFlow = editingFlowInboundId === ib.id
-                        const inboundBusy = busyInboundId === ib.id
+                        const inboundBusy = busyInboundIds.has(ib.id)
                         const autoBindEffective =
                           sv.enabled && sv.auto_bind_new_users && ib.enabled && ib.auto_bind_new_users
 
@@ -686,6 +712,10 @@ export function AdminServersTab({
                                   value={editingFlowVal}
                                   onChange={(e) => setEditingFlowVal(e.target.value)}
                                   placeholder="留空或 xtls-rprx-vision"
+                                  autoComplete="off"
+                                  autoCorrect="off"
+                                  autoCapitalize="off"
+                                  spellCheck={false}
                                   className="panel-input min-w-[180px] flex-1 px-2.5 py-1.5 font-mono text-base sm:max-w-xs sm:text-xs"
                                 />
                                 <button

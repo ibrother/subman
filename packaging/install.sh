@@ -112,6 +112,12 @@ if [[ -n "${VERSION}" && ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-
   exit 1
 fi
 
+if [[ -z "${GPG_KEY_FPR}" && "${ALLOW_UNSIGNED}" -ne 1 ]]; then
+  echo "安全校验失败：当前脚本未内置官方 GPG 公钥指纹（可能直接运行了源码树未渲染版本）。" >&2
+  echo "请改用已发布脚本（${PAGES_BASE_URL}/install.sh）、通过 SUBMAN_GPG_KEY_FPR 指定官方 40 位指纹，或显式追加 --allow-unsigned。" >&2
+  exit 1
+fi
+
 if [[ "${EUID}" -ne 0 ]]; then
   echo "请使用 root 或 sudo 运行此安装脚本。" >&2
   exit 1
@@ -311,9 +317,12 @@ install_tarball() {
 
   tar --no-same-owner -xzf "${TAR_TMPDIR}/${tarball}" -C "${TAR_TMPDIR}"
 
+  if ! getent group subman >/dev/null 2>&1; then
+    groupadd --system subman 2>/dev/null || groupadd -r subman
+  fi
   if ! id -u subman >/dev/null 2>&1; then
-    useradd --system --no-create-home --home-dir /var/lib/subman --shell /usr/sbin/nologin subman 2>/dev/null \
-      || useradd -r -d /var/lib/subman -s /sbin/nologin subman
+    useradd --system --no-create-home --home-dir /var/lib/subman --shell /usr/sbin/nologin -g subman subman 2>/dev/null \
+      || useradd -r -d /var/lib/subman -s /sbin/nologin -g subman subman
   fi
 
   install -d -m 0750 -o root -g subman /etc/subman

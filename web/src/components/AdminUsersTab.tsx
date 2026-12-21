@@ -59,8 +59,30 @@ export function AdminUsersTab({
   const [managingUserLeaving, setManagingUserLeaving] = useState(false)
   const [managingUserInbounds, setManagingUserInbounds] = useState<number[]>([])
   const [savingUserInbounds, setSavingUserInbounds] = useState(false)
-  const [busyUserId, setBusyUserId] = useState<number | null>(null)
+  const [busyUserIds, setBusyUserIds] = useState<Set<number>>(() => new Set())
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
+  )
   const modalExitTimerRef = useRef<number | null>(null)
+  const modalPanelRef = useRef<HTMLDivElement | null>(null)
+  const modalTriggerRef = useRef<HTMLElement | null>(null)
+
+  const markUserBusy = (id: number, busy: boolean) => {
+    setBusyUserIds((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mql = window.matchMedia('(min-width: 1024px)')
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches)
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
 
   const closeUserInboundsModal = useCallback(() => {
     setManagingUserLeaving(true)
@@ -71,6 +93,8 @@ export function AdminUsersTab({
       modalExitTimerRef.current = null
       setManagingUser(null)
       setManagingUserLeaving(false)
+      modalTriggerRef.current?.focus?.()
+      modalTriggerRef.current = null
     }, 155)
   }, [])
 
@@ -86,21 +110,48 @@ export function AdminUsersTab({
     if (!managingUser) return
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+    const focusSelector =
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    const firstFocusable = modalPanelRef.current?.querySelector<HTMLElement>(focusSelector)
+    firstFocusable?.focus()
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [managingUser])
+
+  useEffect(() => {
+    if (!managingUser) return
+    const focusSelector =
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !savingUserInbounds) {
+      if (e.key === 'Escape' && !savingUserInbounds && !managingUserLeaving) {
         closeUserInboundsModal()
+        return
+      }
+      if (e.key === 'Tab' && modalPanelRef.current) {
+        const focusables = Array.from(modalPanelRef.current.querySelectorAll<HTMLElement>(focusSelector))
+        if (focusables.length === 0) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const active = document.activeElement
+        if (e.shiftKey) {
+          if (active === first || !modalPanelRef.current.contains(active)) {
+            e.preventDefault()
+            last.focus()
+          }
+        } else if (active === last || !modalPanelRef.current.contains(active)) {
+          e.preventDefault()
+          first.focus()
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = prevOverflow
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [managingUser, savingUserInbounds, closeUserInboundsModal])
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [managingUser, savingUserInbounds, managingUserLeaving, closeUserInboundsModal])
 
   const handleAdminToggleUser = async (u: UserAdminView) => {
-    if (busyUserId === u.id) return
-    setBusyUserId(u.id)
+    if (busyUserIds.has(u.id)) return
+    markUserBusy(u.id, true)
     try {
       const res = await api.toggleUser(u.id, !u.enabled)
       onNotice(res.sync_warning || `已${u.enabled ? '禁用并踢出' : '启用'} ${u.email}`, res.sync_warning ? 'warn' : 'ok')
@@ -108,14 +159,14 @@ export function AdminUsersTab({
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '操作失败', 'err')
     } finally {
-      setBusyUserId(null)
+      markUserBusy(u.id, false)
     }
   }
 
   const handleAdminSetUserRole = async (u: UserAdminView) => {
-    if (busyUserId === u.id) return
+    if (busyUserIds.has(u.id)) return
     const nextRole = u.role === 'admin' ? 'user' : 'admin'
-    setBusyUserId(u.id)
+    markUserBusy(u.id, true)
     try {
       await api.setUserRole(u.id, nextRole)
       onNotice(`已将 ${u.email} 设为 ${nextRole}`, 'ok')
@@ -123,12 +174,12 @@ export function AdminUsersTab({
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '操作失败', 'err')
     } finally {
-      setBusyUserId(null)
+      markUserBusy(u.id, false)
     }
   }
 
   const handleAdminDeleteUser = async (u: UserAdminView) => {
-    if (busyUserId === u.id) return
+    if (busyUserIds.has(u.id)) return
     const ok = await onConfirm({
       title: `确认永久删除用户 ${u.email}？`,
       description: '将彻底删除该账号及其全部关联数据，此操作不可恢复。',
@@ -141,7 +192,7 @@ export function AdminUsersTab({
       tone: 'danger',
     })
     if (!ok) return
-    setBusyUserId(u.id)
+    markUserBusy(u.id, true)
     try {
       const res = await api.deleteUser(u.id)
       onNotice(res.sync_warning || `已删除用户 ${u.email}`, res.sync_warning ? 'warn' : 'ok')
@@ -149,12 +200,12 @@ export function AdminUsersTab({
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '删除用户失败', 'err')
     } finally {
-      setBusyUserId(null)
+      markUserBusy(u.id, false)
     }
   }
 
   const handleAdminResetUserUUID = async (u: UserAdminView) => {
-    if (busyUserId === u.id) return
+    if (busyUserIds.has(u.id)) return
     const ok = await onConfirm({
       title: `强制重置 ${u.email} 的 UUID？`,
       description: '旧 UUID 将立即失效，新 UUID 会实时推送至该用户已绑定的启用 Xray 入站。',
@@ -162,7 +213,7 @@ export function AdminUsersTab({
       tone: 'warn',
     })
     if (!ok) return
-    setBusyUserId(u.id)
+    markUserBusy(u.id, true)
     try {
       const res = await api.adminResetUserUUID(u.id)
       onNotice(res.sync_warning || `已重置 ${u.email} 的 UUID`, res.sync_warning ? 'warn' : 'ok')
@@ -170,12 +221,12 @@ export function AdminUsersTab({
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '重置失败', 'err')
     } finally {
-      setBusyUserId(null)
+      markUserBusy(u.id, false)
     }
   }
 
   const handleAdminResetUserSubToken = async (u: UserAdminView) => {
-    if (busyUserId === u.id) return
+    if (busyUserIds.has(u.id)) return
     const ok = await onConfirm({
       title: `强制重置 ${u.email} 的订阅链接 Token？`,
       description: '旧订阅链接将立即失效并返回 404，该用户需更新客户端订阅 URL。',
@@ -183,7 +234,7 @@ export function AdminUsersTab({
       tone: 'warn',
     })
     if (!ok) return
-    setBusyUserId(u.id)
+    markUserBusy(u.id, true)
     try {
       await api.adminResetUserSubToken(u.id)
       onNotice(`已重置 ${u.email} 的订阅 Token`, 'ok')
@@ -191,7 +242,7 @@ export function AdminUsersTab({
     } catch (e) {
       onNotice(e instanceof Error ? e.message : '重置失败', 'err')
     } finally {
-      setBusyUserId(null)
+      markUserBusy(u.id, false)
     }
   }
 
@@ -200,19 +251,21 @@ export function AdminUsersTab({
       window.clearTimeout(modalExitTimerRef.current)
       modalExitTimerRef.current = null
     }
+    modalTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setManagingUserLeaving(false)
     setManagingUser(u)
     setManagingUserInbounds([...(u.inbound_ids ?? [])])
   }
 
   const toggleManagingUserInbound = (inboundId: number) => {
+    if (savingUserInbounds || managingUserLeaving) return
     setManagingUserInbounds((prev) =>
       prev.includes(inboundId) ? prev.filter((id) => id !== inboundId) : [...prev, inboundId],
     )
   }
 
   const handleSaveUserInbounds = async () => {
-    if (!managingUser) return
+    if (!managingUser || savingUserInbounds || managingUserLeaving) return
     setSavingUserInbounds(true)
     try {
       const res = await api.setUserInbounds(managingUser.id, managingUserInbounds)
@@ -233,7 +286,12 @@ export function AdminUsersTab({
     }
   }
 
-  const renderUserOnlineStatus = (u: UserAdminView, ou?: OnlineUser, withTip = false) => {
+  const renderUserOnlineStatus = (
+    u: UserAdminView,
+    ou?: OnlineUser,
+    withTip = false,
+    tipPos?: 'bottom',
+  ) => {
     if (!u.enabled) {
       return (
         <span
@@ -253,6 +311,7 @@ export function AdminUsersTab({
       return (
         <span
           data-tip={withTip ? ou.ips.map((i) => `${i.ip} (${i.server_name})`).join('\n') : undefined}
+          data-tip-pos={withTip ? tipPos : undefined}
           className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
           style={{
             backgroundColor: 'var(--ok-soft)',
@@ -432,8 +491,9 @@ export function AdminUsersTab({
             </div>
           </div>
 
-          {/* Mobile & Tablet Cards (< lg) */}
-          <div className="divide-y lg:hidden" style={{ borderColor: 'var(--border)' }}>
+          {/* Render only the active viewport layout so online SSE pushes avoid 2x DOM & formatDateTime work */}
+          {!isDesktop ? (
+          <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
             {filteredUsers.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 <p>没有符合筛选条件的用户</p>
@@ -531,7 +591,7 @@ export function AdminUsersTab({
                     <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                       <button
                         type="button"
-                        disabled={busyUserId === u.id || (protectedAdmin && u.enabled)}
+                        disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled)}
                         onClick={() => void handleAdminToggleUser(u)}
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                       >
@@ -539,7 +599,7 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserId === u.id || protectedAdmin}
+                        disabled={busyUserIds.has(u.id) || protectedAdmin}
                         onClick={() => void handleAdminDeleteUser(u)}
                         className="btn-danger inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
                       >
@@ -548,7 +608,7 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserId === u.id || (protectedAdmin && u.role === 'admin')}
+                        disabled={busyUserIds.has(u.id) || (protectedAdmin && u.role === 'admin')}
                         onClick={() => void handleAdminSetUserRole(u)}
                         className="btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-3"
                       >
@@ -557,7 +617,7 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserId === u.id}
+                        disabled={busyUserIds.has(u.id)}
                         onClick={() => void handleAdminResetUserUUID(u)}
                         className="btn-secondary py-1.5 text-center text-xs sm:px-3"
                         style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
@@ -566,7 +626,7 @@ export function AdminUsersTab({
                       </button>
                       <button
                         type="button"
-                        disabled={busyUserId === u.id}
+                        disabled={busyUserIds.has(u.id)}
                         onClick={() => void handleAdminResetUserSubToken(u)}
                         className="btn-secondary col-span-2 py-1.5 text-center text-xs sm:col-span-1 sm:px-3"
                       >
@@ -578,9 +638,8 @@ export function AdminUsersTab({
               })
             )}
           </div>
-
-          {/* Desktop Table (>= lg) */}
-          <div className="hidden overflow-x-auto lg:block">
+          ) : (
+          <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--text-muted)' }}>
                 <tr className="border-b" style={{ borderColor: 'var(--border)' }}>
@@ -612,9 +671,10 @@ export function AdminUsersTab({
                     </td>
                   </tr>
                 ) : (
-                  filteredUsers.map((u) => {
+                  filteredUsers.map((u, idx) => {
                     const protectedAdmin = u.is_seed_admin || u.id === currentUserId
                     const ou = onlineByUserId.get(u.id)
+                    const rowTipPos = idx === 0 ? 'bottom' : undefined
                     return (
                       <tr key={u.id} className="border-b last:border-b-0" style={{ borderColor: 'var(--border)' }}>
                         <td className="px-4 py-3">
@@ -641,7 +701,7 @@ export function AdminUsersTab({
                           </code>
                         </td>
                         <td className="px-4 py-3">
-                          {renderUserOnlineStatus(u, ou, true)}
+                          {renderUserOnlineStatus(u, ou, true, rowTipPos)}
                         </td>
                         <td className="px-4 py-3">
                           <button
@@ -677,7 +737,7 @@ export function AdminUsersTab({
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={busyUserId === u.id || (protectedAdmin && u.enabled)}
+                              disabled={busyUserIds.has(u.id) || (protectedAdmin && u.enabled)}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号受保护' : undefined}
                               data-tip-align="right"
                               onClick={() => void handleAdminToggleUser(u)}
@@ -687,7 +747,7 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
-                              disabled={busyUserId === u.id || protectedAdmin}
+                              disabled={busyUserIds.has(u.id) || protectedAdmin}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号不可删除' : undefined}
                               data-tip-align="right"
                               onClick={() => void handleAdminDeleteUser(u)}
@@ -698,7 +758,7 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
-                              disabled={busyUserId === u.id || (protectedAdmin && u.role === 'admin')}
+                              disabled={busyUserIds.has(u.id) || (protectedAdmin && u.role === 'admin')}
                               data-tip={protectedAdmin ? '种子超管或当前登录账号不可降级' : undefined}
                               data-tip-align="right"
                               onClick={() => void handleAdminSetUserRole(u)}
@@ -709,7 +769,7 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
-                              disabled={busyUserId === u.id}
+                              disabled={busyUserIds.has(u.id)}
                               onClick={() => void handleAdminResetUserUUID(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                               style={{ color: 'var(--warn)', borderColor: 'var(--warn-border)', backgroundColor: 'var(--warn-soft)' }}
@@ -718,7 +778,7 @@ export function AdminUsersTab({
                             </button>
                             <button
                               type="button"
-                              disabled={busyUserId === u.id}
+                              disabled={busyUserIds.has(u.id)}
                               onClick={() => void handleAdminResetUserSubToken(u)}
                               className="btn-secondary px-2 py-1 text-[11px]"
                             >
@@ -733,6 +793,7 @@ export function AdminUsersTab({
               </tbody>
             </table>
           </div>
+          )}
         </div>
       </div>
 
@@ -742,10 +803,11 @@ export function AdminUsersTab({
           className={`${managingUserLeaving ? 'confirm-backdrop-exit' : 'confirm-backdrop-enter'} fixed inset-0 z-50 flex items-end justify-center p-3 backdrop-blur-[2px] sm:items-center sm:p-4`}
           style={{ backgroundColor: 'var(--backdrop)' }}
           onClick={() => {
-            if (!savingUserInbounds) closeUserInboundsModal()
+            if (!savingUserInbounds && !managingUserLeaving) closeUserInboundsModal()
           }}
         >
           <div
+            ref={modalPanelRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="user-inbounds-modal-title"
@@ -767,7 +829,7 @@ export function AdminUsersTab({
               </div>
               <button
                 type="button"
-                disabled={savingUserInbounds}
+                disabled={savingUserInbounds || managingUserLeaving}
                 onClick={closeUserInboundsModal}
                 className="btn-secondary shrink-0 p-1.5"
                 aria-label="关闭"
@@ -790,6 +852,7 @@ export function AdminUsersTab({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={savingUserInbounds || managingUserLeaving}
                   onClick={() =>
                     setManagingUserInbounds(
                       data.server_inbounds
@@ -803,6 +866,7 @@ export function AdminUsersTab({
                 </button>
                 <button
                   type="button"
+                  disabled={savingUserInbounds || managingUserLeaving}
                   onClick={() => setManagingUserInbounds([])}
                   className="btn-secondary px-2 py-1 text-[11px]"
                 >
@@ -858,6 +922,7 @@ export function AdminUsersTab({
                               <input
                                 type="checkbox"
                                 className="mt-0.5"
+                                disabled={savingUserInbounds || managingUserLeaving}
                                 checked={checked}
                                 onChange={() => toggleManagingUserInbound(ib.id)}
                               />
@@ -907,7 +972,7 @@ export function AdminUsersTab({
             >
               <button
                 type="button"
-                disabled={savingUserInbounds}
+                disabled={savingUserInbounds || managingUserLeaving}
                 onClick={closeUserInboundsModal}
                 className="btn-secondary px-3.5 py-1.5 text-xs"
               >
@@ -915,7 +980,7 @@ export function AdminUsersTab({
               </button>
               <button
                 type="button"
-                disabled={savingUserInbounds}
+                disabled={savingUserInbounds || managingUserLeaving}
                 onClick={() => void handleSaveUserInbounds()}
                 className="btn-primary px-4 py-1.5 text-xs"
               >

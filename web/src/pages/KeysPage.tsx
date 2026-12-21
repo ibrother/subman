@@ -33,13 +33,22 @@ interface Props {
   onNotice: (msg: string, tone?: 'ok' | 'warn' | 'err') => void
   onConfirm: ConfirmFn
   onLogoutForPasskey: () => void
+  onUnsavedSecretChange?: (unsaved: boolean) => void
 }
 
-export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasskey }: Props) {
+export function KeysPage({
+  me,
+  onRefresh,
+  onNotice,
+  onConfirm,
+  onLogoutForPasskey,
+  onUnsavedSecretChange,
+}: Props) {
   // Manual public key binding form
   const [label, setLabel] = useState('')
   const [pubKey, setPubKey] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [deletingKeyIds, setDeletingKeyIds] = useState<Set<number>>(() => new Set())
 
   // Local in-browser PQ keygen state (secretKey never leaves browser memory)
   const [generated, setGenerated] = useState<AgePQKeyPair | null>(null)
@@ -48,6 +57,26 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
   const [showSecret, setShowSecret] = useState(false)
   const [bindingGen, setBindingGen] = useState(false)
   const [boundGen, setBoundGen] = useState(false)
+  const [secretSaved, setSecretSaved] = useState(false)
+
+  const hasUnsavedSecret = Boolean(generated && !secretSaved)
+
+  useEffect(() => {
+    onUnsavedSecretChange?.(hasUnsavedSecret)
+    return () => {
+      onUnsavedSecretChange?.(false)
+    }
+  }, [hasUnsavedSecret, onUnsavedSecretChange])
+
+  useEffect(() => {
+    if (!hasUnsavedSecret) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasUnsavedSecret])
 
   // Warm the post-quantum age-encryption chunk as soon as the user enters KeysPage
   // (reusing the existing HTTP/2/3 connection) so clicking "Generate" has 0 network wait.
@@ -69,6 +98,18 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
 
   const handleGenerateLocal = async () => {
     if (generating) return
+    if (hasUnsavedSecret) {
+      const ok = await onConfirm({
+        title: '当前生成的私钥尚未复制或下载，确认覆盖重新生成？',
+        description: '重新生成将立即覆盖页面内存中的旧私钥且无法找回。',
+        details: boundGen
+          ? ['该旧密钥对的公钥已绑定到服务端；若未备份旧私钥，请先保存或在下方删除对应公钥']
+          : ['请先点击“复制私钥”或“下载 .key.txt”保存后再覆盖'],
+        confirmLabel: '确认覆盖生成',
+        tone: 'warn',
+      })
+      if (!ok) return
+    }
     setGenerating(true)
     try {
       const kp = await generateAgePQKeyPair()
@@ -76,6 +117,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
       setGenLabel(guessDeviceLabel())
       setShowSecret(false)
       setBoundGen(false)
+      setSecretSaved(false)
       onNotice('已在浏览器本地生成后量子密钥对，请妥善保存私钥（私钥不会上传服务端）', 'ok')
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '浏览器本地生成密钥失败', 'err')
@@ -101,6 +143,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
     document.body.appendChild(a)
     a.click()
     a.remove()
+    setSecretSaved(true)
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
@@ -120,10 +163,23 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
     }
   }
 
-  const handleClearGenerated = () => {
+  const handleClearGenerated = async () => {
+    if (hasUnsavedSecret) {
+      const ok = await onConfirm({
+        title: '尚未复制或下载私钥，确认清除？',
+        description: '清除后页面内存中的本机私钥将被永久销毁，服务端不保存私钥副本。',
+        details: boundGen
+          ? ['你已将该密钥对的公钥绑定到账号，丢失私钥将导致无法解密后续订阅']
+          : undefined,
+        confirmLabel: '确认销毁私钥',
+        tone: 'danger',
+      })
+      if (!ok) return
+    }
     setGenerated(null)
     setShowSecret(false)
     setBoundGen(false)
+    setSecretSaved(false)
   }
 
   const handleAdd = async (e: FormEvent) => {
@@ -144,6 +200,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
   }
 
   const handleDelete = async (id: number, keyLabel: string) => {
+    if (deletingKeyIds.has(id)) return
     const ok = await onConfirm({
       title: `确认删除设备公钥「${keyLabel}」？`,
       description: '移除后，服务端将不再为该设备公钥加密订阅内容。',
@@ -155,12 +212,19 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
       tone: 'danger',
     })
     if (!ok) return
+    setDeletingKeyIds((prev) => new Set(prev).add(id))
     try {
       await api.deleteMyKey(id)
       onNotice('已移除设备公钥', 'ok')
       await onRefresh()
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '删除失败', 'err')
+    } finally {
+      setDeletingKeyIds((prev) => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
     }
   }
 
@@ -214,9 +278,21 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                 style={{ backgroundColor: 'var(--warn-soft)', border: '1px solid var(--warn-border)' }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold" style={{ color: 'var(--warn)' }}>
-                    本机私钥（仅此一次显示，切勿泄露，服务端不保存）
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold" style={{ color: 'var(--warn)' }}>
+                      本机私钥（仅此一次显示，切勿泄露，服务端不保存）
+                    </span>
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                      style={
+                        secretSaved
+                          ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)', border: '1px solid var(--ok-border)' }
+                          : { backgroundColor: 'var(--surface)', color: 'var(--warn)', border: '1px solid var(--warn-border)' }
+                      }
+                    >
+                      {secretSaved ? '已复制/下载' : '尚未备份'}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setShowSecret((v) => !v)}
@@ -236,7 +312,12 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                 </div>
 
                 <div className="mt-2.5 flex flex-wrap gap-2">
-                  <CopyButton text={generated.secretKey} label="复制私钥" className="flex-1 justify-center sm:flex-none" />
+                  <CopyButton
+                    text={generated.secretKey}
+                    label="复制私钥"
+                    onCopied={() => setSecretSaved(true)}
+                    className="flex-1 justify-center sm:flex-none"
+                  />
                   <button
                     type="button"
                     onClick={handleDownloadKeyFile}
@@ -248,6 +329,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                   <CopyButton
                     text={filledProviderSnippet}
                     label="复制已填私钥的 Mihomo 片段"
+                    onCopied={() => setSecretSaved(true)}
                     className="w-full justify-center sm:w-auto"
                   />
                 </div>
@@ -302,7 +384,7 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                     </button>
                     <button
                       type="button"
-                      onClick={handleClearGenerated}
+                      onClick={() => void handleClearGenerated()}
                       title="清除页面内存中的私钥"
                       className="btn-secondary inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs"
                     >
@@ -311,6 +393,11 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                     </button>
                   </div>
                 </div>
+                {keyLimitReached && !boundGen && (
+                  <p className="text-[11px]" style={{ color: 'var(--warn)' }}>
+                    已达设备公钥上限（{me.max_public_keys} 把），请先删除旧设备公钥后再绑定新密钥。
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -405,7 +492,12 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
               )}
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex flex-col items-end gap-1.5">
+              {keyLimitReached && (
+                <p className="text-xs" style={{ color: 'var(--warn)' }}>
+                  已达设备公钥上限（{me.max_public_keys} 把），请先删除下方旧设备公钥后再添加。
+                </p>
+              )}
               <button
                 type="submit"
                 disabled={!canSubmit || keyLimitReached}
@@ -450,11 +542,12 @@ export function KeysPage({ me, onRefresh, onNotice, onConfirm, onLogoutForPasske
                     <CopyButton text={k.public_key} className="flex-1 justify-center sm:flex-none" />
                     <button
                       type="button"
-                      onClick={() => handleDelete(k.id, k.label)}
+                      disabled={deletingKeyIds.has(k.id)}
+                      onClick={() => void handleDelete(k.id, k.label)}
                       className="btn-danger inline-flex flex-1 items-center justify-center gap-1 px-2.5 py-1.5 text-xs sm:flex-none"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      删除
+                      {deletingKeyIds.has(k.id) ? '删除中...' : '删除'}
                     </button>
                   </div>
                 </div>

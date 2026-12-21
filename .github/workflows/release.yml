@@ -65,7 +65,8 @@ jobs:
           cache: true
       - name: Run go vet and tests
         run: |
-          go vet ./internal/...
+          mkdir -p web/dist && : > web/dist/.keep
+          go vet ./...
           go test -race -v ./internal/...
 
   # Stage 2 (Parallel Matrix): amd64 and arm64 compile + package simultaneously on dedicated 4-vCPU runners
@@ -324,10 +325,12 @@ jobs:
           AUTH_B64="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
           echo "::add-mask::${AUTH_B64}"
           AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
-          if GIT_CONFIG_COUNT=1 \
-             GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
-             GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
-             git ls-remote --exit-code --heads "https://github.com/${REPO_SLUG}.git" gh-pages >/dev/null 2>&1; then
+          ls_rc=0
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
+            git ls-remote --exit-code --heads "https://github.com/${REPO_SLUG}.git" gh-pages >/dev/null 2>&1 || ls_rc=$?
+          if [[ "${ls_rc}" -eq 0 ]]; then
             GIT_CONFIG_COUNT=1 \
             GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
             GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
@@ -335,6 +338,11 @@ jobs:
             rm -rf _gh_pages_clone/.git
             cp -a _gh_pages_clone/. _gh_pages/
             rm -rf _gh_pages_clone
+          elif [[ "${ls_rc}" -eq 2 ]]; then
+            echo "==> Remote branch gh-pages does not exist yet; initializing fresh repo"
+          else
+            echo "::error::git ls-remote gh-pages failed with exit code ${ls_rc}; aborting to avoid overwriting existing package repos" >&2
+            exit "${ls_rc}"
           fi
           bash packaging/scripts/publish-repos.sh
 

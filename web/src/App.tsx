@@ -93,6 +93,92 @@ function getInitialTheme(): Theme {
   return 'light'
 }
 
+interface SSEPulseBus {
+  activeSyncs: number
+  pulseQueued: boolean
+  listeners: Set<() => void>
+}
+
+function LiveStatusDot({
+  status,
+  label,
+  dotCssVar,
+  pulseBus,
+}: {
+  status: LiveStatus
+  label: string
+  dotCssVar: string
+  pulseBus: SSEPulseBus
+}) {
+  const [pulsing, setPulsing] = useState(false)
+  const pulsingRef = useRef(false)
+
+  useEffect(() => {
+    const onPulse = () => {
+      if (prefersReducedMotion()) return
+      if (pulsingRef.current) {
+        pulseBus.pulseQueued = true
+        return
+      }
+      pulsingRef.current = true
+      setPulsing(true)
+    }
+    pulseBus.listeners.add(onPulse)
+    return () => {
+      pulseBus.listeners.delete(onPulse)
+    }
+  }, [pulseBus])
+
+  useEffect(() => {
+    if (status !== 'live') {
+      pulseBus.pulseQueued = false
+      pulsingRef.current = false
+      setPulsing(false)
+    }
+  }, [status, pulseBus])
+
+  const handleWaveIteration = useCallback(() => {
+    if (pulseBus.activeSyncs > 0) {
+      pulseBus.pulseQueued = false
+      return
+    }
+    if (pulseBus.pulseQueued) {
+      pulseBus.pulseQueued = false
+      return
+    }
+    pulsingRef.current = false
+    setPulsing(false)
+  }, [pulseBus])
+
+  return (
+    <span
+      aria-label={label}
+      className="absolute -right-0.5 -bottom-0.5 flex h-2.5 w-2.5 items-center justify-center"
+    >
+      {(status === 'connecting' || status === 'reconnecting') && (
+        <span
+          className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full opacity-65"
+          style={{ backgroundColor: dotCssVar }}
+        />
+      )}
+      {status === 'live' && pulsing && (
+        <span
+          onAnimationIteration={handleWaveIteration}
+          className="sse-ping-wave absolute inline-flex h-full w-full rounded-full opacity-65"
+          style={{ backgroundColor: dotCssVar }}
+        />
+      )}
+      <span
+        className="relative inline-flex h-2.5 w-2.5 rounded-full"
+        style={{
+          backgroundColor: dotCssVar,
+          boxShadow: '0 0 0 2px var(--surface)',
+        }}
+      />
+    </span>
+  )
+}
+
 export function App() {
   const [initialRoute] = useState(parseRoute)
   const [me, setMe] = useState<MeResponse | null>(null)
@@ -106,63 +192,52 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [userStreamState, setUserStreamState] = useState<LiveStatus>('connecting')
   const [adminStreamState, setAdminStreamState] = useState<LiveStatus | null>(null)
-  const [adminStreamOwned, setAdminStreamOwned] = useState(true)
+  const [adminStreamOwned, setAdminStreamOwned] = useState(false)
   const [sseReconnectNonce, setSseReconnectNonce] = useState(0)
-  const [sseDataActive, setSseDataActive] = useState(false)
+  const [ssePulseBus] = useState<SSEPulseBus>(() => ({
+    activeSyncs: 0,
+    pulseQueued: false,
+    listeners: new Set(),
+  }))
   const nextToastId = useRef(1)
   const removeTimers = useRef<Map<number, number>>(new Map())
   const meRefreshTimerRef = useRef<number | null>(null)
   const meRefreshReleaseRef = useRef<(() => void) | null>(null)
   const meInFlightRef = useRef<Promise<boolean> | null>(null)
+  const meNeedsRefetchRef = useRef(false)
+  const meNeedsNonSSERef = useRef(false)
   const meEchoSuppressUntilRef = useRef<number>(0)
   const hasMeRef = useRef(false)
   const lastAuthRecoverAtRef = useRef<number>(0)
-  const sseDataActiveRef = useRef(false)
-  const sseActiveSyncsRef = useRef(0)
-  const ssePulseQueuedRef = useRef(false)
+  const sseBackoffTimerRef = useRef<number | null>(null)
+  const sseBackoffAttemptRef = useRef(0)
+  const unsavedSecretRef = useRef(false)
 
-  // Pulse the top-left green SSE dot for one smooth ping cycle when a data frame
-  // arrives (ready / online / echo-suppressed refresh). If already pulsing, queues
-  // one clean follow-up cycle at the next animation iteration boundary.
+  const handleUnsavedSecretChange = useCallback((unsaved: boolean) => {
+    unsavedSecretRef.current = unsaved
+  }, [])
+
+  // Pulse the isolated top-left green SSE dot without re-rendering App or any page.
   const triggerSSEDataPulse = useCallback(() => {
     if (prefersReducedMotion()) return
-    if (sseDataActiveRef.current) {
-      ssePulseQueuedRef.current = true
-      return
-    }
-    sseDataActiveRef.current = true
-    setSseDataActive(true)
-  }, [])
+    ssePulseBus.listeners.forEach((fn) => fn())
+  }, [ssePulseBus])
 
   // Track an async SSE-triggered data refresh lifecycle (debounce + HTTP fetch).
   // Returns an idempotent release function; the dot pulses continuously until all
   // active SSE syncs finish, then completes its current ripple cleanly at opacity 0.
   const beginSSESync = useCallback(() => {
-    sseActiveSyncsRef.current += 1
+    ssePulseBus.activeSyncs += 1
     if (!prefersReducedMotion()) {
-      sseDataActiveRef.current = true
-      setSseDataActive(true)
+      ssePulseBus.listeners.forEach((fn) => fn())
     }
     let released = false
     return () => {
       if (released) return
       released = true
-      sseActiveSyncsRef.current = Math.max(0, sseActiveSyncsRef.current - 1)
+      ssePulseBus.activeSyncs = Math.max(0, ssePulseBus.activeSyncs - 1)
     }
-  }, [])
-
-  const handleSSEWaveIteration = useCallback(() => {
-    if (sseActiveSyncsRef.current > 0) {
-      ssePulseQueuedRef.current = false
-      return
-    }
-    if (ssePulseQueuedRef.current) {
-      ssePulseQueuedRef.current = false
-      return
-    }
-    sseDataActiveRef.current = false
-    setSseDataActive(false)
-  }, [])
+  }, [ssePulseBus])
 
   // Global theme-matched confirmation dialog state
   const [confirmState, setConfirmState] = useState<{
@@ -268,11 +343,26 @@ export function App() {
         meRefreshReleaseRef.current()
         meRefreshReleaseRef.current = null
       }
+      if (sseBackoffTimerRef.current !== null) {
+        window.clearTimeout(sseBackoffTimerRef.current)
+        sseBackoffTimerRef.current = null
+      }
     }
   }, [])
 
   const navigateTab = useCallback(
-    (nextTab: Exclude<Tab, 'not-found'>) => {
+    async (nextTab: Exclude<Tab, 'not-found'>) => {
+      if (tab === 'keys' && nextTab !== 'keys' && unsavedSecretRef.current) {
+        const ok = await confirm({
+          title: '本地生成的后量子私钥尚未保存，确认离开当前页面？',
+          description: '离开「密钥与引导」页后，页面内存中未备份的私钥将被立即清除且无法找回。',
+          details: ['建议点击取消，先复制私钥或下载 .key.txt 备份后再切换页面'],
+          confirmLabel: '确认离开并丢弃私钥',
+          tone: 'danger',
+        })
+        if (!ok) return
+        unsavedSecretRef.current = false
+      }
       startTransition(() => {
         setTab(nextTab)
       })
@@ -281,7 +371,7 @@ export function App() {
         window.history.pushState(null, '', nextPath)
       }
     },
-    [adminSubTab],
+    [tab, adminSubTab, confirm],
   )
 
   const handleAdminSubTabChange = useCallback((nextSub: AdminSubTab) => {
@@ -325,9 +415,20 @@ export function App() {
       meRefreshReleaseRef.current = null
     }
     if (meInFlightRef.current) {
-      return meInFlightRef.current
+      meNeedsRefetchRef.current = true
+      if (!fromSSE) {
+        meNeedsNonSSERef.current = true
+      }
+      return meInFlightRef.current.then((res) => {
+        if (meInFlightRef.current) return meInFlightRef.current
+        return res
+      })
     }
     const task = (async (): Promise<boolean> => {
+      let ok = false
+      let stopRefetch = false
+      let shouldRefetch = false
+      let nextFromSSE = true
       try {
         const data = await api.getMe()
         hasMeRef.current = true
@@ -339,14 +440,16 @@ export function App() {
         setMe(data)
         setLoadError(null)
         setSessionExpired(false)
-        return true
+        ok = true
       } catch (e) {
         if (isAuthExpiredError(e)) {
+          stopRefetch = true
           setSessionExpired(true)
           if (!hasMeRef.current) {
             setLoadError(e.message)
           }
         } else if (isForbiddenError(e)) {
+          stopRefetch = true
           // Account disabled / revoked: immediately clear stale UI rather than leaving
           // the previous dashboard or admin state visible.
           hasMeRef.current = false
@@ -361,11 +464,21 @@ export function App() {
             showNotice(`后台刷新状态失败（${msg}），页面当前数据已保留`, 'warn')
           }
         }
-        return false
+        ok = false
       } finally {
         setLoading(false)
         meInFlightRef.current = null
+        if (meNeedsRefetchRef.current) {
+          shouldRefetch = !stopRefetch
+          nextFromSSE = !meNeedsNonSSERef.current
+          meNeedsRefetchRef.current = false
+          meNeedsNonSSERef.current = false
+        }
       }
+      if (shouldRefetch) {
+        return loadMe(nextFromSSE)
+      }
+      return ok
     })()
     meInFlightRef.current = task
     return task
@@ -461,10 +574,22 @@ export function App() {
   })
   const onUserSSEAuthExpired = useEffectEvent(async () => {
     const ok = await loadMe(true)
-    if (ok && Date.now() - lastAuthRecoverAtRef.current >= 5000) {
+    if (!ok) return
+    const now = Date.now()
+    if (now - lastAuthRecoverAtRef.current >= 5000) {
+      lastAuthRecoverAtRef.current = now
+      sseBackoffAttemptRef.current = 0
+      setSseReconnectNonce((n) => n + 1)
+      return
+    }
+    if (sseBackoffTimerRef.current !== null) return
+    const delayMs = Math.min(30000, 5000 * Math.pow(2, sseBackoffAttemptRef.current))
+    sseBackoffAttemptRef.current = Math.min(sseBackoffAttemptRef.current + 1, 3)
+    sseBackoffTimerRef.current = window.setTimeout(() => {
+      sseBackoffTimerRef.current = null
       lastAuthRecoverAtRef.current = Date.now()
       setSseReconnectNonce((n) => n + 1)
-    }
+    }, delayMs)
   })
   const onUserSSEProbe = useEffectEvent(() => {
     void loadMe(true)
@@ -509,6 +634,7 @@ export function App() {
       es = source
       source.onopen = () => {
         errorCount = 0
+        sseBackoffAttemptRef.current = 0
         if (!disposed) setUserStreamState('live')
       }
       source.addEventListener('ready', () => {
@@ -595,14 +721,6 @@ export function App() {
       : adminOwnsStream || (tab === 'admin' && adminStreamState !== null)
         ? (adminStreamState ?? 'connecting')
         : userStreamState
-
-  useEffect(() => {
-    if (effectiveLiveStatus !== 'live') {
-      ssePulseQueuedRef.current = false
-      sseDataActiveRef.current = false
-      setSseDataActive(false)
-    }
-  }, [effectiveLiveStatus])
 
   useLiveFavicon(effectiveLiveStatus)
   const liveMeta = LIVE_STATUS_META[effectiveLiveStatus]
@@ -753,31 +871,12 @@ export function App() {
                 }}
               >
                 <ShieldCheck className="h-4 w-4 sm:h-5 sm:w-5" />
-                <span
-                  aria-label={liveMeta.label}
-                  className="absolute -right-0.5 -bottom-0.5 flex h-2.5 w-2.5 items-center justify-center"
-                >
-                  {(effectiveLiveStatus === 'connecting' || effectiveLiveStatus === 'reconnecting') && (
-                    <span
-                      className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full opacity-65"
-                      style={{ backgroundColor: liveMeta.dotCssVar }}
-                    />
-                  )}
-                  {effectiveLiveStatus === 'live' && sseDataActive && (
-                    <span
-                      onAnimationIteration={handleSSEWaveIteration}
-                      className="sse-ping-wave absolute inline-flex h-full w-full rounded-full opacity-65"
-                      style={{ backgroundColor: liveMeta.dotCssVar }}
-                    />
-                  )}
-                  <span
-                    className="relative inline-flex h-2.5 w-2.5 rounded-full"
-                    style={{
-                      backgroundColor: liveMeta.dotCssVar,
-                      boxShadow: '0 0 0 2px var(--surface)',
-                    }}
-                  />
-                </span>
+                <LiveStatusDot
+                  status={effectiveLiveStatus}
+                  label={liveMeta.label}
+                  dotCssVar={liveMeta.dotCssVar}
+                  pulseBus={ssePulseBus}
+                />
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -1006,6 +1105,7 @@ export function App() {
                 onNotice={showNotice}
                 onConfirm={confirm}
                 onLogoutForPasskey={() => void handleLogout(true)}
+                onUnsavedSecretChange={handleUnsavedSecretChange}
               />
             </Suspense>
           </ErrorBoundary>

@@ -18,20 +18,25 @@ interface Props {
 export function Dashboard({ me, onRefresh, onGoKeys, onPreloadKeys, onNotice, onConfirm }: Props) {
   const [resettingUUID, setResettingUUID] = useState(false)
   const [resettingToken, setResettingToken] = useState(false)
-  const cooldownDeadlineRef = useRef<number>(
-    me.uuid_reset_cooldown_remaining_sec > 0 ? Date.now() + me.uuid_reset_cooldown_remaining_sec * 1000 : 0,
-  )
+  const computeDeadline = (m: MeResponse) => {
+    if (m.uuid_reset_cooldown_remaining_sec <= 0) return 0
+    return (m._fetchedAtMs ?? Date.now()) + m.uuid_reset_cooldown_remaining_sec * 1000
+  }
+  const cooldownDeadlineRef = useRef<number>(computeDeadline(me))
   const lastSyncedMeRef = useRef<MeResponse>(me)
-  const [cooldownSec, setCooldownSec] = useState(me.uuid_reset_cooldown_remaining_sec)
+  const [cooldownSec, setCooldownSec] = useState(() => {
+    const dl = computeDeadline(me)
+    return dl > 0 ? Math.max(0, Math.ceil((dl - Date.now()) / 1000)) : 0
+  })
 
-  // Only reset the wall-clock deadline when a fresh MeResponse arrives, NOT when
-  // React 19 <Activity> re-runs effects on hidden -> visible tab transitions.
+  // Anchor the wall-clock deadline to api.getMe()'s receipt timestamp (_fetchedAtMs)
+  // so React 19 <Activity> deferred effects never shift or restart an expired cooldown.
   useEffect(() => {
     if (lastSyncedMeRef.current === me) return
     lastSyncedMeRef.current = me
-    const rem = me.uuid_reset_cooldown_remaining_sec
-    cooldownDeadlineRef.current = rem > 0 ? Date.now() + rem * 1000 : 0
-    setCooldownSec(rem)
+    const dl = computeDeadline(me)
+    cooldownDeadlineRef.current = dl
+    setCooldownSec(dl > 0 ? Math.max(0, Math.ceil((dl - Date.now()) / 1000)) : 0)
   }, [me])
 
   const hasCooldown = cooldownSec > 0

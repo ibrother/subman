@@ -207,6 +207,13 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 		evCh = evSub.ch
 	}
 
+	// Re-check admin status AFTER registering the subscription to close the TOCTOU window
+	// where another admin disables/demotes/deletes this account before subscribeAdmin completes.
+	if current, err := s.store.GetUserByID(r.Context(), user.ID); err != nil || !current.Enabled || current.Role != "admin" {
+		writeError(w, http.StatusForbidden, "管理员权限已变更或账号已被禁用")
+		return
+	}
+
 	rc := http.NewResponseController(w)
 	// Disable http.Server.WriteTimeout for this long-lived SSE stream only;
 	// each individual frame write enforces sseWriteTimeout.

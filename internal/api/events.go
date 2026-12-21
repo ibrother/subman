@@ -372,6 +372,13 @@ func (s *Server) handleUserStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unsubscribe()
 
+	// Re-check user status AFTER registering the subscription to close the TOCTOU window
+	// where an admin disables/deletes the account between middleware auth and subscribeUser.
+	if current, err := s.store.GetUserByID(r.Context(), user.ID); err != nil || !current.Enabled {
+		writeError(w, http.StatusForbidden, "账号已被管理员禁用，请联系管理员")
+		return
+	}
+
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 

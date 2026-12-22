@@ -239,7 +239,7 @@ func (s *Store) ListUserInboundIDs(ctx context.Context, userID int64) ([]int64, 
 	return out, rows.Err()
 }
 
-func (s *Store) ListAllUserInboundIDs(ctx context.Context) (map[int64][]int64, error) {
+func (s *Store) listAllUserInboundIDs(ctx context.Context) (map[int64][]int64, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT user_id, inbound_id FROM user_inbounds ORDER BY user_id ASC, inbound_id ASC
 	`)

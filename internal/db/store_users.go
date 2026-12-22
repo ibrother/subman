@@ -407,7 +407,7 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 		return out, nil
 	}
 
-	ibMap, err := s.ListAllUserInboundIDs(ctx)
+	ibMap, err := s.listAllUserInboundIDs(ctx)
 	if err != nil {
 		return nil, err
 	}

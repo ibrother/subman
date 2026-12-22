@@ -225,7 +225,7 @@ func (m *Manager) serverSyncMu(serverID int64) *sync.Mutex {
 // ForgetServer closes the gRPC client for grpcAddr and evicts all in-memory
 // health/inbound/runtime caches associated with serverID.
 func (m *Manager) ForgetServer(serverID int64, grpcAddr string) {
-	m.CloseClient(grpcAddr)
+	m.closeClient(grpcAddr)
 	m.stateMu.Lock()
 	delete(m.healthState, serverID)
 	delete(m.inboundState, serverID)
@@ -233,7 +233,7 @@ func (m *Manager) ForgetServer(serverID int64, grpcAddr string) {
 	m.stateMu.Unlock()
 }
 
-func (m *Manager) CloseClient(grpcAddr string) {
+func (m *Manager) closeClient(grpcAddr string) {
 	addr := strings.TrimSpace(grpcAddr)
 	if addr == "" {
 		return
@@ -476,7 +476,8 @@ func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, 
 
 	persisted, err := m.store.SyncDiscoveredInbounds(ctx, sv.ID, sv.AutoBindNewUsers, liveInputs)
 	if err != nil {
-		return nil, err
+		m.logger.Error("persist discovered inbounds failed", "server", sv.Name, "err", err)
+		return nil, errors.New("保存 Inbound 发现结果失败")
 	}
 	m.stateMu.Lock()
 	m.inboundState[sv.ID] = serverInboundCache{sig: sig, persistedAt: time.Now()}

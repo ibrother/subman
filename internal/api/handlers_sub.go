@@ -15,6 +15,10 @@ import (
 // Cf-Access-Jwt-Assertion Service Token JWT (common_name == sub_cf_client_id).
 // Any unauthorized, invalid, disabled, or key-less request returns an opaque empty 404.
 func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
 	if s.subVerifier != nil {
 		rawJWT := auth.ExtractTokenFromRequest(r)
 		if rawJWT == "" {

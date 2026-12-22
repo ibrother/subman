@@ -63,8 +63,8 @@
   }
 
   function niceByteCeil(val: number): number {
-    if (val <= 0) return 1024
-    const units = [1, 1024, 1024 ** 2, 1024 ** 3, 1024 ** 4]
+    if (val <= 0) return 1000
+    const units = [1, 1000, 1000 ** 2, 1000 ** 3, 1000 ** 4]
     let unit = 1
     for (const u of units) {
       if (val >= u) unit = u
@@ -72,7 +72,7 @@
     const scaled = val / unit
     const steps = [
       1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200, 250, 300, 400, 500, 600, 800,
-      1024,
+      1000,
     ]
     const nice = steps.find((s) => s >= scaled) ?? Math.ceil(scaled)
     return nice * unit

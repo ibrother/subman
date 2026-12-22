@@ -643,21 +643,21 @@ class AdminStore {
   patchNodes = (updater: (prev: AdminNode[]) => AdminNode[]) => {
     this.mutationSeq += 1
     if (this.data) {
-      this.data = { ...this.data, nodes: updater(this.data.nodes) }
+      this.data.nodes = updater(this.data.nodes)
     }
   }
 
   patchServers = (updater: (prev: ServerInfo[]) => ServerInfo[]) => {
     this.mutationSeq += 1
     if (this.data) {
-      this.data = { ...this.data, servers: updater(this.data.servers) }
+      this.data.servers = updater(this.data.servers)
     }
   }
 
   patchInbounds = (updater: (prev: ServerInbound[]) => ServerInbound[]) => {
     this.mutationSeq += 1
     if (this.data) {
-      this.data = { ...this.data, server_inbounds: updater(this.data.server_inbounds) }
+      this.data.server_inbounds = updater(this.data.server_inbounds)
     }
   }
 

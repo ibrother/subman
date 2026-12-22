@@ -98,10 +98,10 @@
     return on(window, 'keydown', onKeyDown)
   })
 
-  function bytesToGBInput(bytes: number): string {
-    if (!bytes || bytes <= 0) return ''
+  function bytesToGBInput(bytes: number, allowZero = false): string {
+    if (!bytes || bytes <= 0) return allowZero ? '0' : ''
     const gb = bytes / DECIMAL_GB
-    return Number(gb.toFixed(3)).toString()
+    return Number(gb.toFixed(6)).toString()
   }
 
   function openQuotaEditor(sv: ServerInfo) {
@@ -117,7 +117,7 @@
       trafficMultiplier: sv.traffic_multiplier === 1 ? 1 : 2,
       resetCycleType: sv.reset_cycle_type === 'rolling_30d' ? 'rolling_30d' : 'monthly_day',
       resetDay: sv.reset_day >= 1 && sv.reset_day <= 31 ? sv.reset_day : 1,
-      resetAnchorDate: sv.reset_anchor_date || formatDateYMD(sv.created_at),
+      resetAnchorDate: sv.reset_anchor_date || formatDateYMD(sv.created_at, sv.reset_timezone || 'UTC'),
       resetTimezone: sv.reset_timezone || 'UTC',
     }
   }
@@ -132,7 +132,10 @@
     calibrateServerId = sv.id
     calibrateForm = {
       mode: 'remaining',
-      valueGB: bytesToGBInput(sv.quota_status?.raw_remaining_bytes ?? sv.monthly_quota_bytes),
+      valueGB: bytesToGBInput(
+        Math.min(sv.quota_status?.raw_remaining_bytes ?? sv.monthly_quota_bytes, sv.monthly_quota_bytes),
+        true,
+      ),
     }
   }
 
@@ -223,6 +226,7 @@
   }
 
   function openCreateServer() {
+    if (!isSeedAdmin) return
     editingServer = null
     serverForm = {
       name: '',
@@ -334,7 +338,7 @@
   }
 
   async function handleDeleteServer(sv: ServerInfo) {
-    if (busyServerIds.has(sv.id)) return
+    if (!isSeedAdmin || busyServerIds.has(sv.id)) return
     const ok = await confirmStore.ask({
       title: `确认删除 Xray 节点「${sv.name}」？`,
       description: `将删除节点记录 ${sv.grpc_addr} 及其全部关联数据，此操作不可恢复。`,
@@ -349,8 +353,20 @@
     if (!ok) return
     busyServerIds.add(sv.id)
     try {
+      const childInboundIds = new Set(
+        (adminStore.inboundsByServer.get(sv.id) ?? []).map((item) => item.id),
+      )
       await adminApi.deleteServer(sv.id)
       adminStore.removeServer(sv.id)
+      if (quotaServerId === sv.id) quotaServerId = null
+      if (calibrateServerId === sv.id) calibrateServerId = null
+      if (editingServer?.id === sv.id) {
+        editingServer = null
+        showServerForm = false
+      }
+      if (editingFlowInboundId !== null && childInboundIds.has(editingFlowInboundId)) {
+        editingFlowInboundId = null
+      }
       toastStore.show(`已删除 Xray 节点「${sv.name}」`, 'ok')
     } catch (err) {
       sessionStore.handleMutationError(err, '删除 Xray 节点失败', { checkForbidden: true })
@@ -456,6 +472,9 @@
     try {
       await adminApi.deleteInbound(ib.id)
       adminStore.removeInbound(ib.id)
+      if (editingFlowInboundId === ib.id) {
+        editingFlowInboundId = null
+      }
       toastStore.show(`已删除 Inbound 记录 ${ib.inbound_tag}`, 'ok')
     } catch (err) {
       sessionStore.handleMutationError(err, '删除 Inbound 记录失败', { checkForbidden: true })
@@ -522,14 +541,16 @@
           Flow 再启用）。新用户自动绑定采用节点与 Inbound 双重开关「同时开启」门禁。
         </p>
       </div>
-      <button
-        type="button"
-        onclick={openCreateServer}
-        class="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-      >
-        <Plus class="h-3.5 w-3.5" />
-        新增 Xray 节点
-      </button>
+      {#if isSeedAdmin}
+        <button
+          type="button"
+          onclick={openCreateServer}
+          class="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          新增 Xray 节点
+        </button>
+      {/if}
     </div>
 
     {#if data.discovery_errors && data.discovery_errors.length > 0}
@@ -567,11 +588,12 @@
           </div>
           <div>
             <label for="sv-grpc" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
-              Xray gRPC 地址
+              Xray gRPC 地址{!isSeedAdmin ? '（仅种子超管可修改）' : ''}
             </label>
             <input
               id="sv-grpc"
               required
+              disabled={!isSeedAdmin}
               bind:value={serverForm.grpc_addr}
               placeholder="127.0.0.1:10085"
               autocomplete="off"
@@ -760,15 +782,17 @@
                   <Edit3 class="h-3 w-3" />
                   编辑
                 </button>
-                <button
-                  type="button"
-                  disabled={serverBusy}
-                  onclick={() => void handleDeleteServer(sv)}
-                  class="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                >
-                  <Trash2 class="h-3 w-3" />
-                  删除
-                </button>
+                {#if isSeedAdmin}
+                  <button
+                    type="button"
+                    disabled={serverBusy}
+                    onclick={() => void handleDeleteServer(sv)}
+                    class="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                  >
+                    <Trash2 class="h-3 w-3" />
+                    删除
+                  </button>
+                {/if}
               </div>
             </div>
           </div>
@@ -819,10 +843,16 @@
                     ? '固定 30 天'
                     : `每月 ${sv.reset_day} 日`}（{sv.reset_timezone}）· 下次重置 {formatDateYMD(
                     qs.next_reset_at,
+                    sv.reset_timezone,
                   )}
                 </span>
               </div>
               <div
+                role="progressbar"
+                aria-label={`${sv.name} 月度流量使用进度`}
+                aria-valuenow={quotaUsedPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
                 class="mt-2 h-1.5 w-full overflow-hidden rounded-full"
                 style="background-color: var(--border)"
               >
@@ -978,7 +1008,10 @@
                     onchange={() => {
                       if (!qs) return
                       calibrateForm.valueGB = bytesToGBInput(
-                        calibrateForm.mode === 'remaining' ? qs.raw_remaining_bytes : qs.raw_used_bytes,
+                        calibrateForm.mode === 'remaining'
+                          ? Math.min(qs.raw_remaining_bytes, sv.monthly_quota_bytes)
+                          : qs.raw_used_bytes,
+                        true,
                       )
                     }}
                     class="panel-input px-2.5 py-1.5 text-base sm:text-xs"

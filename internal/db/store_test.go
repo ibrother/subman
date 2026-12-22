@@ -807,6 +807,23 @@ func TestServerQuotaCycleWindows(t *testing.T) {
 			wantStart: "2026-01-31T00:00:00Z",
 			wantNext:  "2026-03-02T00:00:00Z",
 		},
+		{
+			name:      "rolling_30d >292 years apart does not saturate time.Duration",
+			sv:        Server{ResetCycleType: ResetCycleRolling30d, ResetAnchorDate: "1600-01-01", ResetTimezone: "UTC"},
+			now:       "2026-02-10T05:00:00Z", // 155,634 days (mod 30 = 24) -> Jan 17 .. Feb 16
+			wantStart: "2026-01-17T00:00:00Z",
+			wantNext:  "2026-02-16T00:00:00Z",
+		},
+	}
+
+	if _, err := ValidateServerQuotaConfig(ServerQuotaConfig{
+		MonthlyQuotaBytes: 1_000_000_000,
+		TrafficMultiplier: 2,
+		ResetCycleType:    ResetCycleRolling30d,
+		ResetAnchorDate:   "1969-12-31",
+		ResetTimezone:     "UTC",
+	}); err == nil {
+		t.Fatal("expected ValidateServerQuotaConfig to reject anchor year < 1970")
 	}
 
 	for _, tc := range cases {

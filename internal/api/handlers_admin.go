@@ -781,8 +781,7 @@ func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request
 
 	var syncRes *xray.ServerSyncResult
 	if s.xrayMgr != nil && updated.ServerEnabled {
-		res := s.xrayMgr.SyncServer(r.Context(), updated.ServerID)
-		syncRes = &res
+		syncRes = new(s.xrayMgr.SyncServer(r.Context(), updated.ServerID))
 	}
 	if existing.Enabled != updated.Enabled {
 		s.events.publishAdminAndAllUsers("inbound_update", fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag))
@@ -854,8 +853,7 @@ func (s *Server) handleAdminBindAllUsersToInbound(w http.ResponseWriter, r *http
 
 	var syncRes *xray.ServerSyncResult
 	if s.xrayMgr != nil && existing.ServerEnabled && existing.Enabled {
-		res := s.xrayMgr.SyncServer(r.Context(), existing.ServerID)
-		syncRes = &res
+		syncRes = new(s.xrayMgr.SyncServer(r.Context(), existing.ServerID))
 	}
 	updated, err := s.store.GetServerInbound(r.Context(), inboundID)
 	if err != nil {
@@ -898,6 +896,10 @@ func validateGRPCAddr(raw string) error {
 
 func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可新增 Xray 服务器")
+		return
+	}
 	var req serverRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -960,6 +962,10 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "查询服务器失败")
+		return
+	}
+	if !s.cfg.IsSeedAdmin(actor.Email) && strings.TrimSpace(req.GRPCAddr) != existing.GRPCAddr {
+		writeError(w, http.StatusForbidden, "仅种子超管可修改服务器 gRPC 地址")
 		return
 	}
 
@@ -1134,6 +1140,10 @@ func (s *Server) handleAdminCalibrateServerQuota(w http.ResponseWriter, r *http.
 
 func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可删除 Xray 服务器")
+		return
+	}
 	svID, err := parsePathID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的服务器 ID")

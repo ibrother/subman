@@ -134,6 +134,10 @@
     try {
       await adminApi.deleteNode(n.id)
       adminStore.removeNode(n.id)
+      if (editingNode?.id === n.id) {
+        editingNode = null
+        showNodeForm = false
+      }
       toastStore.show('节点模板已删除', 'ok')
     } catch (err) {
       sessionStore.handleMutationError(err, '删除节点模板失败', { checkForbidden: true })

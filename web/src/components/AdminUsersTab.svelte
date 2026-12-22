@@ -422,6 +422,7 @@
           />
           <input
             type="text"
+            aria-label="搜索邮箱或 UUID"
             bind:value={userSearch}
             placeholder="搜索邮箱或 UUID..."
             class="panel-input w-full py-1.5 pr-7 pl-8 text-base sm:text-xs"
@@ -444,6 +445,7 @@
             {const active = $derived(userStatusFilter === item.id)}
             <button
               type="button"
+              aria-pressed={active}
               onclick={() => (userStatusFilter = item.id)}
               class="rounded-full px-2.5 py-1 text-[11px] font-medium transition"
               style={active

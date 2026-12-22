@@ -149,7 +149,8 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	// Subscription endpoint (CF Access Service Token or Bypass + high-entropy token + multi-device PQ ciphertext).
-	mux.HandleFunc("GET /sub/{token}", s.handleSubscription)
+	// Registered method-agnostically so non-GET/HEAD probes receive opaque empty 404 (never 405 + Allow).
+	mux.HandleFunc("/sub/{token}", s.handleSubscription)
 
 	// Loopback-only internal hook for systemd ExecStartPost zero-delay replay.
 	// Registered method-agnostically so external/proxied probes never receive 405 + Allow.
@@ -193,8 +194,28 @@ func (s *Server) Handler() http.Handler {
 	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "跨站请求被拒绝")
 	}))
+	csrfProtected := csrf.Handler(mux)
 
-	return s.securityHeadersMiddleware(s.loggingMiddleware(csrf.Handler(mux)))
+	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cleanPath := path.Clean("/" + r.URL.Path)
+		// Non-cookie subscription endpoint: bypass CSRF so external cross-origin probes
+		// receive opaque empty 404 instead of revealing a 403 JSON CSRF error.
+		if strings.HasPrefix(cleanPath, "/sub/") || cleanPath == "/sub" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		// Loopback-only operational endpoints: fail closed with opaque empty 404 before
+		// CSRF checks so external/proxied probes never observe a 403 JSON response.
+		if cleanPath == "/healthz" || cleanPath == "/internal/resync" {
+			if !isLoopbackRemote(r.RemoteAddr) || isProxiedRequest(r) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+		}
+		csrfProtected.ServeHTTP(w, r)
+	})
+
+	return s.securityHeadersMiddleware(s.loggingMiddleware(gated))
 }
 
 type ctxKey string
@@ -317,14 +338,21 @@ func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
 }
 
 func isProxiedRequest(r *http.Request) bool {
-	return strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
-		strings.TrimSpace(r.Header.Get("Cf-Ray")) != "" ||
-		strings.TrimSpace(r.Header.Get("Cf-Access-Jwt-Assertion")) != "" ||
-		strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
-		strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")) != "" ||
-		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" ||
-		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
-		strings.TrimSpace(r.Header.Get("Via")) != ""
+	for _, h := range []string{
+		"CF-Connecting-IP",
+		"Cf-Ray",
+		"Cf-Access-Jwt-Assertion",
+		"X-Forwarded-For",
+		"X-Forwarded-Proto",
+		"X-Real-IP",
+		"Forwarded",
+		"Via",
+	} {
+		if len(r.Header.Values(h)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) spaHandler() http.Handler {

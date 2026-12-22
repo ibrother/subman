@@ -280,10 +280,41 @@ export function formatDateTime(iso: string | null): string {
   return zhDateTimeFormatter.format(d)
 }
 
-export function formatDateYMD(iso: string | null | undefined): string {
+const ymdFormattersByTZ = new Map<string, Intl.DateTimeFormat>()
+
+function getYMDFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  let fmt = ymdFormattersByTZ.get(timeZone)
+  if (fmt) return fmt
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+    if (ymdFormattersByTZ.size < 32) {
+      ymdFormattersByTZ.set(timeZone, fmt)
+    }
+    return fmt
+  } catch {
+    return null
+  }
+}
+
+export function formatDateYMD(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
+  if (timeZone) {
+    const fmt = getYMDFormatter(timeZone)
+    if (fmt) {
+      const parts = fmt.formatToParts(d)
+      const y = parts.find((p) => p.type === 'year')?.value
+      const m = parts.find((p) => p.type === 'month')?.value
+      const day = parts.find((p) => p.type === 'day')?.value
+      if (y && m && day) return `${y}-${m}-${day}`
+    }
+  }
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')

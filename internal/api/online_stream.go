@@ -269,6 +269,10 @@ func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if evSub != nil && evSub.revoked.Load() {
+		writeSSEAuthExpired(w, rc, "revoked")
+		return
+	}
 	if len(initial) > 0 {
 		if !writeSSEFrame(w, rc, "online", initial) {
 			return

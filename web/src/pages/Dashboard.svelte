@@ -161,20 +161,6 @@
 
   <!-- Traffic summary cards -->
   <div class="grid grid-cols-2 gap-3 {avail ? 'lg:grid-cols-4' : 'sm:grid-cols-3'} sm:gap-4">
-    {#if avail}
-      <div class="panel-card p-3.5 sm:p-4">
-        <p class="text-xs font-medium" style="color: var(--text-muted)">剩余可用</p>
-        <p
-          class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl"
-          style="color: {avail.remaining_bytes <= 0 ? 'var(--danger)' : 'var(--ok)'}"
-        >
-          {formatBytes(avail.remaining_bytes)}
-        </p>
-        <p class="mt-1 text-[11px] sm:text-xs" style="color: var(--text-muted)">
-          下次重置：{formatDateYMD(avail.next_reset_at)}
-        </p>
-      </div>
-    {/if}
     <div class="panel-card p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">
         今日流量（{tz.offsetLabel}）
@@ -195,6 +181,20 @@
         ↑ {formatBytes(t.month_uplink_bytes)} · ↓ {formatBytes(t.month_downlink_bytes)}
       </p>
     </div>
+    {#if avail}
+      <div class="panel-card p-3.5 sm:p-4">
+        <p class="text-xs font-medium" style="color: var(--text-muted)">剩余可用</p>
+        <p
+          class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl"
+          style="color: {avail.remaining_bytes <= 0 ? 'var(--danger)' : 'var(--ok)'}"
+        >
+          {formatBytes(avail.remaining_bytes)}
+        </p>
+        <p class="mt-1 text-[11px] sm:text-xs" style="color: var(--text-muted)">
+          下次重置：{formatDateYMD(avail.next_reset_at)}
+        </p>
+      </div>
+    {/if}
     <div class="panel-card {avail ? '' : 'col-span-2 sm:col-span-1'} p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">历史总计</p>
       <p class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">

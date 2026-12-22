@@ -79,11 +79,15 @@ func ValidateServerQuotaConfig(cfg ServerQuotaConfig) (ServerQuotaConfig, error)
 		if cfg.ResetAnchorDate == "" {
 			return cfg, errors.New("固定 30 天周期必须填写起始参考日期（YYYY-MM-DD）")
 		}
-		if _, err := time.Parse("2006-01-02", cfg.ResetAnchorDate); err != nil {
+		parsed, err := time.Parse("2006-01-02", cfg.ResetAnchorDate)
+		if err != nil {
 			return cfg, errors.New("起始参考日期格式错误，请使用 YYYY-MM-DD")
 		}
+		if parsed.Year() < 1970 || parsed.Year() > 2100 {
+			return cfg, errors.New("起始参考日期年份必须在 1970 到 2100 之间")
+		}
 	} else if cfg.ResetAnchorDate != "" {
-		if _, err := time.Parse("2006-01-02", cfg.ResetAnchorDate); err != nil {
+		if parsed, err := time.Parse("2006-01-02", cfg.ResetAnchorDate); err != nil || parsed.Year() < 1970 || parsed.Year() > 2100 {
 			cfg.ResetAnchorDate = ""
 		}
 	}
@@ -120,7 +124,7 @@ func clampedMonthStart(year int, month time.Month, day int, loc *time.Location) 
 	return time.Date(base.Year(), base.Month(), d, 0, 0, 0, 0, loc)
 }
 
-func floorDivInt(a, b int) int {
+func floorDivInt64(a, b int64) int64 {
 	q := a / b
 	r := a % b
 	if r < 0 {
@@ -148,10 +152,11 @@ func ComputeServerCycleWindow(sv Server, now time.Time) (cycleStart, nextResetAt
 		}
 
 		todayUTC := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
-		diffDays := int(todayUTC.Sub(anchorUTC) / (24 * time.Hour))
-		periods := floorDivInt(diffDays, 30)
-		startUTC := anchorUTC.AddDate(0, 0, periods*30)
-		nextUTC := startUTC.AddDate(0, 0, 30)
+		// Use exact Unix-day int64 math instead of time.Duration (which saturates beyond ±292 years).
+		diffDays := (todayUTC.Unix() - anchorUTC.Unix()) / 86400
+		periods := floorDivInt64(diffDays, 30)
+		startUTC := time.Unix(anchorUTC.Unix()+periods*30*86400, 0).UTC()
+		nextUTC := time.Unix(startUTC.Unix()+30*86400, 0).UTC()
 
 		cycleStart = time.Date(startUTC.Year(), startUTC.Month(), startUTC.Day(), 0, 0, 0, 0, loc)
 		nextResetAt = time.Date(nextUTC.Year(), nextUTC.Month(), nextUTC.Day(), 0, 0, 0, 0, loc)
@@ -216,9 +221,9 @@ func ComputeServerQuotaStatus(sv Server, xrayCycleBytes int64, now time.Time) *S
 	}
 }
 
-// GetServerXrayTrafficSinceHour sums all Xray inbound traffic (uplink + downlink) for a server
+// getServerXrayTrafficSinceHour sums all Xray inbound traffic (uplink + downlink) for a server
 // from startHourUTC ("YYYY-MM-DDTHH") onward.
-func (s *Store) GetServerXrayTrafficSinceHour(ctx context.Context, serverID int64, startHourUTC string) (int64, error) {
+func (s *Store) getServerXrayTrafficSinceHour(ctx context.Context, serverID int64, startHourUTC string) (int64, error) {
 	var total int64
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(uplink_bytes + downlink_bytes), 0)
@@ -238,7 +243,7 @@ func (s *Store) ComputeServerQuotaStatuses(ctx context.Context, servers []Server
 		}
 		cycleStart, _ := ComputeServerCycleWindow(servers[i], now)
 		startHourUTC := cycleStart.UTC().Format("2006-01-02T15")
-		xrayBytes, err := s.GetServerXrayTrafficSinceHour(ctx, servers[i].ID, startHourUTC)
+		xrayBytes, err := s.getServerXrayTrafficSinceHour(ctx, servers[i].ID, startHourUTC)
 		if err != nil {
 			return nil, err
 		}

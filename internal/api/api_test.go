@@ -1726,4 +1726,76 @@ func TestServerQuotaRBACCalibrationAndMeAggregation(t *testing.T) {
 	if meResp.AvailableTraffic == nil || meResp.AvailableTraffic.RemainingBytes != 310_000_000_000 || meResp.AvailableTraffic.TotalBytes != 500_000_000_000 || meResp.AvailableTraffic.NextResetAt == "" {
 		t.Fatalf("unexpected alice available_traffic: %+v", meResp.AvailableTraffic)
 	}
+
+	// 6. Co-admin MUST be rejected (403) when creating/deleting servers or changing grpc_addr,
+	// while still allowed to toggle enabled/auto_bind on existing servers.
+	coCreateReq := httptest.NewRequest(http.MethodPost, "/api/admin/servers",
+		strings.NewReader(`{"name":"rogue","grpc_addr":"127.0.0.1:9999","enabled":false,"auto_bind_new_users":false}`))
+	coCreateReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coCreateRec := httptest.NewRecorder()
+	h.ServeHTTP(coCreateRec, coCreateReq)
+	if coCreateRec.Code != http.StatusForbidden {
+		t.Fatalf("expected co-admin 403 on POST /api/admin/servers, got %d %s", coCreateRec.Code, coCreateRec.Body.String())
+	}
+
+	coChangeAddrReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", sv.ID),
+		strings.NewReader(`{"name":"dmit-lax","grpc_addr":"10.0.0.1:9999","enabled":true,"auto_bind_new_users":false}`))
+	coChangeAddrReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coChangeAddrRec := httptest.NewRecorder()
+	h.ServeHTTP(coChangeAddrRec, coChangeAddrReq)
+	if coChangeAddrRec.Code != http.StatusForbidden {
+		t.Fatalf("expected co-admin 403 when mutating grpc_addr, got %d %s", coChangeAddrRec.Code, coChangeAddrRec.Body.String())
+	}
+
+	coDelReq := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/servers/%d", sv.ID), nil)
+	coDelReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coDelRec := httptest.NewRecorder()
+	h.ServeHTTP(coDelRec, coDelReq)
+	if coDelRec.Code != http.StatusForbidden {
+		t.Fatalf("expected co-admin 403 on DELETE /api/admin/servers, got %d %s", coDelRec.Code, coDelRec.Body.String())
+	}
+
+	coToggleReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", sv.ID),
+		strings.NewReader(`{"name":"dmit-lax","grpc_addr":"127.0.0.1:10085","enabled":false,"auto_bind_new_users":true}`))
+	coToggleReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coToggleRec := httptest.NewRecorder()
+	h.ServeHTTP(coToggleRec, coToggleReq)
+	if coToggleRec.Code != http.StatusOK {
+		t.Fatalf("expected co-admin 200 when toggling enabled with unchanged grpc_addr, got %d %s", coToggleRec.Code, coToggleRec.Body.String())
+	}
+}
+
+func TestStealthSubAndOperationalOpaque404(t *testing.T) {
+	srv, _ := setupTestAPI(t)
+	defer srv.Close()
+	h := srv.Handler()
+
+	// Non-GET/HEAD probes & cross-origin POST to /sub/{token} must return opaque empty 404 (never 405+Allow or 403 JSON).
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodOptions} {
+		req := httptest.NewRequest(method, "/sub/probe-token-1234567890", nil)
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || rec.Body.Len() != 0 || rec.Header().Get("Allow") != "" {
+			t.Fatalf("%s /sub/probe: expected opaque empty 404 without Allow, got %d allow=%q body=%q",
+				method, rec.Code, rec.Header().Get("Allow"), rec.Body.String())
+		}
+	}
+
+	// Cross-origin proxied POST to /healthz and /internal/resync (including empty-first multi-line X-Forwarded-For) must return opaque empty 404.
+	for _, target := range []string{"/healthz", "/internal/resync"} {
+		req := httptest.NewRequest(http.MethodPost, target, nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Add("X-Forwarded-For", "")
+		req.Header.Add("X-Forwarded-For", "203.0.113.5")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || rec.Body.Len() != 0 {
+			t.Fatalf("proxied cross-origin POST %s: expected opaque empty 404, got %d body=%q",
+				target, rec.Code, rec.Body.String())
+		}
+	}
 }

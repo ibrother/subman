@@ -9,9 +9,62 @@ import (
 
 // --- Servers ---
 
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func serverSelectColumns(alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	return p + `id, ` + p + `name, ` + p + `grpc_addr, ` + p + `enabled, ` + p + `auto_bind_new_users, ` +
+		p + `last_seen_at, ` + p + `last_error, ` +
+		p + `monthly_quota_bytes, ` + p + `traffic_multiplier, ` + p + `reset_cycle_type, ` +
+		p + `reset_day, ` + p + `reset_anchor_date, ` + p + `reset_timezone, ` +
+		p + `calibration_cycle_start, ` + p + `calibration_offset_bytes, ` + p + `calibrated_at, ` +
+		p + `created_at, ` + p + `updated_at`
+}
+
+func scanServer(sc rowScanner) (Server, error) {
+	var sv Server
+	var enabled, autoBind int
+	var lastSeen, calibratedAt sql.NullString
+	var createdAt, updatedAt string
+	if err := sc.Scan(
+		&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind,
+		&lastSeen, &sv.LastError,
+		&sv.MonthlyQuotaBytes, &sv.TrafficMultiplier, &sv.ResetCycleType,
+		&sv.ResetDay, &sv.ResetAnchorDate, &sv.ResetTimezone,
+		&sv.CalibrationCycleStart, &sv.CalibrationOffsetBytes, &calibratedAt,
+		&createdAt, &updatedAt,
+	); err != nil {
+		return Server{}, err
+	}
+	sv.Enabled = enabled != 0
+	sv.AutoBindNewUsers = autoBind != 0
+	sv.LastSeenAt = parseTimePtr(lastSeen)
+	sv.CalibratedAt = parseTimePtr(calibratedAt)
+	sv.CreatedAt = parseTime(createdAt)
+	sv.UpdatedAt = parseTime(updatedAt)
+	if sv.TrafficMultiplier != 1 && sv.TrafficMultiplier != 2 {
+		sv.TrafficMultiplier = 2
+	}
+	if sv.ResetCycleType == "" {
+		sv.ResetCycleType = ResetCycleMonthlyDay
+	}
+	if sv.ResetDay < 1 || sv.ResetDay > 31 {
+		sv.ResetDay = 1
+	}
+	if sv.ResetTimezone == "" {
+		sv.ResetTimezone = "UTC"
+	}
+	return sv, nil
+}
+
 func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT id, name, grpc_addr, enabled, auto_bind_new_users, last_seen_at, last_error, created_at, updated_at
+		SELECT `+serverSelectColumns("")+`
 		FROM servers ORDER BY id ASC
 	`)
 	if err != nil {
@@ -21,43 +74,26 @@ func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 
 	var out []Server
 	for rows.Next() {
-		var sv Server
-		var enabled, autoBind int
-		var lastSeen sql.NullString
-		var createdAt, updatedAt string
-		if err := rows.Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind, &lastSeen, &sv.LastError, &createdAt, &updatedAt); err != nil {
+		sv, err := scanServer(rows)
+		if err != nil {
 			return nil, err
 		}
-		sv.Enabled = enabled != 0
-		sv.AutoBindNewUsers = autoBind != 0
-		sv.LastSeenAt = parseTimePtr(lastSeen)
-		sv.CreatedAt = parseTime(createdAt)
-		sv.UpdatedAt = parseTime(updatedAt)
 		out = append(out, sv)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) GetServer(ctx context.Context, id int64) (Server, error) {
-	var sv Server
-	var enabled, autoBind int
-	var lastSeen sql.NullString
-	var createdAt, updatedAt string
-	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, name, grpc_addr, enabled, auto_bind_new_users, last_seen_at, last_error, created_at, updated_at
+	sv, err := scanServer(s.readDB.QueryRowContext(ctx, `
+		SELECT `+serverSelectColumns("")+`
 		FROM servers WHERE id = ?
-	`, id).Scan(&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind, &lastSeen, &sv.LastError, &createdAt, &updatedAt)
+	`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sv, ErrNotFound
 	}
 	if err != nil {
 		return sv, err
 	}
-	sv.Enabled = enabled != 0
-	sv.AutoBindNewUsers = autoBind != 0
-	sv.LastSeenAt = parseTimePtr(lastSeen)
-	sv.CreatedAt = parseTime(createdAt)
-	sv.UpdatedAt = parseTime(updatedAt)
 	return sv, nil
 }
 

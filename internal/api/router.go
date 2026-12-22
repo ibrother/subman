@@ -178,6 +178,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
 	mux.Handle("POST /api/admin/servers", s.requireAdmin(s.handleAdminCreateServer))
 	mux.Handle("PUT /api/admin/servers/{id}", s.requireAdmin(s.handleAdminUpdateServer))
+	mux.Handle("PUT /api/admin/servers/{id}/quota", s.requireAdmin(s.handleAdminUpdateServerQuota))
+	mux.Handle("POST /api/admin/servers/{id}/quota/calibrate", s.requireAdmin(s.handleAdminCalibrateServerQuota))
 	mux.Handle("DELETE /api/admin/servers/{id}", s.requireAdmin(s.handleAdminDeleteServer))
 	mux.Handle("PUT /api/admin/inbounds/{id}", s.requireAdmin(s.handleAdminUpdateInbound))
 	mux.Handle("DELETE /api/admin/inbounds/{id}", s.requireAdmin(s.handleAdminDeleteInbound))

@@ -5,6 +5,20 @@ import {
   type TrafficTotals,
 } from './client'
 
+export interface ServerQuotaStatus {
+  cycle_start_at: string
+  next_reset_at: string
+  raw_quota_bytes: number
+  raw_used_bytes: number
+  raw_remaining_bytes: number
+  usable_total_bytes: number
+  usable_used_bytes: number
+  usable_remaining_bytes: number
+  exhausted: boolean
+  calibrated: boolean
+  calibrated_at?: string | null
+}
+
 export interface ServerInfo {
   id: number
   name: string
@@ -13,6 +27,14 @@ export interface ServerInfo {
   auto_bind_new_users: boolean
   last_seen_at: string | null
   last_error: string
+  monthly_quota_bytes: number
+  traffic_multiplier: number
+  reset_cycle_type: 'monthly_day' | 'rolling_30d'
+  reset_day: number
+  reset_anchor_date: string
+  reset_timezone: string
+  calibrated_at: string | null
+  quota_status?: ServerQuotaStatus | null
   created_at: string
   updated_at: string
 }
@@ -265,6 +287,32 @@ export const adminApi = {
   ) =>
     request<ServerInfo>(`/api/admin/servers/${id}`, {
       method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  updateServerQuota: (
+    id: number,
+    payload: {
+      monthly_quota_bytes: number
+      traffic_multiplier: number
+      reset_cycle_type: 'monthly_day' | 'rolling_30d'
+      reset_day: number
+      reset_anchor_date: string
+      reset_timezone: string
+    },
+  ) =>
+    request<ServerInfo>(`/api/admin/servers/${id}/quota`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  calibrateServerQuota: (
+    id: number,
+    payload: {
+      mode: 'remaining' | 'used'
+      value_bytes: number
+    },
+  ) =>
+    request<ServerInfo>(`/api/admin/servers/${id}/quota/calibrate`, {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
   deleteServer: (id: number) =>

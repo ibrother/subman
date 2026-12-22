@@ -39,6 +39,12 @@ export interface PublicNodeInfo {
   protocol: string
 }
 
+export interface UserAvailableTraffic {
+  remaining_bytes: number
+  total_bytes: number
+  next_reset_at: string
+}
+
 export interface MeResponse {
   user: UserProfile
   sub_url: string
@@ -51,6 +57,7 @@ export interface MeResponse {
   uuid_reset_cooldown_remaining_sec: number
   traffic_totals: TrafficTotals
   traffic_daily: DailyTrafficPoint[]
+  available_traffic?: UserAvailableTraffic | null
   enabled_nodes: PublicNodeInfo[]
   dev_auth_enabled: boolean
   app_version: string
@@ -229,10 +236,29 @@ export const api = {
     }),
 }
 
+// Decimal SI network traffic units (1000-based: B, KB, MB, GB, TB) aligned with VPS & telecom billing.
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let idx = Math.max(0, Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1))
+  let val = bytes / Math.pow(1000, idx)
+  if (idx > 0 && idx < units.length - 1 && Number(val.toFixed(val >= 100 ? 1 : 2)) >= 1000) {
+    idx += 1
+    val = bytes / Math.pow(1000, idx)
+  }
+  if (idx === 0) return `${Math.round(val)} B`
+  const formatted =
+    val >= 100
+      ? val.toFixed(1).replace(/\.0$/, '')
+      : val.toFixed(2).replace(/\.?0+$/, '')
+  return `${formatted} ${units[idx]}`
+}
+
+// Binary IEC memory units (1024-based: B, KiB, MiB, GiB, TiB) for process RAM stats.
+export function formatMemoryBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
-  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  const idx = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1))
   const val = bytes / Math.pow(1024, idx)
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`
 }
@@ -252,6 +278,16 @@ export function formatDateTime(iso: string | null): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return zhDateTimeFormatter.format(d)
+}
+
+export function formatDateYMD(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
 }
 
 export function formatUptime(seconds: number): string {

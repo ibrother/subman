@@ -1599,3 +1599,131 @@ func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
 	}
 	expectAdminAndAlice("node_update_enabled")
 }
+
+func TestServerQuotaRBACCalibrationAndMeAggregation(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	defer srv.Close()
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Provision co-admin and regular user.
+	for _, email := range []string{"coadmin@example.com", "alice@example.com"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.Header.Set("X-Dev-User-Email", email)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("provision %s: %d %s", email, rec.Code, rec.Body.String())
+		}
+	}
+	coAdmin, _ := st.GetUserByEmail(ctx, "coadmin@example.com")
+	alice, _ := st.GetUserByEmail(ctx, "alice@example.com")
+	if _, err := st.SetUserRole(ctx, coAdmin.ID, "admin"); err != nil {
+		t.Fatalf("promote coadmin: %v", err)
+	}
+
+	// Create server + enabled inbound + enabled node bound to Alice.
+	sv, err := st.CreateServer(ctx, "dmit-lax", "127.0.0.1:10085", true, false)
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	ibs, err := st.SyncDiscoveredInbounds(ctx, sv.ID, false, []db.DiscoveredInboundInput{{Tag: "vless-1", Protocol: "vless"}})
+	if err != nil || len(ibs) != 1 {
+		t.Fatalf("sync inbound: %v", err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, ibs[0].ID, "", true, false); err != nil {
+		t.Fatalf("enable inbound: %v", err)
+	}
+	if _, err := st.CreateNode(ctx, db.Node{
+		Name:               "LAX",
+		Protocol:           "vless",
+		MihomoYAMLTemplate: "name: LAX\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n",
+		Enabled:            true,
+		InboundIDs:         []int64{ibs[0].ID},
+	}); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if err := st.SetUserInbounds(ctx, alice.ID, []int64{ibs[0].ID}); err != nil {
+		t.Fatalf("bind alice: %v", err)
+	}
+
+	// 1. Co-admin MUST be rejected (403) on quota config & calibration endpoints.
+	coQuotaReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d/quota", sv.ID),
+		strings.NewReader(`{"monthly_quota_bytes":1000000000000,"traffic_multiplier":2,"reset_cycle_type":"monthly_day","reset_day":15,"reset_timezone":"UTC"}`))
+	coQuotaReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coQuotaRec := httptest.NewRecorder()
+	h.ServeHTTP(coQuotaRec, coQuotaReq)
+	if coQuotaRec.Code != http.StatusForbidden {
+		t.Fatalf("expected co-admin 403 on PUT quota, got %d %s", coQuotaRec.Code, coQuotaRec.Body.String())
+	}
+
+	coCalReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/servers/%d/quota/calibrate", sv.ID),
+		strings.NewReader(`{"mode":"remaining","value_bytes":500000000000}`))
+	coCalReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coCalRec := httptest.NewRecorder()
+	h.ServeHTTP(coCalRec, coCalReq)
+	if coCalRec.Code != http.StatusForbidden {
+		t.Fatalf("expected co-admin 403 on POST calibrate, got %d %s", coCalRec.Code, coCalRec.Body.String())
+	}
+
+	// 2. Oversized quota (> 1 PB) MUST be rejected with 400 to prevent int64 / JS precision overflow.
+	hugeQuotaReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d/quota", sv.ID),
+		strings.NewReader(`{"monthly_quota_bytes":2000000000000000,"traffic_multiplier":2,"reset_cycle_type":"monthly_day","reset_day":15,"reset_timezone":"UTC"}`))
+	hugeQuotaRec := httptest.NewRecorder()
+	h.ServeHTTP(hugeQuotaRec, hugeQuotaReq)
+	if hugeQuotaRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >1PB quota, got %d %s", hugeQuotaRec.Code, hugeQuotaRec.Body.String())
+	}
+
+	// 2.5. Seed admin configures 1000 GB bidirectional (2x) quota -> 500 GB client usable.
+	seedQuotaReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d/quota", sv.ID),
+		strings.NewReader(`{"monthly_quota_bytes":1000000000000,"traffic_multiplier":2,"reset_cycle_type":"monthly_day","reset_day":15,"reset_timezone":"UTC"}`))
+	seedQuotaRec := httptest.NewRecorder()
+	h.ServeHTTP(seedQuotaRec, seedQuotaReq)
+	if seedQuotaRec.Code != http.StatusOK {
+		t.Fatalf("seed admin PUT quota failed: %d %s", seedQuotaRec.Code, seedQuotaRec.Body.String())
+	}
+
+	// 3. Seed admin calibrates DMIT remaining to 620 GB -> client usable remaining = 310 GB.
+	seedCalReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/servers/%d/quota/calibrate", sv.ID),
+		strings.NewReader(`{"mode":"remaining","value_bytes":620000000000}`))
+	seedCalRec := httptest.NewRecorder()
+	h.ServeHTTP(seedCalRec, seedCalReq)
+	if seedCalRec.Code != http.StatusOK {
+		t.Fatalf("seed admin POST calibrate failed: %d %s", seedCalRec.Code, seedCalRec.Body.String())
+	}
+
+	// 4. Co-admin CAN still read quota_status via /api/admin/overview.
+	coOvReq := httptest.NewRequest(http.MethodGet, "/api/admin/overview?refresh_xray=0&include_presets=0", nil)
+	coOvReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	coOvRec := httptest.NewRecorder()
+	h.ServeHTTP(coOvRec, coOvReq)
+	if coOvRec.Code != http.StatusOK || !strings.Contains(coOvRec.Body.String(), `"raw_remaining_bytes":620000000000`) {
+		t.Fatalf("expected co-admin to view read-only quota_status, code=%d body=%s", coOvRec.Code, coOvRec.Body.String())
+	}
+
+	// 5. Alice /api/me receives strictly aggregated stealth available_traffic (310 GB remaining, no server name leak).
+	aliceMeReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	aliceMeReq.Header.Set("X-Dev-User-Email", "alice@example.com")
+	aliceMeRec := httptest.NewRecorder()
+	h.ServeHTTP(aliceMeRec, aliceMeReq)
+	if aliceMeRec.Code != http.StatusOK {
+		t.Fatalf("alice /api/me failed: %d %s", aliceMeRec.Code, aliceMeRec.Body.String())
+	}
+	if strings.Contains(aliceMeRec.Body.String(), "dmit-lax") {
+		t.Fatalf("stealth violation: server name leaked into /api/me: %s", aliceMeRec.Body.String())
+	}
+	var meResp struct {
+		AvailableTraffic *struct {
+			RemainingBytes int64  `json:"remaining_bytes"`
+			TotalBytes     int64  `json:"total_bytes"`
+			NextResetAt    string `json:"next_reset_at"`
+		} `json:"available_traffic"`
+	}
+	if err := json.Unmarshal(aliceMeRec.Body.Bytes(), &meResp); err != nil {
+		t.Fatalf("decode alice /api/me: %v", err)
+	}
+	if meResp.AvailableTraffic == nil || meResp.AvailableTraffic.RemainingBytes != 310_000_000_000 || meResp.AvailableTraffic.TotalBytes != 500_000_000_000 || meResp.AvailableTraffic.NextResetAt == "" {
+		t.Fatalf("unexpected alice available_traffic: %+v", meResp.AvailableTraffic)
+	}
+}

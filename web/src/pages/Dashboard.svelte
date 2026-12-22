@@ -4,7 +4,13 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw'
   import Server from '@lucide/svelte/icons/server'
   import ShieldCheck from '@lucide/svelte/icons/shield-check'
-  import { api, formatBytes, getBrowserTimezone, type MeResponse } from '../api/client'
+  import {
+    api,
+    formatBytes,
+    formatDateYMD,
+    getBrowserTimezone,
+    type MeResponse,
+  } from '../api/client'
   import CodeBlock from '../components/CodeBlock.svelte'
   import CopyButton from '../components/CopyButton.svelte'
   import TrafficChart from '../components/TrafficChart.svelte'
@@ -116,6 +122,7 @@
 
   const hasKeys = $derived(me.public_keys.length > 0)
   const t = $derived(me.traffic_totals)
+  const avail = $derived(me.available_traffic ?? null)
   const tz = getBrowserTimezone()
 </script>
 
@@ -153,7 +160,21 @@
   {/if}
 
   <!-- Traffic summary cards -->
-  <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
+  <div class="grid grid-cols-2 gap-3 {avail ? 'lg:grid-cols-4' : 'sm:grid-cols-3'} sm:gap-4">
+    {#if avail}
+      <div class="panel-card p-3.5 sm:p-4">
+        <p class="text-xs font-medium" style="color: var(--text-muted)">剩余可用</p>
+        <p
+          class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl"
+          style="color: {avail.remaining_bytes <= 0 ? 'var(--danger)' : 'var(--ok)'}"
+        >
+          {formatBytes(avail.remaining_bytes)}
+        </p>
+        <p class="mt-1 text-[11px] sm:text-xs" style="color: var(--text-muted)">
+          下次重置：{formatDateYMD(avail.next_reset_at)}
+        </p>
+      </div>
+    {/if}
     <div class="panel-card p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">
         今日流量（{tz.offsetLabel}）
@@ -166,7 +187,7 @@
       </p>
     </div>
     <div class="panel-card p-3.5 sm:p-4">
-      <p class="text-xs font-medium" style="color: var(--text-muted)">本月流量</p>
+      <p class="text-xs font-medium" style="color: var(--text-muted)">本月已用</p>
       <p class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl" style="color: var(--accent-text)">
         {formatBytes(t.month_uplink_bytes + t.month_downlink_bytes)}
       </p>
@@ -174,7 +195,7 @@
         ↑ {formatBytes(t.month_uplink_bytes)} · ↓ {formatBytes(t.month_downlink_bytes)}
       </p>
     </div>
-    <div class="panel-card col-span-2 p-3.5 sm:col-span-1 sm:p-4">
+    <div class="panel-card {avail ? '' : 'col-span-2 sm:col-span-1'} p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">历史总计</p>
       <p class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">
         {formatBytes(t.total_uplink_bytes + t.total_downlink_bytes)}

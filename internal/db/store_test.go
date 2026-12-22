@@ -733,3 +733,241 @@ func TestDeleteInboundOrServerDisablesDependentMultiInboundNodes(t *testing.T) {
 		t.Fatalf("expected Split-AB to be disabled after DeleteServer(svB), got %+v err=%v", nodes, err)
 	}
 }
+
+func TestServerQuotaCycleWindows(t *testing.T) {
+	mustTime := func(s string) time.Time {
+		t.Helper()
+		tm, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatalf("parse %s: %v", s, err)
+		}
+		return tm
+	}
+
+	cases := []struct {
+		name      string
+		sv        Server
+		now       string
+		wantStart string
+		wantNext  string
+	}{
+		{
+			name:      "monthly_day 31 clamped in non-leap Feb before 28th",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 31, ResetTimezone: "UTC"},
+			now:       "2026-02-15T12:00:00Z",
+			wantStart: "2026-01-31T00:00:00Z",
+			wantNext:  "2026-02-28T00:00:00Z",
+		},
+		{
+			name:      "monthly_day 31 clamped in non-leap Feb on 28th returns to Mar 31",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 31, ResetTimezone: "UTC"},
+			now:       "2026-02-28T00:00:00Z",
+			wantStart: "2026-02-28T00:00:00Z",
+			wantNext:  "2026-03-31T00:00:00Z",
+		},
+		{
+			name:      "monthly_day 31 clamped in leap Feb 2028 on 28th waits for 29th",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 31, ResetTimezone: "UTC"},
+			now:       "2028-02-28T18:00:00Z",
+			wantStart: "2028-01-31T00:00:00Z",
+			wantNext:  "2028-02-29T00:00:00Z",
+		},
+		{
+			name:      "monthly_day 31 clamped in leap Feb 2028 on 29th advances to Mar 31",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 31, ResetTimezone: "UTC"},
+			now:       "2028-02-29T00:00:00Z",
+			wantStart: "2028-02-29T00:00:00Z",
+			wantNext:  "2028-03-31T00:00:00Z",
+		},
+		{
+			name:      "monthly_day 31 clamped in April to 30th",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 31, ResetTimezone: "UTC"},
+			now:       "2026-04-30T01:00:00Z",
+			wantStart: "2026-04-30T00:00:00Z",
+			wantNext:  "2026-05-31T00:00:00Z",
+		},
+		{
+			name:      "monthly_day year boundary Dec->Jan",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 15, ResetTimezone: "UTC"},
+			now:       "2026-01-10T00:00:00Z",
+			wantStart: "2025-12-15T00:00:00Z",
+			wantNext:  "2026-01-15T00:00:00Z",
+		},
+		{
+			name:      "monthly_day IANA Asia/Shanghai UTC+8 boundary",
+			sv:        Server{ResetCycleType: ResetCycleMonthlyDay, ResetDay: 15, ResetTimezone: "Asia/Shanghai"},
+			now:       "2026-02-14T16:30:00Z", // 2026-02-15 00:30+08:00
+			wantStart: "2026-02-14T16:00:00Z",
+			wantNext:  "2026-03-14T16:00:00Z",
+		},
+		{
+			name:      "rolling_30d second period",
+			sv:        Server{ResetCycleType: ResetCycleRolling30d, ResetAnchorDate: "2026-01-01", ResetTimezone: "UTC"},
+			now:       "2026-02-10T05:00:00Z", // day +40 -> period 1: Jan 31 .. Mar 2
+			wantStart: "2026-01-31T00:00:00Z",
+			wantNext:  "2026-03-02T00:00:00Z",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotStart, gotNext := ComputeServerCycleWindow(tc.sv, mustTime(tc.now))
+			if !gotStart.UTC().Equal(mustTime(tc.wantStart)) || !gotNext.UTC().Equal(mustTime(tc.wantNext)) {
+				t.Fatalf("got [%s, %s), want [%s, %s)",
+					gotStart.UTC().Format(time.RFC3339), gotNext.UTC().Format(time.RFC3339),
+					tc.wantStart, tc.wantNext)
+			}
+		})
+	}
+}
+
+func TestServerQuotaCalibrationAndUserAggregation(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "quota.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	const GB int64 = 1_000_000_000
+
+	now := time.Date(2026, 2, 18, 10, 30, 0, 0, time.UTC)
+
+	svA, err := st.CreateServer(ctx, "dmit-a", "127.0.0.1:10085", true, false)
+	if err != nil {
+		t.Fatalf("create svA: %v", err)
+	}
+	svB, err := st.CreateServer(ctx, "vps-b", "127.0.0.1:10086", true, false)
+	if err != nil {
+		t.Fatalf("create svB: %v", err)
+	}
+	svC, err := st.CreateServer(ctx, "unmetered-c", "127.0.0.1:10087", true, false)
+	if err != nil {
+		t.Fatalf("create svC: %v", err)
+	}
+
+	// Configure A: 1000 GB bidirectional (2x -> 500 GB client usable), monthly reset day 15 (next: Mar 15).
+	svA, err = st.UpdateServerQuota(ctx, svA.ID, ServerQuotaConfig{
+		MonthlyQuotaBytes: 1000 * GB,
+		TrafficMultiplier: 2,
+		ResetCycleType:    ResetCycleMonthlyDay,
+		ResetDay:          15,
+		ResetTimezone:     "UTC",
+	}, now)
+	if err != nil {
+		t.Fatalf("update quota svA: %v", err)
+	}
+	// Configure B: 500 GB unidirectional (1x -> 500 GB client usable), monthly reset day 20 (next: Feb 20, earlier than A!).
+	svB, err = st.UpdateServerQuota(ctx, svB.ID, ServerQuotaConfig{
+		MonthlyQuotaBytes: 500 * GB,
+		TrafficMultiplier: 1,
+		ResetCycleType:    ResetCycleMonthlyDay,
+		ResetDay:          20,
+		ResetTimezone:     "UTC",
+	}, now)
+	if err != nil {
+		t.Fatalf("update quota svB: %v", err)
+	}
+	_ = svC // monthly_quota_bytes = 0 (unmetered)
+
+	// Record 100 GB Xray traffic on A in current cycle (2026-02-18T10) -> 200 GB raw DMIT used, 800 GB raw rem, 400 GB usable rem.
+	if err := st.AddTrafficDeltas(ctx, svA.ID, "2026-02-18T10", nil, map[string][2]int64{
+		"in-a1": {20 * GB, 80 * GB},
+	}); err != nil {
+		t.Fatalf("add traffic A: %v", err)
+	}
+	// Record 100 GB Xray traffic on B in current cycle -> 100 GB raw/usable used, 400 GB remaining.
+	if err := st.AddTrafficDeltas(ctx, svB.ID, "2026-02-18T10", nil, map[string][2]int64{
+		"in-b1": {10 * GB, 90 * GB},
+	}); err != nil {
+		t.Fatalf("add traffic B: %v", err)
+	}
+
+	// Calibrate A to DMIT remaining = 600 GB (implies 400 GB raw used, offset = +200 GB).
+	svA, err = st.CalibrateServerQuota(ctx, svA.ID, "remaining", 600*GB, now)
+	if err != nil {
+		t.Fatalf("calibrate A: %v", err)
+	}
+	if svA.QuotaStatus == nil || !svA.QuotaStatus.Calibrated || svA.QuotaStatus.RawRemainingBytes != 600*GB || svA.QuotaStatus.UsableRemainingBytes != 300*GB {
+		t.Fatalf("unexpected calibrated status on A: %+v", svA.QuotaStatus)
+	}
+
+	// Add 25 GB more Xray traffic in the SAME UTC hour bucket -> raw used must increase by +50 GB (zero double-counting).
+	if err := st.AddTrafficDeltas(ctx, svA.ID, "2026-02-18T10", nil, map[string][2]int64{
+		"in-a1": {5 * GB, 20 * GB},
+	}); err != nil {
+		t.Fatalf("add post-calibration traffic A: %v", err)
+	}
+	listA := []Server{svA}
+	if err := st.PopulateServerQuotaStatuses(ctx, listA, now); err != nil {
+		t.Fatalf("populate A: %v", err)
+	}
+	if listA[0].QuotaStatus.RawRemainingBytes != 550*GB || listA[0].QuotaStatus.UsableRemainingBytes != 275*GB {
+		t.Fatalf("expected 550 GB raw / 275 GB usable remaining after +25 GB xray, got %+v", listA[0].QuotaStatus)
+	}
+
+	// Advance into next cycle (2026-03-16) -> calibration offset must auto-expire!
+	nextCycleNow := time.Date(2026, 3, 16, 0, 0, 0, 0, time.UTC)
+	if err := st.PopulateServerQuotaStatuses(ctx, listA, nextCycleNow); err != nil {
+		t.Fatalf("populate A next cycle: %v", err)
+	}
+	if listA[0].QuotaStatus.Calibrated || listA[0].QuotaStatus.RawRemainingBytes != 1000*GB || listA[0].QuotaStatus.UsableRemainingBytes != 500*GB {
+		t.Fatalf("expected calibration auto-reset in next cycle, got %+v", listA[0].QuotaStatus)
+	}
+
+	// Wire up inbounds, two templates on A (dedup test!), one template on B, one on unmetered C.
+	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, false, []DiscoveredInboundInput{{Tag: "in-a1", Protocol: "vless"}, {Tag: "in-a2", Protocol: "vless"}})
+	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []DiscoveredInboundInput{{Tag: "in-b1", Protocol: "vless"}})
+	ibsC, _ := st.SyncDiscoveredInbounds(ctx, svC.ID, false, []DiscoveredInboundInput{{Tag: "in-c1", Protocol: "vless"}})
+	for _, id := range []int64{ibsA[0].ID, ibsA[1].ID, ibsB[0].ID, ibsC[0].ID} {
+		if _, err := st.UpdateServerInbound(ctx, id, "", true, false); err != nil {
+			t.Fatalf("enable inbound %d: %v", id, err)
+		}
+	}
+	for _, n := range []Node{
+		{Name: "A-1", Protocol: "vless", MihomoYAMLTemplate: "name: A-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}},
+		{Name: "A-2", Protocol: "vless", MihomoYAMLTemplate: "name: A-2\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[1].ID}},
+		{Name: "B-1", Protocol: "vless", MihomoYAMLTemplate: "name: B-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsB[0].ID}},
+		{Name: "C-1", Protocol: "vless", MihomoYAMLTemplate: "name: C-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsC[0].ID}},
+	} {
+		if _, err := st.CreateNode(ctx, n); err != nil {
+			t.Fatalf("create node %s: %v", n.Name, err)
+		}
+	}
+
+	alice, _, _ := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-a")
+	bob, _, _ := st.GetOrProvisionUser(ctx, "bob@example.com", false, "22222222-2222-4222-8222-222222222222", "tok-b")
+	if err := st.SetUserInbounds(ctx, alice.ID, []int64{ibsA[0].ID, ibsA[1].ID, ibsB[0].ID, ibsC[0].ID}); err != nil {
+		t.Fatalf("bind alice: %v", err)
+	}
+	if err := st.SetUserInbounds(ctx, bob.ID, []int64{ibsC[0].ID}); err != nil {
+		t.Fatalf("bind bob: %v", err)
+	}
+
+	// Bob only has unmetered server C -> GetUserAvailableTraffic must return nil.
+	bobAvail, err := st.GetUserAvailableTraffic(ctx, bob.ID, now)
+	if err != nil || bobAvail != nil {
+		t.Fatalf("expected nil available traffic for unmetered-only bob, got %+v err=%v", bobAvail, err)
+	}
+
+	// Alice has A (275 GB usable, next reset Mar 15) deduplicated + B (400 GB usable, next reset Feb 20).
+	aliceAvail, err := st.GetUserAvailableTraffic(ctx, alice.ID, now)
+	if err != nil || aliceAvail == nil {
+		t.Fatalf("alice available traffic failed: %+v err=%v", aliceAvail, err)
+	}
+	if aliceAvail.RemainingBytes != 675*GB || aliceAvail.TotalBytes != 1000*GB {
+		t.Fatalf("expected remaining=675GB total=1000GB (A deduplicated once + B), got %+v", aliceAvail)
+	}
+	wantSoonestReset := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
+	if !aliceAvail.NextResetAt.Equal(wantSoonestReset) {
+		t.Fatalf("expected soonest reset %s, got %s", wantSoonestReset, aliceAvail.NextResetAt)
+	}
+
+	// Over-exhaust A (used = 1200 GB on 1000 GB quota) -> A clamps to 0 and MUST NOT subtract from B's 400 GB!
+	if _, err := st.CalibrateServerQuota(ctx, svA.ID, "used", 1200*GB, now); err != nil {
+		t.Fatalf("over-exhaust A: %v", err)
+	}
+	aliceAvail, err = st.GetUserAvailableTraffic(ctx, alice.ID, now)
+	if err != nil || aliceAvail == nil || aliceAvail.RemainingBytes != 400*GB {
+		t.Fatalf("expected exhausted A clamped to 0 leaving B's 400GB intact, got %+v err=%v", aliceAvail, err)
+	}
+}

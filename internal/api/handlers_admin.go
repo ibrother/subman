@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"subman/internal/crypto"
 	"subman/internal/db"
@@ -156,9 +157,14 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		ibTrafficErr   error
 		auditLogs      []db.AuditLog
 		auditErr       error
+		quotaByServer  map[int64]*db.ServerQuotaStatus
+		quotaErr       error
 	)
 
 	var wg sync.WaitGroup
+	wg.Go(func() {
+		quotaByServer, quotaErr = s.store.ComputeServerQuotaStatuses(ctx, servers, time.Now())
+	})
 	wg.Go(func() {
 		serverInbounds, inboundsErr = s.store.ListServerInbounds(ctx)
 	})
@@ -218,6 +224,13 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	if auditErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取审计日志失败")
 		return
+	}
+	if quotaErr != nil {
+		writeError(w, http.StatusInternalServerError, "读取服务器流量配额失败")
+		return
+	}
+	for i := range servers {
+		servers[i].QuotaStatus = quotaByServer[servers[i].ID]
 	}
 
 	payload := map[string]any{
@@ -915,7 +928,9 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
 	s.events.publishAdmin("server_create", sv.Name)
-	writeJSON(w, http.StatusCreated, sv)
+	svList := []db.Server{sv}
+	_ = s.store.PopulateServerQuotaStatuses(r.Context(), svList, time.Now())
+	writeJSON(w, http.StatusCreated, svList[0])
 }
 
 func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request) {
@@ -973,6 +988,146 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		s.events.publishAdminAndAllUsers("server_update", sv.Name)
 	} else {
 		s.events.publishAdmin("server_update", sv.Name)
+	}
+	svList := []db.Server{sv}
+	_ = s.store.PopulateServerQuotaStatuses(r.Context(), svList, time.Now())
+	writeJSON(w, http.StatusOK, svList[0])
+}
+
+func (s *Server) handleAdminUpdateServerQuota(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可配置服务器流量配额")
+		return
+	}
+	svID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的服务器 ID")
+		return
+	}
+	var req struct {
+		MonthlyQuotaBytes int64  `json:"monthly_quota_bytes"`
+		TrafficMultiplier int    `json:"traffic_multiplier"`
+		ResetCycleType    string `json:"reset_cycle_type"`
+		ResetDay          int    `json:"reset_day"`
+		ResetAnchorDate   string `json:"reset_anchor_date"`
+		ResetTimezone     string `json:"reset_timezone"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	cfg, err := db.ValidateServerQuotaConfig(db.ServerQuotaConfig{
+		MonthlyQuotaBytes: req.MonthlyQuotaBytes,
+		TrafficMultiplier: req.TrafficMultiplier,
+		ResetCycleType:    req.ResetCycleType,
+		ResetDay:          req.ResetDay,
+		ResetAnchorDate:   req.ResetAnchorDate,
+		ResetTimezone:     req.ResetTimezone,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	sv, err := s.store.UpdateServerQuota(r.Context(), svID, cfg, time.Now())
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "服务器不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "更新服务器流量配额失败")
+		return
+	}
+
+	_ = s.store.AddAuditLog(
+		r.Context(),
+		&actor.ID,
+		"server_quota_update",
+		sv.Name,
+		fmt.Sprintf("quota=%d mult=%dx cycle=%s day=%d anchor=%s tz=%s",
+			sv.MonthlyQuotaBytes, sv.TrafficMultiplier, sv.ResetCycleType, sv.ResetDay, sv.ResetAnchorDate, sv.ResetTimezone),
+	)
+	if sv.Enabled {
+		s.events.publishAdminAndAllUsers("server_quota_update", sv.Name)
+	} else {
+		s.events.publishAdmin("server_quota_update", sv.Name)
+	}
+	writeJSON(w, http.StatusOK, sv)
+}
+
+func (s *Server) handleAdminCalibrateServerQuota(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可校准服务器剩余流量")
+		return
+	}
+	svID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的服务器 ID")
+		return
+	}
+	var req struct {
+		Mode       string `json:"mode"`
+		ValueBytes int64  `json:"value_bytes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "remaining" && mode != "used" {
+		writeError(w, http.StatusBadRequest, "校准模式仅支持 remaining 或 used")
+		return
+	}
+	if req.ValueBytes < 0 {
+		writeError(w, http.StatusBadRequest, "校准流量不能为负数")
+		return
+	}
+	if req.ValueBytes > db.MaxServerQuotaBytes {
+		writeError(w, http.StatusBadRequest, "校准流量超过允许上限（最大 1000000 GB）")
+		return
+	}
+
+	existing, err := s.store.GetServer(r.Context(), svID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "服务器不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询服务器失败")
+		return
+	}
+	if existing.MonthlyQuotaBytes <= 0 {
+		writeError(w, http.StatusBadRequest, "请先为该服务器设置月度流量配额后再校准")
+		return
+	}
+	if mode == "remaining" && req.ValueBytes > existing.MonthlyQuotaBytes {
+		writeError(w, http.StatusBadRequest, "校准剩余流量不能大于该服务器的月度总配额")
+		return
+	}
+
+	sv, err := s.store.CalibrateServerQuota(r.Context(), svID, mode, req.ValueBytes, time.Now())
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "服务器不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "校准服务器流量失败")
+		return
+	}
+
+	_ = s.store.AddAuditLog(
+		r.Context(),
+		&actor.ID,
+		"server_quota_calibrate",
+		sv.Name,
+		fmt.Sprintf("mode=%s value_bytes=%d", mode, req.ValueBytes),
+	)
+	if sv.Enabled {
+		s.events.publishAdminAndAllUsers("server_quota_calibrate", sv.Name)
+	} else {
+		s.events.publishAdmin("server_quota_calibrate", sv.Name)
 	}
 	writeJSON(w, http.StatusOK, sv)
 }

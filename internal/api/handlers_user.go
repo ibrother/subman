@@ -27,14 +27,16 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
 
 	var (
-		keys      []db.UserPublicKey
-		keysErr   error
-		totals    db.TrafficTotals
-		totalsErr error
-		daily     []db.DailyTrafficPoint
-		dailyErr  error
-		nodes     []db.Node
-		nodesErr  error
+		keys         []db.UserPublicKey
+		keysErr      error
+		totals       db.TrafficTotals
+		totalsErr    error
+		daily        []db.DailyTrafficPoint
+		dailyErr     error
+		nodes        []db.Node
+		nodesErr     error
+		availTraffic *db.UserAvailableTraffic
+		availErr     error
 	)
 
 	var wg sync.WaitGroup
@@ -49,6 +51,9 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	})
 	wg.Go(func() {
 		nodes, nodesErr = s.store.ListAccessibleNodesForUser(ctx, user.ID)
+	})
+	wg.Go(func() {
+		availTraffic, availErr = s.store.GetUserAvailableTraffic(ctx, user.ID, time.Now())
 	})
 	wg.Wait()
 
@@ -66,6 +71,10 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if nodesErr != nil {
 		writeError(w, http.StatusInternalServerError, "读取可用节点失败")
+		return
+	}
+	if availErr != nil {
+		writeError(w, http.StatusInternalServerError, "读取可用流量失败")
 		return
 	}
 	pubNodes := make([]publicNodeInfo, 0, len(nodes))
@@ -108,6 +117,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		"uuid_reset_cooldown_remaining_sec": cooldownRem,
 		"traffic_totals":                    totals,
 		"traffic_daily":                     daily,
+		"available_traffic":                 availTraffic,
 		"tz_offset_minutes":                 tzOffset,
 		"enabled_nodes":                     pubNodes,
 		"dev_auth_enabled":                  s.cfg.DevAuthEnabled(),

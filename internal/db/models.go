@@ -6,15 +6,25 @@ import (
 )
 
 type Server struct {
-	ID               int64      `json:"id"`
-	Name             string     `json:"name"`
-	GRPCAddr         string     `json:"grpc_addr"`
-	Enabled          bool       `json:"enabled"`
-	AutoBindNewUsers bool       `json:"auto_bind_new_users"`
-	LastSeenAt       *time.Time `json:"last_seen_at"`
-	LastError        string     `json:"last_error"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                     int64              `json:"id"`
+	Name                   string             `json:"name"`
+	GRPCAddr               string             `json:"grpc_addr"`
+	Enabled                bool               `json:"enabled"`
+	AutoBindNewUsers       bool               `json:"auto_bind_new_users"`
+	LastSeenAt             *time.Time         `json:"last_seen_at"`
+	LastError              string             `json:"last_error"`
+	MonthlyQuotaBytes      int64              `json:"monthly_quota_bytes"`
+	TrafficMultiplier      int                `json:"traffic_multiplier"`
+	ResetCycleType         string             `json:"reset_cycle_type"`
+	ResetDay               int                `json:"reset_day"`
+	ResetAnchorDate        string             `json:"reset_anchor_date"`
+	ResetTimezone          string             `json:"reset_timezone"`
+	CalibrationCycleStart  string             `json:"-"`
+	CalibrationOffsetBytes int64              `json:"-"`
+	CalibratedAt           *time.Time         `json:"calibrated_at"`
+	QuotaStatus            *ServerQuotaStatus `json:"quota_status,omitempty"`
+	CreatedAt              time.Time          `json:"created_at"`
+	UpdatedAt              time.Time          `json:"updated_at"`
 }
 
 type Node struct {

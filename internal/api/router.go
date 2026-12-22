@@ -384,6 +384,7 @@ func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Xray 同步器未启用")
 		return
 	}
+	s.xrayMgr.ResetConnections(r.Context())
 	rep := s.xrayMgr.SyncAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), nil, "xray_resync", "internal_hook", "triggered via loopback hook")
 	s.events.publishAdmin("xray_resync", "internal_hook")

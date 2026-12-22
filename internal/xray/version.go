@@ -89,6 +89,14 @@ func NewVersionTracker(xrayBinPath string) *VersionTracker {
 	}
 }
 
+// InvalidateLocalVersion clears the cached local xray binary version so the next
+// DetectLocalVersion call re-executes `xray version` (e.g. right after an Xray upgrade).
+func (vt *VersionTracker) InvalidateLocalVersion() {
+	vt.mu.Lock()
+	vt.localVerAt = time.Time{}
+	vt.mu.Unlock()
+}
+
 func (vt *VersionTracker) DetectLocalVersion(ctx context.Context) (string, string) {
 	vt.mu.Lock()
 	if !vt.localVerAt.IsZero() && time.Since(vt.localVerAt) < 5*time.Minute {

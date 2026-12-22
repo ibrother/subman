@@ -54,6 +54,7 @@ type SyncReport struct {
 const (
 	dbHeartbeatInterval = 5 * time.Minute
 	runtimeCacheTTL     = 15 * time.Second
+	runtimeErrCacheTTL  = 3 * time.Second
 )
 
 type serverHealthCache struct {
@@ -69,7 +70,7 @@ type serverInboundCache struct {
 
 type serverRuntimeCache struct {
 	info      ServerRuntimeInfo
-	fetchedAt time.Time
+	expiresAt time.Time
 }
 
 type StatsDeltaSummary struct {
@@ -155,7 +156,7 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 			m.stateMu.Lock()
 			cached, ok := m.runtimeState[sv.ID]
 			m.stateMu.Unlock()
-			if ok && time.Since(cached.fetchedAt) < runtimeCacheTTL {
+			if ok && time.Now().Before(cached.expiresAt) {
 				results[i] = cached.info
 				continue
 			}
@@ -171,18 +172,23 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 				info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
 			}
 
+			ttl := runtimeCacheTTL
 			if sv.Enabled {
+				ttl = runtimeErrCacheTTL
 				if client, err := m.getClient(sv.GRPCAddr); err == nil {
 					if sys, err := client.GetSysStats(ctx); err == nil {
 						info.UptimeSec = sys.UptimeSec
 						info.AllocBytes = sys.AllocBytes
 						info.NumGoroutine = sys.NumGoroutine
+						ttl = runtimeCacheTTL
 					}
 				}
 			}
-			m.stateMu.Lock()
-			m.runtimeState[sv.ID] = serverRuntimeCache{info: info, fetchedAt: time.Now()}
-			m.stateMu.Unlock()
+			if ctx.Err() == nil {
+				m.stateMu.Lock()
+				m.runtimeState[sv.ID] = serverRuntimeCache{info: info, expiresAt: time.Now().Add(ttl)}
+				m.stateMu.Unlock()
+			}
 			results[i] = info
 		})
 	}
@@ -253,6 +259,7 @@ func (m *Manager) closeClient(grpcAddr string) {
 }
 
 func (m *Manager) getClient(addr string) (Client, error) {
+	addr = strings.TrimSpace(addr)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if c, ok := m.clients[addr]; ok {
@@ -264,6 +271,34 @@ func (m *Manager) getClient(addr string) (Client, error) {
 	}
 	m.clients[addr] = c
 	return c, nil
+}
+
+// ResetConnections wakes up all cached gRPC clients that may be sleeping in
+// TRANSIENT_FAILURE backoff and invalidates cached runtime/version snapshots so
+// explicit recovery triggers (/internal/resync, manual admin sync) reconnect
+// and surface fresh server status/version immediately.
+func (m *Manager) ResetConnections(ctx context.Context) {
+	m.mu.Lock()
+	clients := make([]Client, 0, len(m.clients))
+	for _, c := range m.clients {
+		clients = append(clients, c)
+	}
+	m.mu.Unlock()
+
+	m.stateMu.Lock()
+	clear(m.runtimeState)
+	m.stateMu.Unlock()
+	if m.versions != nil {
+		m.versions.InvalidateLocalVersion()
+	}
+
+	var wg sync.WaitGroup
+	for _, c := range clients {
+		wg.Go(func() {
+			c.ResetConnectBackoff(ctx)
+		})
+	}
+	wg.Wait()
 }
 
 func (m *Manager) Start(ctx context.Context) {
@@ -404,6 +439,9 @@ func (m *Manager) recordServerHealth(ctx context.Context, serverID int64, seen b
 	m.stateMu.Lock()
 	prev, ok := m.healthState[serverID]
 	changed := !ok || prev.seen != seen || prev.lastErr != lastErr || now.Sub(prev.persistedAt) >= dbHeartbeatInterval
+	if seen && lastErr == "" && ok && prev.lastErr != "" {
+		delete(m.runtimeState, serverID)
+	}
 	if !force && !changed {
 		m.stateMu.Unlock()
 		return

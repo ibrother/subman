@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
@@ -23,6 +25,7 @@ type Client interface {
 	GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error)
 	GetAllOnlineUsers(ctx context.Context) ([]string, error)
 	GetUsersStats(ctx context.Context, includeTraffic, reset bool) ([]UserOnlineStat, error)
+	ResetConnectBackoff(ctx context.Context)
 	Close() error
 }
 
@@ -39,6 +42,15 @@ func DialGRPC(addr string) (Client, error) {
 		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.ForceCodec(rawProtoCodec{})),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: backoff.Config{
+				BaseDelay:  500 * time.Millisecond,
+				Multiplier: 1.6,
+				Jitter:     0.2,
+				MaxDelay:   5 * time.Second,
+			},
+			MinConnectTimeout: 3 * time.Second,
+		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("dial xray grpc %s: %w", addr, err)
@@ -48,6 +60,22 @@ func DialGRPC(addr string) (Client, error) {
 
 func (c *GRPCClient) Close() error {
 	return c.conn.Close()
+}
+
+// ResetConnectBackoff wakes up subchannels sleeping in TRANSIENT_FAILURE backoff
+// and waits briefly if the channel is still in TRANSIENT_FAILURE so an immediately
+// following fail-fast RPC does not hit the stale error picker.
+func (c *GRPCClient) ResetConnectBackoff(ctx context.Context) {
+	if c.conn == nil {
+		return
+	}
+	c.conn.ResetConnectBackoff()
+	c.conn.Connect()
+	if c.conn.GetState() == connectivity.TransientFailure {
+		waitCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		_ = c.conn.WaitForStateChange(waitCtx, connectivity.TransientFailure)
+	}
 }
 
 func (c *GRPCClient) AddUser(ctx context.Context, inboundTag, email, protocol, uuid, flow string) error {

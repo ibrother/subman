@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
 
@@ -720,5 +721,164 @@ func TestGetOnlineSnapshotDeterministicIPOrder(t *testing.T) {
 		if got.ServerID != w.serverID || got.IP != w.ip {
 			t.Fatalf("snap2 IP[%d] = (%d, %s), want (%d, %s)", i, got.ServerID, got.IP, w.serverID, w.ip)
 		}
+	}
+}
+
+func TestResetConnectionsWakesTransientFailure(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Start fake Xray on an ephemeral loopback port.
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := lis.Addr().String()
+	newFake := func() (*fakeXrayServer, *grpc.Server) {
+		f := &fakeXrayServer{
+			users: map[string]map[string]InboundUser{
+				"vless-reality": {
+					"static-admin@local": {Email: "static-admin@local", UUID: "static-uuid", Flow: "xtls-rprx-vision"},
+				},
+				"vless-xhttp": {},
+			},
+			stats:     map[string]int64{},
+			onlineIPs: map[string]map[string]int64{},
+		}
+		srv := grpc.NewServer(
+			grpc.ForceServerCodec(rawProtoCodec{}),
+			grpc.UnknownServiceHandler(f.handleUnknown),
+		)
+		return f, srv
+	}
+
+	_, srv1 := newFake()
+	go func() { _ = srv1.Serve(lis) }()
+	t.Cleanup(func() {
+		srv1.Stop()
+		_ = lis.Close()
+	})
+
+	sv, err := store.CreateServer(ctx, "Restartable Node", addr, true, true)
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	alice, _, err := store.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok1")
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+
+	mgr := NewManager(store, time.Minute, time.Minute, nil)
+	t.Cleanup(mgr.Close)
+
+	// 1. Discover inbound, enable vless-reality, bind alice, and verify initial sync succeeds.
+	if errs := mgr.RefreshDiscoveredInbounds(ctx); len(errs) != 0 {
+		t.Fatalf("initial discovery failed: %v", errs)
+	}
+	inbounds, err := store.ListServerInboundsByServer(ctx, sv.ID)
+	if err != nil || len(inbounds) == 0 {
+		t.Fatalf("list server inbounds: %v (len=%d)", err, len(inbounds))
+	}
+	var realityID int64
+	for _, ib := range inbounds {
+		if ib.InboundTag == "vless-reality" {
+			updated, err := store.UpdateServerInbound(ctx, ib.ID, "xtls-rprx-vision", true, true)
+			if err != nil {
+				t.Fatalf("enable vless-reality: %v", err)
+			}
+			realityID = updated.ID
+		}
+	}
+	if err := store.SetUserInbounds(ctx, alice.ID, []int64{realityID}); err != nil {
+		t.Fatalf("bind alice: %v", err)
+	}
+
+	rep := mgr.SyncAll(ctx)
+	if len(rep.Results) != 1 || rep.Results[0].Error != "" || rep.Results[0].Added != 1 {
+		t.Fatalf("initial sync failed: %+v", rep.Results)
+	}
+
+	// 2. Stop Xray server and drive cached ClientConn into TRANSIENT_FAILURE backoff.
+	srv1.Stop()
+	_ = lis.Close()
+
+	mgr.mu.Lock()
+	gc, ok := mgr.clients[addr].(*GRPCClient)
+	mgr.mu.Unlock()
+	if !ok || gc == nil {
+		t.Fatalf("expected cached *GRPCClient for %s", addr)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = mgr.SyncAll(ctx)
+		if gc.conn.GetState() == connectivity.TransientFailure {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if gc.conn.GetState() != connectivity.TransientFailure {
+		t.Fatalf("expected client to enter TransientFailure, got %v", gc.conn.GetState())
+	}
+
+	// 3. Restart a clean fake Xray on the exact same address.
+	lis2, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("re-listen %s: %v", addr, err)
+	}
+	fake2, srv2 := newFake()
+	go func() { _ = srv2.Serve(lis2) }()
+	t.Cleanup(func() {
+		srv2.Stop()
+		_ = lis2.Close()
+	})
+
+	// Seed stale runtime & local version caches to confirm ResetConnections invalidates both.
+	mgr.stateMu.Lock()
+	mgr.runtimeState[sv.ID] = serverRuntimeCache{
+		info:      ServerRuntimeInfo{ServerID: sv.ID, XrayVersion: "v26.11.9"},
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	mgr.stateMu.Unlock()
+	mgr.versions.mu.Lock()
+	mgr.versions.localVer = "v26.11.9"
+	mgr.versions.localVerAt = time.Now()
+	mgr.versions.mu.Unlock()
+
+	// 4. ResetConnections must wake the sleeping subchannel immediately and invalidate caches so SyncAll replays alice.
+	start := time.Now()
+	mgr.ResetConnections(ctx)
+	mgr.stateMu.Lock()
+	_, runtimeStillCached := mgr.runtimeState[sv.ID]
+	mgr.stateMu.Unlock()
+	if runtimeStillCached {
+		t.Fatalf("expected ResetConnections to invalidate runtimeState cache")
+	}
+	mgr.versions.mu.Lock()
+	verStillCached := !mgr.versions.localVerAt.IsZero()
+	mgr.versions.mu.Unlock()
+	if verStillCached {
+		t.Fatalf("expected ResetConnections to invalidate local version cache")
+	}
+	rep2 := mgr.SyncAll(ctx)
+	elapsed := time.Since(start)
+	if len(rep2.Results) != 1 || rep2.Results[0].Error != "" {
+		t.Fatalf("post-reset sync failed (elapsed %v): %+v", elapsed, rep2.Results)
+	}
+	if rep2.Results[0].Added != 1 {
+		t.Fatalf("expected alice to be replayed after restart, got %+v", rep2.Results[0])
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("expected immediate reconnect after ResetConnections, took %v", elapsed)
+	}
+	fake2.mu.Lock()
+	_, hasAlice := fake2.users["vless-reality"][alice.XrayEmail()]
+	fake2.mu.Unlock()
+	if !hasAlice {
+		t.Fatalf("expected %s to exist on restarted server %d", alice.XrayEmail(), sv.ID)
 	}
 }

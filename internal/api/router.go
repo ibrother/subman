@@ -83,7 +83,7 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 	if xrayMgr != nil {
 		xrayMgr.SetEventCallbacks(
 			func(_ xray.SyncReport) {
-				events.publishAdminAndAllUsers("xray_sync", "")
+				events.publishAdmin("xray_sync", "")
 			},
 			func(changedUserIDs []int64) {
 				events.publishAdmin("stats_collected", "")
@@ -310,7 +310,7 @@ func (s *Server) handleInternalResync(w http.ResponseWriter, r *http.Request) {
 	}
 	rep := s.xrayMgr.SyncAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), nil, "xray_resync", "internal_hook", "triggered via loopback hook")
-	s.events.publishAdminAndAllUsers("xray_resync", "internal_hook")
+	s.events.publishAdmin("xray_resync", "internal_hook")
 	writeJSON(w, http.StatusOK, rep)
 }
 

@@ -323,7 +323,8 @@ func (m *Manager) Start(ctx context.Context) {
 				changedUIDs, anyDelta, err := m.collectStatsAll(bgCtx)
 				if err != nil {
 					m.logger.Warn("periodic xray stats collection error", "err", err)
-				} else if anyDelta {
+				}
+				if anyDelta {
 					m.cbMu.RLock()
 					cb := m.onStats
 					m.cbMu.RUnlock()
@@ -728,11 +729,10 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 	return nil
 }
 
-// CollectStatsAll atomically reads & resets Xray StatsService counters concurrently across enabled servers
-// and accumulates them into SQLite.
-func (m *Manager) CollectStatsAll(ctx context.Context) error {
-	_, _, err := m.collectStatsAll(ctx)
-	return err
+// CollectStatsAll atomically reads & resets Xray StatsService counters concurrently across enabled servers,
+// accumulates them into SQLite, and returns the affected user IDs and whether any delta was persisted.
+func (m *Manager) CollectStatsAll(ctx context.Context) ([]int64, bool, error) {
+	return m.collectStatsAll(ctx)
 }
 
 func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
@@ -945,7 +945,7 @@ func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 			entry.IPs = []OnlineIP{}
 		}
 		slices.SortFunc(entry.IPs, func(a, b OnlineIP) int {
-			if c := cmp.Compare(b.LastSeenAt, a.LastSeenAt); c != 0 {
+			if c := cmp.Compare(a.ServerID, b.ServerID); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.IP, b.IP)

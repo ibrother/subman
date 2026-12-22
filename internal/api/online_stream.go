@@ -150,12 +150,9 @@ func (h *onlineHub) sampleAndBroadcast(ctx context.Context, force bool) {
 		return
 	}
 
-	// Signature ignores Timestamp so unchanged snapshots don't spam identical frames.
-	sigPayload, _ := json.Marshal(struct {
-		Users  []xray.OnlineUser `json:"users"`
-		Errors []string          `json:"errors,omitempty"`
-	}{Users: snap.Users, Errors: snap.Errors})
-	sig := string(sigPayload)
+	// Signature ignores Timestamp and per-IP LastSeenAt so active traffic on unchanged
+	// online IPs doesn't spam identical SSE frames every poll interval.
+	sig := onlineSnapshotSignature(snap)
 
 	h.mu.Lock()
 	if h.closed || ctx.Err() != nil || len(h.subs) == 0 {
@@ -185,6 +182,45 @@ func (h *onlineHub) sampleAndBroadcast(ctx context.Context, force bool) {
 		}
 	}
 	h.mu.Unlock()
+}
+
+func onlineSnapshotSignature(snap xray.OnlineSnapshot) string {
+	type ipSig struct {
+		ServerID   int64  `json:"s"`
+		ServerName string `json:"n"`
+		IP         string `json:"i"`
+	}
+	type userSig struct {
+		UserID      int64   `json:"u"`
+		Email       string  `json:"e"`
+		OnlineCount int     `json:"c"`
+		IPs         []ipSig `json:"p,omitempty"`
+	}
+	users := make([]userSig, len(snap.Users))
+	for i, u := range snap.Users {
+		var ips []ipSig
+		if len(u.IPs) > 0 {
+			ips = make([]ipSig, len(u.IPs))
+			for j, ip := range u.IPs {
+				ips[j] = ipSig{
+					ServerID:   ip.ServerID,
+					ServerName: ip.ServerName,
+					IP:         ip.IP,
+				}
+			}
+		}
+		users[i] = userSig{
+			UserID:      u.UserID,
+			Email:       u.Email,
+			OnlineCount: u.OnlineCount,
+			IPs:         ips,
+		}
+	}
+	sigPayload, _ := json.Marshal(struct {
+		Users  []userSig `json:"u"`
+		Errors []string  `json:"e,omitempty"`
+	}{Users: users, Errors: snap.Errors})
+	return string(sigPayload)
 }
 
 func (s *Server) handleAdminOnlineStream(w http.ResponseWriter, r *http.Request) {

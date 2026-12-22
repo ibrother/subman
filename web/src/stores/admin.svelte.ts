@@ -21,6 +21,35 @@ function initialChartWindow(): ChartWindowDays {
   return 30
 }
 
+const ADMIN_ONLY_REFRESH_REASONS = new Set([
+  'jit_register',
+  'user_delete',
+  'server_create',
+  'xray_sync',
+  'xray_resync',
+])
+
+const USER_SCOPED_REFRESH_REASONS = new Set([
+  'user_toggle',
+  'user_role',
+  'user_inbounds',
+  'uuid_reset',
+  'sub_token_reset',
+  'pubkey_add',
+  'pubkey_delete',
+])
+
+function shouldRefreshOwnMe(reason?: string, target?: string): boolean {
+  if (!reason) return true
+  if (ADMIN_ONLY_REFRESH_REASONS.has(reason)) return false
+  if (USER_SCOPED_REFRESH_REASONS.has(reason)) {
+    const myEmail = sessionStore.me?.user.email?.toLowerCase()
+    if (!myEmail || !target) return true
+    return target.toLowerCase() === myEmail
+  }
+  return true
+}
+
 class AdminStore {
   activated = $state(false)
   data = $state<AdminOverviewResponse | null>(null)
@@ -277,16 +306,22 @@ class AdminStore {
     })
     source.addEventListener('refresh', (evt) => {
       if (this.es !== source) return
+      let reason: string | undefined
+      let target: string | undefined
       try {
         const ev = JSON.parse((evt as MessageEvent).data) as { reason?: string; target?: string }
-        if (ev.reason === 'jit_register' && ev.target) {
-          toastStore.show(`新用户 ${ev.target} 已完成首次登录开通`, 'ok')
+        reason = ev.reason
+        target = ev.target
+        if (reason === 'jit_register' && target) {
+          toastStore.show(`新用户 ${target} 已完成首次登录开通`, 'ok')
         }
       } catch {
         // Ignore malformed metadata
       }
       this.scheduleOverviewRefresh(true)
-      sessionStore.scheduleMeRefresh(true)
+      if (shouldRefreshOwnMe(reason, target)) {
+        sessionStore.scheduleMeRefresh(true)
+      }
     })
     source.addEventListener('auth_expired', () => {
       if (this.es !== source) return

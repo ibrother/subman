@@ -482,8 +482,12 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	fake.stats["inbound>>>vless-reality>>>traffic>>>downlink"] = 5678
 	fake.mu.Unlock()
 
-	if err := mgr.CollectStatsAll(ctx); err != nil {
+	changedUIDs, anyDelta, err := mgr.CollectStatsAll(ctx)
+	if err != nil {
 		t.Fatalf("collect stats: %v", err)
+	}
+	if !anyDelta || len(changedUIDs) != 1 || changedUIDs[0] != alice.ID {
+		t.Fatalf("expected changedUIDs=[%d] anyDelta=true, got uids=%v anyDelta=%v", alice.ID, changedUIDs, anyDelta)
 	}
 	today, month, _ := db.DatesForTZOffset(0, 0)
 	totals, err := store.GetUserTrafficTotals(ctx, alice.ID, today, month, 0)
@@ -510,8 +514,8 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	if len(snap.Users) != 1 || snap.Users[0].Email != "alice@example.com" || len(snap.Users[0].IPs) != 2 {
 		t.Fatalf("unexpected online users detail: %+v", snap.Users)
 	}
-	if snap.Users[0].IPs[0].IP != "2001:db8::42" {
-		t.Fatalf("expected newest IP sorted first, got %+v", snap.Users[0].IPs)
+	if snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
+		t.Fatalf("expected deterministic (ServerID, IP) order, got %+v", snap.Users[0].IPs)
 	}
 
 	// 5. Disable Alice -> SyncUser removes Alice from Xray.
@@ -573,7 +577,7 @@ func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
 	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
 		t.Fatalf("tier1 unexpected snapshot: %+v", snap)
 	}
-	if len(snap.Users) != 1 || snap.Users[0].Email != "alice@example.com" || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "2001:db8::42" {
+	if len(snap.Users) != 1 || snap.Users[0].Email != "alice@example.com" || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
 		t.Fatalf("tier1 unexpected users: %+v", snap.Users)
 	}
 	fake.mu.Lock()
@@ -590,7 +594,7 @@ func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
 	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
 		t.Fatalf("tier2 unexpected snapshot: %+v", snap)
 	}
-	if len(snap.Users) != 1 || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "2001:db8::42" {
+	if len(snap.Users) != 1 || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
 		t.Fatalf("tier2 unexpected users: %+v", snap.Users)
 	}
 	fake.mu.Lock()
@@ -607,7 +611,7 @@ func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
 	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
 		t.Fatalf("tier3 unexpected snapshot: %+v", snap)
 	}
-	if len(snap.Users) != 1 || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "2001:db8::42" {
+	if len(snap.Users) != 1 || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
 		t.Fatalf("tier3 unexpected users: %+v", snap.Users)
 	}
 	fake.mu.Lock()
@@ -633,4 +637,88 @@ func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
 			fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls)
 	}
 	fake.mu.Unlock()
+}
+
+func TestGetOnlineSnapshotDeterministicIPOrder(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	fakeA := startFakeXray(t)
+	fakeB := startFakeXray(t)
+	svA, err := store.CreateServer(ctx, "edge-a", fakeA.addr, true, true)
+	if err != nil {
+		t.Fatalf("create server A: %v", err)
+	}
+	svB, err := store.CreateServer(ctx, "edge-b", fakeB.addr, true, true)
+	if err != nil {
+		t.Fatalf("create server B: %v", err)
+	}
+
+	alice, _, err := store.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok1")
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+
+	statKey := "user>>>" + alice.XrayEmail() + ">>>online"
+	fakeA.mu.Lock()
+	fakeA.onlineIPs[statKey] = map[string]int64{
+		"203.0.113.20": 1765550100,
+		"198.51.100.5": 1765550001,
+	}
+	fakeA.mu.Unlock()
+	fakeB.mu.Lock()
+	fakeB.onlineIPs[statKey] = map[string]int64{
+		"198.51.100.5": 1765550999,
+	}
+	fakeB.mu.Unlock()
+
+	mgr := NewManager(store, time.Minute, time.Minute, nil)
+	t.Cleanup(mgr.Close)
+
+	snap1 := mgr.GetOnlineSnapshot(ctx)
+	if len(snap1.Users) != 1 || len(snap1.Users[0].IPs) != 3 {
+		t.Fatalf("unexpected snap1: %+v", snap1)
+	}
+	want := []struct {
+		serverID int64
+		ip       string
+	}{
+		{svA.ID, "198.51.100.5"},
+		{svA.ID, "203.0.113.20"},
+		{svB.ID, "198.51.100.5"},
+	}
+	for i, w := range want {
+		got := snap1.Users[0].IPs[i]
+		if got.ServerID != w.serverID || got.IP != w.ip {
+			t.Fatalf("snap1 IP[%d] = (%d, %s), want (%d, %s)", i, got.ServerID, got.IP, w.serverID, w.ip)
+		}
+	}
+
+	// Flip LastSeenAt timestamps across devices and servers: order MUST remain identical.
+	fakeA.mu.Lock()
+	fakeA.onlineIPs[statKey] = map[string]int64{
+		"203.0.113.20": 1765550105,
+		"198.51.100.5": 1765559999,
+	}
+	fakeA.mu.Unlock()
+	fakeB.mu.Lock()
+	fakeB.onlineIPs[statKey] = map[string]int64{
+		"198.51.100.5": 1765550001,
+	}
+	fakeB.mu.Unlock()
+
+	snap2 := mgr.GetOnlineSnapshot(ctx)
+	if len(snap2.Users) != 1 || len(snap2.Users[0].IPs) != 3 {
+		t.Fatalf("unexpected snap2: %+v", snap2)
+	}
+	for i, w := range want {
+		got := snap2.Users[0].IPs[i]
+		if got.ServerID != w.serverID || got.IP != w.ip {
+			t.Fatalf("snap2 IP[%d] = (%d, %s), want (%d, %s)", i, got.ServerID, got.IP, w.serverID, w.ip)
+		}
+	}
 }

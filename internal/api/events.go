@@ -201,17 +201,18 @@ func (b *eventBus) publishAdmin(reason, target string) {
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	if b.closed || len(b.adminSubs) == 0 {
+		b.mu.Unlock()
+		return
+	}
 	payload, err := json.Marshal(liveEvent{
 		Type:      "refresh",
 		Reason:    reason,
 		Target:    target,
 		Timestamp: time.Now().UTC(),
 	})
-	if err != nil {
-		return
-	}
-	b.mu.Lock()
-	if !b.closed {
+	if err == nil {
 		for _, bucket := range b.adminSubs {
 			for sub := range bucket {
 				enqueueLatest(sub.ch, payload)
@@ -225,16 +226,17 @@ func (b *eventBus) publishUser(userID int64, reason string) {
 	if b == nil || userID <= 0 {
 		return
 	}
+	b.mu.Lock()
+	if b.closed || len(b.userSubs[userID]) == 0 {
+		b.mu.Unlock()
+		return
+	}
 	payload, err := json.Marshal(liveEvent{
 		Type:      "refresh",
 		Reason:    reason,
 		Timestamp: time.Now().UTC(),
 	})
-	if err != nil {
-		return
-	}
-	b.mu.Lock()
-	if !b.closed {
+	if err == nil {
 		for sub := range b.userSubs[userID] {
 			enqueueLatest(sub.ch, payload)
 		}
@@ -246,16 +248,17 @@ func (b *eventBus) publishAllUsers(reason string) {
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	if b.closed || len(b.userSubs) == 0 {
+		b.mu.Unlock()
+		return
+	}
 	payload, err := json.Marshal(liveEvent{
 		Type:      "refresh",
 		Reason:    reason,
 		Timestamp: time.Now().UTC(),
 	})
-	if err != nil {
-		return
-	}
-	b.mu.Lock()
-	if !b.closed {
+	if err == nil {
 		for _, bucket := range b.userSubs {
 			for sub := range bucket {
 				enqueueLatest(sub.ch, payload)

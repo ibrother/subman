@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -1347,4 +1348,254 @@ func TestOverviewIncludePresetsAndResetUUIDCooldownPayload(t *testing.T) {
 	if resetResp.XrayUUID == "" || resetResp.UUIDResetCooldownRemainingSec <= 0 {
 		t.Fatalf("expected non-empty xray_uuid and positive cooldown remaining, got %+v", resetResp)
 	}
+}
+
+func TestOnlineHubDeduplicatesLastSeenOnlyChanges(t *testing.T) {
+	var mu sync.Mutex
+	current := xray.OnlineSnapshot{
+		Timestamp:        time.Unix(1765550000, 0).UTC(),
+		OnlineUsersCount: 1,
+		OnlineIPsCount:   2,
+		Users: []xray.OnlineUser{
+			{
+				UserID:      2,
+				Email:       "alice@example.com",
+				OnlineCount: 2,
+				IPs: []xray.OnlineIP{
+					{IP: "198.51.100.5", ServerID: 1, ServerName: "edge-a", LastSeenAt: 1765550000},
+					{IP: "203.0.113.20", ServerID: 1, ServerName: "edge-a", LastSeenAt: 1765549990},
+				},
+			},
+		},
+	}
+
+	hub := newOnlineHub(func(ctx context.Context) xray.OnlineSnapshot {
+		mu.Lock()
+		defer mu.Unlock()
+		return current
+	}, time.Hour)
+	defer hub.close()
+
+	ch, _, unsub := hub.subscribe()
+	defer unsub()
+
+	// Wait for initial forced sample on subscribe.
+	select {
+	case first := <-ch:
+		if !strings.Contains(string(first), `"last_seen_unix":1765550000`) {
+			t.Fatalf("unexpected initial payload: %s", string(first))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial online snapshot")
+	}
+
+	// Advance only Timestamp and LastSeenAt -> must NOT push another SSE frame.
+	mu.Lock()
+	current.Timestamp = time.Unix(1765550006, 0).UTC()
+	current.Users = []xray.OnlineUser{
+		{
+			UserID:      2,
+			Email:       "alice@example.com",
+			OnlineCount: 2,
+			IPs: []xray.OnlineIP{
+				{IP: "198.51.100.5", ServerID: 1, ServerName: "edge-a", LastSeenAt: 1765550006},
+				{IP: "203.0.113.20", ServerID: 1, ServerName: "edge-a", LastSeenAt: 1765550005},
+			},
+		},
+	}
+	mu.Unlock()
+
+	hub.sampleAndBroadcast(context.Background(), false)
+	select {
+	case unexpected := <-ch:
+		t.Fatalf("expected no SSE frame when only last_seen_unix/timestamp changed, got: %s", string(unexpected))
+	default:
+	}
+
+	// New subscriber should still receive the refreshed cached payload with latest last_seen_unix.
+	_, initial2, unsub2 := hub.subscribe()
+	defer unsub2()
+	if !strings.Contains(string(initial2), `"last_seen_unix":1765550006`) {
+		t.Fatalf("expected new subscriber to receive updated cached last_seen_unix, got: %s", string(initial2))
+	}
+
+	// Actual IP set change -> MUST broadcast immediately.
+	mu.Lock()
+	current.Timestamp = time.Unix(1765550012, 0).UTC()
+	current.OnlineIPsCount = 1
+	current.Users = []xray.OnlineUser{
+		{
+			UserID:      2,
+			Email:       "alice@example.com",
+			OnlineCount: 1,
+			IPs: []xray.OnlineIP{
+				{IP: "198.51.100.5", ServerID: 1, ServerName: "edge-a", LastSeenAt: 1765550012},
+			},
+		},
+	}
+	mu.Unlock()
+
+	hub.sampleAndBroadcast(context.Background(), false)
+	select {
+	case updated := <-ch:
+		if strings.Contains(string(updated), "203.0.113.20") || !strings.Contains(string(updated), "198.51.100.5") {
+			t.Fatalf("unexpected updated payload after IP disconnect: %s", string(updated))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected SSE broadcast when IP set changed")
+	}
+
+	// Error state change -> MUST broadcast immediately.
+	mu.Lock()
+	current.Errors = []string{"edge-a: dial timeout"}
+	mu.Unlock()
+
+	hub.sampleAndBroadcast(context.Background(), false)
+	select {
+	case withErr := <-ch:
+		if !strings.Contains(string(withErr), "edge-a: dial timeout") {
+			t.Fatalf("expected error change in broadcast, got: %s", string(withErr))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected SSE broadcast when errors changed")
+	}
+}
+
+func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	defer srv.Close()
+	h := srv.Handler()
+
+	// Provision Alice and subscribe her to user SSE + subscribe admin to admin SSE.
+	aliceReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	aliceReq.Header.Set("X-Dev-User-Email", "alice@example.com")
+	aliceRec := httptest.NewRecorder()
+	h.ServeHTTP(aliceRec, aliceReq)
+	if aliceRec.Code != http.StatusOK {
+		t.Fatalf("provision alice: %d %s", aliceRec.Code, aliceRec.Body.String())
+	}
+	alice, err := st.GetUserByEmail(context.Background(), "alice@example.com")
+	if err != nil {
+		t.Fatalf("get alice: %v", err)
+	}
+
+	adminSub, unsubAdmin, ok := srv.events.subscribeAdmin(1)
+	if !ok {
+		t.Fatal("subscribeAdmin failed")
+	}
+	defer unsubAdmin()
+	aliceSub, unsubAlice, ok := srv.events.subscribeUser(alice.ID)
+	if !ok {
+		t.Fatal("subscribeUser failed")
+	}
+	defer unsubAlice()
+
+	expectAdminOnly := func(name string) {
+		t.Helper()
+		select {
+		case <-adminSub.ch:
+		default:
+			t.Fatalf("%s: expected admin SSE refresh frame", name)
+		}
+		select {
+		case raw := <-aliceSub.ch:
+			t.Fatalf("%s: expected NO user SSE frame for regular user, got %s", name, string(raw))
+		default:
+		}
+	}
+
+	expectAdminAndAlice := func(name string) {
+		t.Helper()
+		select {
+		case <-adminSub.ch:
+		default:
+			t.Fatalf("%s: expected admin SSE refresh frame", name)
+		}
+		select {
+		case <-aliceSub.ch:
+		default:
+			t.Fatalf("%s: expected user SSE refresh frame for alice", name)
+		}
+	}
+
+	// 1. Create disabled server -> admin only.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/servers",
+		strings.NewReader(`{"name":"edge-quiet","grpc_addr":"127.0.0.1:10085","enabled":false,"auto_bind_new_users":false}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create server: %d %s", rec.Code, rec.Body.String())
+	}
+	var createdSv struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &createdSv); err != nil {
+		t.Fatalf("decode server: %v", err)
+	}
+	expectAdminOnly("server_create")
+
+	// 2. Rename server without changing enabled -> admin only.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", createdSv.ID),
+		strings.NewReader(`{"name":"edge-quiet-2","grpc_addr":"127.0.0.1:10085","enabled":false,"auto_bind_new_users":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update server metadata: %d %s", rec.Code, rec.Body.String())
+	}
+	expectAdminOnly("server_update_metadata")
+
+	// 3. Toggle server enabled false -> true -> both admin and users.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", createdSv.ID),
+		strings.NewReader(`{"name":"edge-quiet-2","grpc_addr":"127.0.0.1:10085","enabled":true,"auto_bind_new_users":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable server: %d %s", rec.Code, rec.Body.String())
+	}
+	expectAdminAndAlice("server_update_enabled")
+
+	// 4. Seed an inbound; updating only flow/auto_bind -> admin only; toggling enabled -> both.
+	ibs, err := st.SyncDiscoveredInbounds(context.Background(), createdSv.ID, false, []db.DiscoveredInboundInput{
+		{Tag: "vless-in", Protocol: "vless"},
+	})
+	if err != nil || len(ibs) != 1 {
+		t.Fatalf("seed inbound: err=%v len=%d", err, len(ibs))
+	}
+	ibID := ibs[0].ID
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", ibID),
+		strings.NewReader(`{"flow":"xtls-rprx-vision","enabled":false,"auto_bind_new_users":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update inbound flow: %d %s", rec.Code, rec.Body.String())
+	}
+	expectAdminOnly("inbound_update_flow")
+
+	// 5. Create disabled node -> admin only; update staying disabled -> admin only; enable -> both.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/nodes",
+		strings.NewReader(fmt.Sprintf(`{"name":"n1","mihomo_yaml_template":"name: n1\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":1,"enabled":false,"inbound_ids":[%d]}`, ibID))))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create disabled node: %d %s", rec.Code, rec.Body.String())
+	}
+	var createdNode struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &createdNode); err != nil {
+		t.Fatalf("decode node: %v", err)
+	}
+	expectAdminOnly("node_create_disabled")
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/nodes/%d", createdNode.ID),
+		strings.NewReader(fmt.Sprintf(`{"name":"n1-renamed","mihomo_yaml_template":"name: n1-renamed\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":2,"enabled":false,"inbound_ids":[%d]}`, ibID))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update disabled node: %d %s", rec.Code, rec.Body.String())
+	}
+	expectAdminOnly("node_update_disabled")
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/nodes/%d", createdNode.ID),
+		strings.NewReader(fmt.Sprintf(`{"name":"n1-renamed","mihomo_yaml_template":"name: n1-renamed\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":2,"enabled":true,"inbound_ids":[%d]}`, ibID))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable node: %d %s", rec.Code, rec.Body.String())
+	}
+	expectAdminAndAlice("node_update_enabled")
 }

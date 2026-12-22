@@ -511,3 +511,67 @@ func (s *Store) GetUserAvailableTraffic(ctx context.Context, userID int64, now t
 	}
 	return &agg, nil
 }
+
+// ListUserIDsAccessingQuotaServers returns the subset of candidateUserIDs that are enabled and can
+// access at least one enabled node backed by an enabled quota-configured server in serverIDs.
+func (s *Store) ListUserIDsAccessingQuotaServers(ctx context.Context, serverIDs, candidateUserIDs []int64) ([]int64, error) {
+	srvIDs := DedupePositiveIDs(serverIDs)
+	usrIDs := DedupePositiveIDs(candidateUserIDs)
+	if len(srvIDs) == 0 || len(usrIDs) == 0 {
+		return nil, nil
+	}
+
+	args := make([]any, 0, len(usrIDs)+len(srvIDs))
+	userPH := make([]string, len(usrIDs))
+	for i, uid := range usrIDs {
+		userPH[i] = "?"
+		args = append(args, uid)
+	}
+	serverPH := make([]string, len(srvIDs))
+	for i, sid := range srvIDs {
+		serverPH[i] = "?"
+		args = append(args, sid)
+	}
+
+	query := `
+		SELECT DISTINCT u.id
+		FROM users u
+		JOIN user_inbounds ui ON ui.user_id = u.id
+		JOIN server_inbounds si ON si.id = ui.inbound_id
+		JOIN servers sv ON sv.id = si.server_id
+		JOIN node_inbounds ni ON ni.inbound_id = si.id
+		JOIN nodes n ON n.id = ni.node_id
+		WHERE u.enabled = 1
+		  AND u.id IN (` + strings.Join(userPH, ",") + `)
+		  AND sv.enabled = 1
+		  AND sv.monthly_quota_bytes > 0
+		  AND sv.id IN (` + strings.Join(serverPH, ",") + `)
+		  AND n.enabled = 1
+		  AND NOT EXISTS (
+		    SELECT 1
+		    FROM node_inbounds ni2
+		    JOIN server_inbounds si2 ON si2.id = ni2.inbound_id
+		    JOIN servers sv2 ON sv2.id = si2.server_id
+		    LEFT JOIN user_inbounds ui2 ON ui2.inbound_id = si2.id AND ui2.user_id = u.id
+		    WHERE ni2.node_id = n.id
+		      AND (sv2.enabled = 0 OR si2.enabled = 0 OR ui2.user_id IS NULL)
+		  )
+		ORDER BY u.id ASC
+	`
+
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []int64
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
+}

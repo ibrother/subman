@@ -72,6 +72,12 @@ type serverRuntimeCache struct {
 	fetchedAt time.Time
 }
 
+type StatsDeltaSummary struct {
+	UserIDs   []int64
+	ServerIDs []int64
+	AnyDelta  bool
+}
+
 type Manager struct {
 	store         *db.Store
 	dial          func(addr string) (Client, error)
@@ -93,7 +99,7 @@ type Manager struct {
 
 	cbMu    sync.RWMutex
 	onSync  func(SyncReport)
-	onStats func(changedUserIDs []int64)
+	onStats func(StatsDeltaSummary)
 
 	bgMu     sync.Mutex
 	bgCancel context.CancelFunc
@@ -125,7 +131,7 @@ func (m *Manager) SetXrayBinPath(binPath string) {
 
 // SetEventCallbacks registers optional hooks invoked when periodic sync detects
 // drift/health changes or when periodic stats collection persists new traffic deltas.
-func (m *Manager) SetEventCallbacks(onSync func(SyncReport), onStats func(changedUserIDs []int64)) {
+func (m *Manager) SetEventCallbacks(onSync func(SyncReport), onStats func(StatsDeltaSummary)) {
 	m.cbMu.Lock()
 	m.onSync = onSync
 	m.onStats = onStats
@@ -320,16 +326,16 @@ func (m *Manager) Start(ctx context.Context) {
 					}
 				}
 			case <-statsTicker.C:
-				changedUIDs, anyDelta, err := m.collectStatsAll(bgCtx)
+				delta, err := m.collectStatsAll(bgCtx)
 				if err != nil {
 					m.logger.Warn("periodic xray stats collection error", "err", err)
 				}
-				if anyDelta {
+				if delta.AnyDelta {
 					m.cbMu.RLock()
 					cb := m.onStats
 					m.cbMu.RUnlock()
 					if cb != nil {
-						cb(changedUIDs)
+						cb(delta)
 					}
 				}
 			}
@@ -731,15 +737,15 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 }
 
 // CollectStatsAll atomically reads & resets Xray StatsService counters concurrently across enabled servers,
-// accumulates them into SQLite, and returns the affected user IDs and whether any delta was persisted.
-func (m *Manager) CollectStatsAll(ctx context.Context) ([]int64, bool, error) {
+// accumulates them into SQLite, and returns the affected user IDs, server IDs with inbound deltas, and whether any delta was persisted.
+func (m *Manager) CollectStatsAll(ctx context.Context) (StatsDeltaSummary, error) {
 	return m.collectStatsAll(ctx)
 }
 
-func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
+func (m *Manager) collectStatsAll(ctx context.Context) (StatsDeltaSummary, error) {
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
-		return nil, false, err
+		return StatsDeltaSummary{}, err
 	}
 	var enabled []db.Server
 	for _, sv := range servers {
@@ -748,14 +754,16 @@ func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 		}
 	}
 	if len(enabled) == 0 {
-		return nil, false, nil
+		return StatsDeltaSummary{}, nil
 	}
 
 	hourBucket := db.CurrentHourUTC()
 	type serverStatsOutcome struct {
-		userIDs  []int64
-		anyDelta bool
-		err      string
+		serverID     int64
+		userIDs      []int64
+		anyDelta     bool
+		inboundDelta bool
+		err          string
 	}
 	outcomes := make([]serverStatsOutcome, len(enabled))
 	var wg sync.WaitGroup
@@ -825,7 +833,9 @@ func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 				outcomes[i].err = fmt.Sprintf("persist stats %s: %v", sv.Name, err)
 				return
 			}
+			outcomes[i].serverID = sv.ID
 			outcomes[i].anyDelta = true
+			outcomes[i].inboundDelta = len(inboundDeltas) > 0
 			if len(userDeltas) > 0 {
 				uids := make([]int64, 0, len(userDeltas))
 				for uid := range userDeltas {
@@ -838,7 +848,8 @@ func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 	wg.Wait()
 
 	var errs []string
-	changedSet := make(map[int64]struct{})
+	changedUsers := make(map[int64]struct{})
+	changedServers := make([]int64, 0, len(outcomes))
 	anyDelta := false
 	for _, out := range outcomes {
 		if out.err != "" {
@@ -847,18 +858,26 @@ func (m *Manager) collectStatsAll(ctx context.Context) ([]int64, bool, error) {
 		if out.anyDelta {
 			anyDelta = true
 		}
+		if out.inboundDelta && out.serverID > 0 {
+			changedServers = append(changedServers, out.serverID)
+		}
 		for _, uid := range out.userIDs {
-			changedSet[uid] = struct{}{}
+			changedUsers[uid] = struct{}{}
 		}
 	}
-	changedUIDs := make([]int64, 0, len(changedSet))
-	for uid := range changedSet {
+	changedUIDs := make([]int64, 0, len(changedUsers))
+	for uid := range changedUsers {
 		changedUIDs = append(changedUIDs, uid)
 	}
-	if len(errs) > 0 {
-		return changedUIDs, anyDelta, fmt.Errorf("%s", strings.Join(errs, "; "))
+	summary := StatsDeltaSummary{
+		UserIDs:   changedUIDs,
+		ServerIDs: changedServers,
+		AnyDelta:  anyDelta,
 	}
-	return changedUIDs, anyDelta, nil
+	if len(errs) > 0 {
+		return summary, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return summary, nil
 }
 
 func extractOnlineUserEmail(entry string) string {

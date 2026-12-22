@@ -482,12 +482,12 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	fake.stats["inbound>>>vless-reality>>>traffic>>>downlink"] = 5678
 	fake.mu.Unlock()
 
-	changedUIDs, anyDelta, err := mgr.CollectStatsAll(ctx)
+	delta, err := mgr.CollectStatsAll(ctx)
 	if err != nil {
 		t.Fatalf("collect stats: %v", err)
 	}
-	if !anyDelta || len(changedUIDs) != 1 || changedUIDs[0] != alice.ID {
-		t.Fatalf("expected changedUIDs=[%d] anyDelta=true, got uids=%v anyDelta=%v", alice.ID, changedUIDs, anyDelta)
+	if !delta.AnyDelta || len(delta.UserIDs) != 1 || delta.UserIDs[0] != alice.ID || len(delta.ServerIDs) != 1 || delta.ServerIDs[0] != servers[0].ID {
+		t.Fatalf("expected UserIDs=[%d] ServerIDs=[%d] AnyDelta=true, got %+v", alice.ID, servers[0].ID, delta)
 	}
 	today, month, _ := db.DatesForTZOffset(0, 0)
 	totals, err := store.GetUserTrafficTotals(ctx, alice.ID, today, month, 0)

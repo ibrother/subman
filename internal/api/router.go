@@ -80,19 +80,6 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		return xrayMgr.GetOnlineSnapshot(ctx)
 	}
 	events := newEventBus()
-	if xrayMgr != nil {
-		xrayMgr.SetEventCallbacks(
-			func(_ xray.SyncReport) {
-				events.publishAdmin("xray_sync", "")
-			},
-			func(changedUserIDs []int64) {
-				events.publishAdmin("stats_collected", "")
-				for _, uid := range changedUserIDs {
-					events.publishUser(uid, "stats_collected")
-				}
-			},
-		)
-	}
 	var subETagKey []byte
 	if store != nil {
 		if k, err := store.GetOrCreateSecret(context.Background(), "sub_etag_hmac_key", 32); err == nil {
@@ -105,7 +92,7 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		subETagKey = make([]byte, 32)
 		_, _ = rand.Read(subETagKey)
 	}
-	return &Server{
+	srv := &Server{
 		cfg:         cfg,
 		store:       store,
 		xrayMgr:     xrayMgr,
@@ -117,6 +104,72 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		webFS:       webFS,
 		build:       build,
 		logger:      logger,
+	}
+	if xrayMgr != nil {
+		xrayMgr.SetEventCallbacks(
+			func(_ xray.SyncReport) {
+				events.publishAdmin("xray_sync", "")
+			},
+			func(delta xray.StatsDeltaSummary) {
+				srv.publishStatsCollected(context.Background(), delta, "")
+			},
+		)
+	}
+	return srv
+}
+
+// publishStatsCollected notifies admins, users with personal traffic deltas, and any other
+// connected users sharing a quota-configured server whose inbound traffic changed (deduplicated).
+func (s *Server) publishStatsCollected(ctx context.Context, delta xray.StatsDeltaSummary, adminTarget string) {
+	if s.events == nil || !delta.AnyDelta {
+		return
+	}
+	s.events.publishAdmin("stats_collected", adminTarget)
+
+	notified := make(map[int64]struct{}, len(delta.UserIDs))
+	for _, uid := range delta.UserIDs {
+		if uid <= 0 {
+			continue
+		}
+		if _, dup := notified[uid]; dup {
+			continue
+		}
+		notified[uid] = struct{}{}
+		s.events.publishUser(uid, "stats_collected")
+	}
+
+	if s.store == nil || len(delta.ServerIDs) == 0 {
+		return
+	}
+	active := s.events.activeUserIDs()
+	if len(active) == 0 {
+		return
+	}
+	remaining := make([]int64, 0, len(active))
+	for _, uid := range active {
+		if _, done := notified[uid]; !done {
+			remaining = append(remaining, uid)
+		}
+	}
+	if len(remaining) == 0 {
+		return
+	}
+
+	qCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	affected, err := s.store.ListUserIDsAccessingQuotaServers(qCtx, delta.ServerIDs, remaining)
+	cancel()
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("resolve quota-server SSE subscribers failed", "err", err)
+		}
+		return
+	}
+	for _, uid := range affected {
+		if _, done := notified[uid]; done {
+			continue
+		}
+		notified[uid] = struct{}{}
+		s.events.publishUser(uid, "stats_collected")
 	}
 }
 

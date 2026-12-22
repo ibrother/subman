@@ -284,6 +284,24 @@ func (b *eventBus) userSubscriberCount(userID int64) int {
 	return len(b.userSubs[userID])
 }
 
+func (b *eventBus) activeUserIDs() []int64 {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || len(b.userSubs) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, len(b.userSubs))
+	for uid, bucket := range b.userSubs {
+		if len(bucket) > 0 {
+			out = append(out, uid)
+		}
+	}
+	return out
+}
+
 func (b *eventBus) adminSubscriberCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

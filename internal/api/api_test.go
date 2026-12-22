@@ -1799,3 +1799,108 @@ func TestStealthSubAndOperationalOpaque404(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedQuotaServerStatsSSETargeting(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	defer srv.Close()
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Provision Alice, Bob, and Carol.
+	for _, email := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.Header.Set("X-Dev-User-Email", email)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("provision %s: %d %s", email, rec.Code, rec.Body.String())
+		}
+	}
+	alice, _ := st.GetUserByEmail(ctx, "alice@example.com")
+	bob, _ := st.GetUserByEmail(ctx, "bob@example.com")
+	carol, _ := st.GetUserByEmail(ctx, "carol@example.com")
+
+	// Server A has monthly quota (1000 GB); Server B is unmetered (quota = 0).
+	svA, _ := st.CreateServer(ctx, "quota-a", "127.0.0.1:10085", true, false)
+	svB, _ := st.CreateServer(ctx, "unmetered-b", "127.0.0.1:10086", true, false)
+	if _, err := st.UpdateServerQuota(ctx, svA.ID, db.ServerQuotaConfig{
+		MonthlyQuotaBytes: 1_000_000_000_000,
+		TrafficMultiplier: 2,
+		ResetCycleType:    db.ResetCycleMonthlyDay,
+		ResetDay:          15,
+		ResetTimezone:     "UTC",
+	}, time.Now()); err != nil {
+		t.Fatalf("set quota on svA: %v", err)
+	}
+
+	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, false, []db.DiscoveredInboundInput{{Tag: "in-a", Protocol: "vless"}})
+	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []db.DiscoveredInboundInput{{Tag: "in-b", Protocol: "vless"}})
+	_, _ = st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, false)
+	_, _ = st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, false)
+	_, _ = st.CreateNode(ctx, db.Node{Name: "Node-A", Protocol: "vless", MihomoYAMLTemplate: "name: Node-A\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}})
+	_, _ = st.CreateNode(ctx, db.Node{Name: "Node-B", Protocol: "vless", MihomoYAMLTemplate: "name: Node-B\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsB[0].ID}})
+
+	// Alice & Bob share quota Server A; Carol & Bob share unmetered Server B.
+	_ = st.SetUserInbounds(ctx, alice.ID, []int64{ibsA[0].ID})
+	_ = st.SetUserInbounds(ctx, bob.ID, []int64{ibsA[0].ID, ibsB[0].ID})
+	_ = st.SetUserInbounds(ctx, carol.ID, []int64{ibsB[0].ID})
+
+	adminSub, unsubAdmin, _ := srv.events.subscribeAdmin(1)
+	defer unsubAdmin()
+	aliceSub, unsubAlice, _ := srv.events.subscribeUser(alice.ID)
+	defer unsubAlice()
+	bobSub, unsubBob, _ := srv.events.subscribeUser(bob.ID)
+	defer unsubBob()
+	carolSub, unsubCarol, _ := srv.events.subscribeUser(carol.ID)
+	defer unsubCarol()
+
+	drainCount := func(ch chan []byte) int {
+		n := 0
+		for {
+			select {
+			case <-ch:
+				n++
+			default:
+				return n
+			}
+		}
+	}
+
+	// 1. Bob generates traffic on quota-configured Server A -> Admin, Bob (once), and Alice (shared quota server) get notified; Carol gets 0.
+	srv.publishStatsCollected(ctx, xray.StatsDeltaSummary{
+		UserIDs:   []int64{bob.ID},
+		ServerIDs: []int64{svA.ID},
+		AnyDelta:  true,
+	}, "")
+	if got := drainCount(adminSub.ch); got != 1 {
+		t.Fatalf("case1 admin frames = %d, want 1", got)
+	}
+	if got := drainCount(bobSub.ch); got != 1 {
+		t.Fatalf("case1 bob frames = %d, want 1 (no duplicate)", got)
+	}
+	if got := drainCount(aliceSub.ch); got != 1 {
+		t.Fatalf("case1 alice frames = %d, want 1 (shared quota server A)", got)
+	}
+	if got := drainCount(carolSub.ch); got != 0 {
+		t.Fatalf("case1 carol frames = %d, want 0 (not on server A)", got)
+	}
+
+	// 2. Static Xray user generates traffic on Server A (UserIDs empty) -> Admin, Alice, Bob notified; Carol gets 0.
+	srv.publishStatsCollected(ctx, xray.StatsDeltaSummary{
+		ServerIDs: []int64{svA.ID},
+		AnyDelta:  true,
+	}, "")
+	if drainCount(adminSub.ch) != 1 || drainCount(aliceSub.ch) != 1 || drainCount(bobSub.ch) != 1 || drainCount(carolSub.ch) != 0 {
+		t.Fatalf("case2 unexpected frame counts for static-user delta on quota server A")
+	}
+
+	// 3. Bob generates traffic on unmetered Server B -> ONLY Admin & Bob notified; Carol (peer on unmetered B) & Alice get 0.
+	srv.publishStatsCollected(ctx, xray.StatsDeltaSummary{
+		UserIDs:   []int64{bob.ID},
+		ServerIDs: []int64{svB.ID},
+		AnyDelta:  true,
+	}, "")
+	if drainCount(adminSub.ch) != 1 || drainCount(bobSub.ch) != 1 || drainCount(carolSub.ch) != 0 || drainCount(aliceSub.ch) != 0 {
+		t.Fatalf("case3 unexpected frame counts for delta on unmetered server B")
+	}
+}

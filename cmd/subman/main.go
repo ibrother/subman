@@ -183,7 +183,7 @@ func run(logger *slog.Logger) error {
 	// 2. Flush pending Xray traffic deltas with a dedicated bounded timeout before closing clients/DB.
 	statsCtx, statsCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer statsCancel()
-	if _, _, err := xrayMgr.CollectStatsAll(statsCtx); err != nil {
+	if _, err := xrayMgr.CollectStatsAll(statsCtx); err != nil {
 		logger.Warn("final stats flush failed", "err", err)
 	}
 	return nil

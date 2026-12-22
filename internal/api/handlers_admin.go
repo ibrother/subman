@@ -1181,13 +1181,10 @@ func (s *Server) handleAdminXraySync(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := userFromContext(r.Context())
 	rep := s.xrayMgr.SyncAll(r.Context())
-	changedUIDs, anyDelta, statsErr := s.xrayMgr.CollectStatsAll(r.Context())
+	delta, statsErr := s.xrayMgr.CollectStatsAll(r.Context())
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "xray_resync", "manual", fmt.Sprintf("servers=%d", len(rep.Results)))
-	if anyDelta {
-		s.events.publishAdmin("stats_collected", "manual_sync")
-		for _, uid := range changedUIDs {
-			s.events.publishUser(uid, "stats_collected")
-		}
+	if delta.AnyDelta {
+		s.publishStatsCollected(r.Context(), delta, "manual_sync")
 	} else {
 		s.events.publishAdmin("xray_sync", "manual")
 	}

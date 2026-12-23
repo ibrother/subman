@@ -53,7 +53,7 @@ function shouldRefreshOwnMe(reason?: string, target?: string): boolean {
 class AdminStore {
   activated = $state(false)
   data = $state<AdminOverviewResponse | null>(null)
-  online = $state<OnlineSnapshot | null>(null)
+  online = $state.raw<OnlineSnapshot | null>(null)
   loading = $state(false)
   loadError = $state<string | null>(null)
   loadingOnline = $state(false)

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatBytes, type DailyTrafficPoint } from '../api/client'
   import type { ChartWindowDays } from '../stores/session.svelte'
+  import { observeWidth } from '../utils/attachments'
 
   interface Props {
     points: DailyTrafficPoint[]
@@ -80,8 +81,7 @@
 
   const rawUid = $props.id()
   const uid = rawUid.replace(/:/g, '')
-  let containerEl = $state<HTMLDivElement | null>(null)
-  let svgEl = $state<SVGSVGElement | null>(null)
+  let svgEl = $state.raw<SVGSVGElement | null>(null)
   let touchStart: { x: number; y: number; active: boolean } | null = null
 
   let chartWidth = $state(
@@ -89,21 +89,9 @@
   )
   let activeIdx = $state<number | null>(null)
 
-  $effect(() => {
-    const el = containerEl
-    if (!el) return
-    const update = () => {
-      const next = Math.round(el.clientWidth)
-      if (next > 0) {
-        chartWidth = next
-      }
-    }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  })
+  function setChartWidth(next: number) {
+    chartWidth = next
+  }
 
   const series = $derived(buildWindowSeries(points, windowDays))
 
@@ -368,7 +356,7 @@
       </div>
     </div>
 
-    <div bind:this={containerEl} class="w-full overflow-hidden">
+    <div {@attach observeWidth(setChartWidth)} class="w-full overflow-hidden">
       <svg
         bind:this={svgEl}
         width={W}

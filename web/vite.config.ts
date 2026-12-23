@@ -66,9 +66,9 @@ export default defineConfig({
         codeSplitting: {
           minSize: 15000,
           groups: [
-            // 首屏渲染共享的 Svelte 5 运行时 + 图标库 + 轻量 Prism 语法内核（含显式初始化模块），合并为单个强缓存 vendor 包，
+            // 首屏渲染共享的 Svelte 5 运行时与图标库合并为单个强缓存 vendor 包，
             // 彻底消除跨懒加载路由共享图标产生的碎包与额外高延迟请求
-            { name: 'svelte-vendor', test: /(?:node_modules\/(svelte|@lucide\/svelte|prismjs)\/|src\/components\/prismInit\.ts$)/ },
+            { name: 'svelte-vendor', test: /node_modules\/(svelte|@lucide\/svelte)\// },
             // 仅在“密钥页 / 本地生成密钥”按需加载的 ML-KEM-768 + age 后量子密码学依赖
             { name: 'age-pq', test: /node_modules\/(age-encryption|@noble\/|@scure\/)/ },
           ],

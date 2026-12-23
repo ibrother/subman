@@ -1,9 +1,59 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
+  import type { Attachment } from 'svelte/attachments'
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle'
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2'
   import X from '@lucide/svelte/icons/x'
   import XCircle from '@lucide/svelte/icons/x-circle'
   import { toastStore, type ToastItem } from '../stores/toast.svelte'
+
+  let viewportEl = $state.raw<HTMLDivElement | null>(null)
+  let lastPromotedId = 0
+  const maxToastId = $derived(
+    toastStore.items.reduce((max, item) => (item.id > max ? item.id : max), 0),
+  )
+
+  const toastPopover: Attachment<HTMLDivElement> = (el) => {
+    viewportEl = el
+    if (typeof el.showPopover === 'function') {
+      try {
+        el.showPopover()
+        lastPromotedId = untrack(() => maxToastId)
+      } catch {
+        // Fallback gracefully to fixed z-50 stacking if Popover API is unavailable
+      }
+    }
+    return () => {
+      viewportEl = null
+      lastPromotedId = 0
+      if (typeof el.hidePopover === 'function') {
+        try {
+          if (el.matches(':popover-open')) {
+            el.hidePopover()
+          }
+        } catch {
+          // Ignore teardown errors
+        }
+      }
+    }
+  }
+
+  // Re-promote to the top of the browser Top Layer only when a strictly newer toast arrives
+  // (never when a shorter toast expires while an older toast remains visible).
+  $effect(() => {
+    const el = viewportEl
+    const nextMax = maxToastId
+    if (!el || nextMax <= lastPromotedId || typeof el.showPopover !== 'function') return
+    lastPromotedId = nextMax
+    try {
+      if (el.matches(':popover-open')) {
+        el.hidePopover()
+      }
+      el.showPopover()
+    } catch {
+      // Fallback gracefully to fixed z-50 stacking
+    }
+  })
 
   function toastTimer(item: ToastItem) {
     const leaving = Boolean(item.leaving)
@@ -53,7 +103,9 @@
 
 {#if toastStore.items.length > 0}
   <div
-    class="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:top-auto sm:right-5 sm:bottom-5 sm:items-end"
+    {@attach toastPopover}
+    popover="manual"
+    class="subman-toast-popover pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] bottom-auto z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:top-auto sm:right-5 sm:bottom-5 sm:items-end"
     aria-label="通知提示"
   >
     {#each toastStore.items as item (item.id)}

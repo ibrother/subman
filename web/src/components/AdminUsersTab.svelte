@@ -4,7 +4,6 @@
   import Shield from '@lucide/svelte/icons/shield'
   import Trash2 from '@lucide/svelte/icons/trash-2'
   import X from '@lucide/svelte/icons/x'
-  import { on } from 'svelte/events'
   import { MediaQuery, SvelteSet } from 'svelte/reactivity'
   import {
     adminApi,
@@ -19,6 +18,7 @@
   import { toastStore } from '../stores/toast.svelte'
   import AdminOnlineCard from './AdminOnlineCard.svelte'
   import TrafficChart from './TrafficChart.svelte'
+  import UserInboundsModal from './UserInboundsModal.svelte'
 
   type UserStatusFilter = 'all' | 'online' | 'offline' | 'disabled'
 
@@ -29,23 +29,12 @@
 
   let { currentUserId, data }: Props = $props()
 
-  const FOCUSABLE_SELECTOR =
-    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
   let userSearch = $state('')
   let userStatusFilter = $state<UserStatusFilter>('all')
 
-  // User Inbound binding modal state (with smooth 155ms exit transition)
-  let managingUser = $state<UserAdminView | null>(null)
-  let managingUserLeaving = $state(false)
-  let managingUserInbounds = $state<number[]>([])
-  let savingUserInbounds = $state(false)
+  let managingUserId = $state<number | null>(null)
   const busyUserIds = new SvelteSet<number>()
   const desktopQuery = new MediaQuery('(min-width: 1024px)', true)
-
-  let modalPanelEl = $state<HTMLDivElement | null>(null)
-  let modalTriggerEl: HTMLElement | null = null
-  let modalExitTimer: number | null = null
 
   const isActorSeedAdmin = $derived(Boolean(sessionStore.me?.user.is_seed_admin))
 
@@ -54,68 +43,17 @@
     return u.is_seed_admin || (u.role === 'admin' && u.id !== currentUserId)
   }
 
-  $effect(() => {
-    return () => {
-      if (modalExitTimer !== null) {
-        window.clearTimeout(modalExitTimer)
-      }
-    }
-  })
-
-  function closeUserInboundsModal() {
-    managingUserLeaving = true
-    if (modalExitTimer !== null) {
-      window.clearTimeout(modalExitTimer)
-    }
-    modalExitTimer = window.setTimeout(() => {
-      modalExitTimer = null
-      managingUser = null
-      managingUserLeaving = false
-      modalTriggerEl?.focus?.()
-      modalTriggerEl = null
-    }, 155)
-  }
-
-  $effect(() => {
-    if (!managingUser) return
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    const firstFocusable = modalPanelEl?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
-    firstFocusable?.focus()
-    return () => {
-      document.body.style.overflow = prevOverflow
-    }
+  const managingUser = $derived.by(() => {
+    if (managingUserId === null) return null
+    const found = data.users.find((u) => u.id === managingUserId) ?? null
+    if (!found || isProtectedFromCoAdmin(found)) return null
+    return found
   })
 
   $effect(() => {
-    if (!managingUser) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !savingUserInbounds && !managingUserLeaving) {
-        closeUserInboundsModal()
-        return
-      }
-      if (e.key === 'Tab' && modalPanelEl) {
-        const focusables = Array.from(modalPanelEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        if (focusables.length === 0) {
-          e.preventDefault()
-          modalPanelEl.focus()
-          return
-        }
-        const first = focusables[0]
-        const last = focusables[focusables.length - 1]
-        const active = document.activeElement
-        if (e.shiftKey) {
-          if (active === first || !modalPanelEl.contains(active)) {
-            e.preventDefault()
-            last.focus()
-          }
-        } else if (active === last || !modalPanelEl.contains(active)) {
-          e.preventDefault()
-          first.focus()
-        }
-      }
+    if (managingUserId !== null && managingUser === null) {
+      managingUserId = null
     }
-    return on(window, 'keydown', onKeyDown)
   })
 
   async function handleAdminToggleUser(u: UserAdminView) {
@@ -230,52 +168,7 @@
 
   function openUserInboundsModal(u: UserAdminView) {
     if (isProtectedFromCoAdmin(u)) return
-    if (modalExitTimer !== null) {
-      window.clearTimeout(modalExitTimer)
-      modalExitTimer = null
-    }
-    modalTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    managingUserLeaving = false
-    managingUser = u
-    managingUserInbounds = [...(u.inbound_ids ?? [])]
-  }
-
-  function toggleManagingUserInbound(inboundId: number) {
-    if (savingUserInbounds || managingUserLeaving) return
-    if (managingUserInbounds.includes(inboundId)) {
-      managingUserInbounds = managingUserInbounds.filter((id) => id !== inboundId)
-    } else {
-      managingUserInbounds = [...managingUserInbounds, inboundId]
-    }
-  }
-
-  async function handleSaveUserInbounds() {
-    if (!managingUser || savingUserInbounds || managingUserLeaving) return
-    const targetUser = managingUser
-    savingUserInbounds = true
-    try {
-      const res = await adminApi.setUserInbounds(targetUser.id, managingUserInbounds)
-      adminStore.patchUser(targetUser.id, {
-        inbound_ids: res.inbound_ids,
-        accessible_node_count: res.accessible_node_count,
-      })
-      if (targetUser.id === currentUserId) {
-        sessionStore.scheduleMeRefresh(false)
-      }
-      if (res.sync_warning) {
-        toastStore.show(res.sync_warning, 'warn')
-      } else {
-        toastStore.show(
-          `已更新 ${targetUser.email} 的 Inbound 绑定（${res.inbound_ids.length} 个入站，可用 ${res.accessible_node_count} 个节点）`,
-          'ok',
-        )
-      }
-      closeUserInboundsModal()
-    } catch (err) {
-      sessionStore.handleMutationError(err, '保存用户 Inbound 绑定失败', { checkForbidden: true })
-    } finally {
-      savingUserInbounds = false
-    }
+    managingUserId = u.id
   }
 
   const userFilterCounts = $derived.by(() => {
@@ -322,18 +215,6 @@
       }
       return true
     })
-  })
-
-  const previewAccessibleCount = $derived.by(() => {
-    const selectedSet = new Set(managingUserInbounds)
-    return data.nodes.filter((n) => {
-      if (!n.enabled || !n.inbound_ids || n.inbound_ids.length === 0) return false
-      return n.inbound_ids.every((id) => {
-        if (!selectedSet.has(id)) return false
-        const ib = adminStore.inboundById.get(id)
-        return Boolean(ib && ib.server_enabled && ib.enabled)
-      })
-    }).length
   })
 
   const filterButtons = $derived([
@@ -789,193 +670,14 @@
 
 <!-- User Inbound Binding Modal -->
 {#if managingUser}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div
-    class="{managingUserLeaving
-      ? 'confirm-backdrop-exit'
-      : 'confirm-backdrop-enter'} fixed inset-0 z-50 flex items-end justify-center p-3 backdrop-blur-[2px] sm:items-center sm:p-4"
-    style="background-color: var(--backdrop)"
-    onclick={(e) => {
-      if (e.target === e.currentTarget && !savingUserInbounds && !managingUserLeaving) {
-        closeUserInboundsModal()
-      }
-    }}
-  >
-    <div
-      bind:this={modalPanelEl}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="user-inbounds-modal-title"
-      tabindex="-1"
-      class="{managingUserLeaving
-        ? 'confirm-panel-exit'
-        : 'confirm-panel-enter'} panel-card flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden"
-      style="box-shadow: var(--shadow-toast)"
-    >
-      <div
-        class="flex items-start justify-between gap-3 border-b px-4 py-3.5 sm:px-5"
-        style="border-color: var(--border)"
-      >
-        <div class="min-w-0">
-          <h3 id="user-inbounds-modal-title" class="truncate text-sm font-semibold">
-            管理用户 Inbound 绑定 — {managingUser.email}
-          </h3>
-          <p class="mt-0.5 text-[11px]" style="color: var(--text-muted)">
-            保存后将立即通过 gRPC 同步至对应 Xray 节点，并实时决定该用户的 Mihomo 订阅清单。
-          </p>
-        </div>
-        <button
-          type="button"
-          disabled={savingUserInbounds || managingUserLeaving}
-          onclick={closeUserInboundsModal}
-          class="btn-secondary shrink-0 p-1.5"
-          aria-label="关闭"
-        >
-          <X class="h-4 w-4" />
-        </button>
-      </div>
-
-      <div
-        class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs sm:px-5"
-        style="border-color: var(--border); background-color: var(--surface-subtle)"
-      >
-        <span style="color: var(--text-secondary)">
-          已勾选 <strong style="color: var(--accent-text)">{managingUserInbounds.length}</strong> 个
-          Inbound · 预计可用节点模板
-          <strong style="color: var(--ok)">{previewAccessibleCount}</strong> / {data.nodes.length} 条
-        </span>
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={savingUserInbounds || managingUserLeaving}
-            onclick={() => {
-              managingUserInbounds = data.server_inbounds
-                .filter((ib) => ib.server_enabled && ib.enabled)
-                .map((ib) => ib.id)
-            }}
-            class="btn-secondary px-2 py-1 text-[11px]"
-          >
-            全选已启用
-          </button>
-          <button
-            type="button"
-            disabled={savingUserInbounds || managingUserLeaving}
-            onclick={() => (managingUserInbounds = [])}
-            class="btn-secondary px-2 py-1 text-[11px]"
-          >
-            全部清空
-          </button>
-        </div>
-      </div>
-
-      <div class="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-        {#if data.server_inbounds.length === 0}
-          <p class="py-6 text-center text-xs" style="color: var(--text-muted)">
-            暂无已发现的 Xray Inbound。请先在「入站」页启用 Xray 节点。
-          </p>
-        {:else}
-          {#each data.servers as sv (sv.id)}
-            {const list = $derived(adminStore.inboundsByServer.get(sv.id) ?? [])}
-            {#if list.length > 0}
-              <div class="space-y-2">
-                <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
-                  <span>{sv.name}</span>
-                  <code class="text-[11px] font-normal" style="color: var(--text-muted)">
-                    {sv.grpc_addr}
-                  </code>
-                  {#if !sv.enabled}
-                    <span
-                      class="rounded px-1.5 py-0.5 text-[10px]"
-                      style="background-color: var(--surface-subtle); color: var(--text-muted)"
-                    >
-                      节点已停用
-                    </span>
-                  {/if}
-                </div>
-                <div class="grid gap-2 sm:grid-cols-2">
-                  {#each list as ib (ib.id)}
-                    {const checked = $derived(managingUserInbounds.includes(ib.id))}
-                    <label
-                      class="flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 text-xs transition"
-                      style={checked
-                        ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
-                        : 'background-color: var(--surface-subtle); border: 1px solid var(--border)'}
-                    >
-                      <input
-                        type="checkbox"
-                        class="mt-0.5"
-                        disabled={savingUserInbounds || managingUserLeaving}
-                        {checked}
-                        onchange={() => toggleManagingUserInbound(ib.id)}
-                      />
-                      <div class="min-w-0 flex-1">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <span
-                            class="truncate font-mono font-semibold"
-                            style="color: var(--accent-text)"
-                          >
-                            {ib.inbound_tag}
-                          </span>
-                          <span class="text-[10px] uppercase" style="color: var(--text-muted)">
-                            {ib.protocol}
-                          </span>
-                        </div>
-                        <div
-                          class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]"
-                          style="color: var(--text-muted)"
-                        >
-                          {#if ib.flow}
-                            <code>{ib.flow}</code>
-                          {/if}
-                          {#if !ib.enabled}
-                            <span
-                              class="rounded px-1"
-                              style="background-color: var(--surface); color: var(--text-muted)"
-                            >
-                              已停用
-                            </span>
-                          {/if}
-                          {#if !ib.present_in_xray}
-                            <span
-                              class="rounded px-1"
-                              style="background-color: var(--warn-soft); color: var(--warn)"
-                            >
-                              未发现
-                            </span>
-                          {/if}
-                          <span>关联 {ib.dependent_node_count} 模板</span>
-                        </div>
-                      </div>
-                    </label>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-          {/each}
-        {/if}
-      </div>
-
-      <div
-        class="flex justify-end gap-2 border-t px-4 py-3 sm:px-5"
-        style="border-color: var(--border)"
-      >
-        <button
-          type="button"
-          disabled={savingUserInbounds || managingUserLeaving}
-          onclick={closeUserInboundsModal}
-          class="btn-secondary px-3.5 py-1.5 text-xs"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          disabled={savingUserInbounds || managingUserLeaving}
-          onclick={() => void handleSaveUserInbounds()}
-          class="btn-primary px-4 py-1.5 text-xs"
-        >
-          {savingUserInbounds ? '保存并同步中...' : '保存并同步 Xray'}
-        </button>
-      </div>
-    </div>
-  </div>
+  {#key managingUser.id}
+    <UserInboundsModal
+      user={managingUser}
+      {currentUserId}
+      {data}
+      onClose={(closedId) => {
+        if (managingUserId === closedId) managingUserId = null
+      }}
+    />
+  {/key}
 {/if}

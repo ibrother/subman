@@ -1,68 +1,26 @@
 <script lang="ts">
-  import { on } from 'svelte/events'
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle'
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2'
   import ShieldAlert from '@lucide/svelte/icons/shield-alert'
   import X from '@lucide/svelte/icons/x'
   import { confirmStore } from '../stores/confirm.svelte'
+  import { modalDialog } from '../utils/attachments'
 
-  const FOCUSABLE_SELECTOR =
-    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
-  let panelEl = $state<HTMLDivElement | null>(null)
-  let cancelBtnEl = $state<HTMLButtonElement | null>(null)
-  let confirmBtnEl = $state<HTMLButtonElement | null>(null)
+  let cancelBtnEl = $state.raw<HTMLButtonElement | null>(null)
+  let confirmBtnEl = $state.raw<HTMLButtonElement | null>(null)
 
   const options = $derived(confirmStore.options)
   const leaving = $derived(confirmStore.leaving)
   const tone = $derived(options?.tone ?? 'warn')
 
-  // Lock body scroll and restore focus cleanly on close.
-  $effect(() => {
-    if (!options) return
-    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = prevOverflow
-      prevFocus?.focus?.()
-    }
-  })
+  function handleCancel() {
+    if (!leaving) confirmStore.resolve(false)
+  }
 
-  // Move initial focus on open (cancel for destructive/warn, confirm for accent).
-  $effect(() => {
-    if (!options || leaving) return
-    const target = tone === 'accent' ? confirmBtnEl : cancelBtnEl
-    target?.focus()
-  })
-
-  // Escape & Focus Trap listener.
-  $effect(() => {
-    if (!options || leaving) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        confirmStore.resolve(false)
-        return
-      }
-      if (e.key === 'Tab' && panelEl) {
-        const focusables = Array.from(panelEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        if (focusables.length === 0) return
-        const first = focusables[0]
-        const last = focusables[focusables.length - 1]
-        const active = document.activeElement
-        if (e.shiftKey) {
-          if (active === first || !panelEl.contains(active)) {
-            e.preventDefault()
-            last.focus()
-          }
-        } else if (active === last || !panelEl.contains(active)) {
-          e.preventDefault()
-          first.focus()
-        }
-      }
-    }
-    return on(window, 'keydown', onKeyDown)
+  const dialogAttachment = modalDialog({
+    onCancel: handleCancel,
+    onForceClose: () => confirmStore.forceClose(),
+    initialFocus: () => (tone === 'accent' ? confirmBtnEl : cancelBtnEl),
   })
 
   const iconBg = $derived(
@@ -81,21 +39,16 @@
 </script>
 
 {#if options}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div
-    class="{leaving ? 'confirm-backdrop-exit' : 'confirm-backdrop-enter'} fixed inset-0 z-50 flex items-end justify-center p-3 backdrop-blur-[2px] sm:items-center sm:p-4"
-    style="background-color: var(--backdrop)"
-    onclick={(e) => {
-      if (e.target === e.currentTarget && !leaving) confirmStore.resolve(false)
-    }}
-  >
-    <div
-      bind:this={panelEl}
+  {#key options}
+    <dialog
+      {@attach dialogAttachment}
       role="alertdialog"
-      aria-modal="true"
       aria-labelledby="subman-confirm-title"
       aria-describedby={options.description ? 'subman-confirm-desc' : undefined}
-      tabindex="-1"
+      class="subman-dialog {leaving ? 'confirm-backdrop-exit' : 'confirm-backdrop-enter'} items-end justify-center p-3 backdrop-blur-[2px] sm:items-center sm:p-4"
+      style="background-color: var(--backdrop)"
+    >
+    <div
       class="{leaving ? 'confirm-panel-exit' : 'confirm-panel-enter'} panel-card w-full max-w-md overflow-hidden"
       style="box-shadow: var(--shadow-toast)"
     >
@@ -192,5 +145,6 @@
         </button>
       </div>
     </div>
-  </div>
+    </dialog>
+  {/key}
 {/if}

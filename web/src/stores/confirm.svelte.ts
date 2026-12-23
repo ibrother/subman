@@ -10,7 +10,7 @@ export interface ConfirmOptions {
 }
 
 class ConfirmStore {
-  options = $state<ConfirmOptions | null>(null)
+  options = $state.raw<ConfirmOptions | null>(null)
   leaving = $state(false)
   private resolver: ((confirmed: boolean) => void) | null = null
   private exitTimer: number | null = null
@@ -47,6 +47,20 @@ class ConfirmStore {
       this.options = null
       this.leaving = false
     }, 155)
+  }
+
+  forceClose = () => {
+    const fn = this.resolver
+    this.resolver = null
+    if (fn) {
+      fn(false)
+    }
+    if (this.exitTimer !== null) {
+      window.clearTimeout(this.exitTimer)
+      this.exitTimer = null
+    }
+    this.options = null
+    this.leaving = false
   }
 
   cleanup() {

@@ -9,7 +9,7 @@ export interface ToastItem {
 }
 
 class ToastStore {
-  items = $state<ToastItem[]>([])
+  items = $state.raw<ToastItem[]>([])
   private nextId = 1
   private removeTimers = new Map<number, number>()
 

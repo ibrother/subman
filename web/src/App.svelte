@@ -52,10 +52,10 @@
   }
 
   // Cached lazy-loaded page components so repeat visits mount synchronously with zero skeleton flash.
-  let KeysPageComp = $state<Component<{ me: MeResponse }> | null>(null)
-  let AdminPageComp = $state<Component<{ currentUserId: number }> | null>(null)
-  let keysLoadError = $state<unknown>(null)
-  let adminLoadError = $state<unknown>(null)
+  let KeysPageComp = $state.raw<Component<{ me: MeResponse }> | null>(null)
+  let AdminPageComp = $state.raw<Component<{ currentUserId: number }> | null>(null)
+  let keysLoadError = $state.raw<unknown>(null)
+  let adminLoadError = $state.raw<unknown>(null)
   let keysLoadingPromise: Promise<void> | null = null
   let adminLoadingPromise: Promise<void> | null = null
   let keysLoadSilent = true

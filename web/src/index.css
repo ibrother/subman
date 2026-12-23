@@ -326,7 +326,7 @@ input[type="checkbox"].panel-switch:disabled {
   cursor: not-allowed;
 }
 
-/* GitHub Light / Dark syntax highlighting tokens (rendered via Prism tokenize) */
+/* GitHub Light / Dark syntax highlighting tokens (rendered as pure text spans) */
 .code-tokens {
   color: var(--gh-fg);
   background: transparent;
@@ -446,6 +446,42 @@ input[type="checkbox"].panel-switch:disabled {
     opacity: 0;
     transform: translate3d(0, 8px, 0) scale(0.97);
   }
+}
+
+dialog.subman-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  color: inherit;
+  overflow: hidden;
+}
+
+dialog.subman-dialog[open] {
+  display: flex;
+}
+
+dialog.subman-dialog:not([open]) {
+  display: none;
+}
+
+dialog.subman-dialog::backdrop {
+  background: transparent;
+}
+
+.subman-toast-popover {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
 }
 
 .confirm-backdrop-enter {

@@ -43,8 +43,8 @@ func TestCFAccessVerifier(t *testing.T) {
 			"kid": kid,
 			"kty": "RSA",
 			"alg": "RS256",
-			"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
-			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.PublicKey.E)).Bytes()),
+			"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
 		}},
 	})
 
@@ -265,8 +265,8 @@ func TestCFAccessVerifierStaleOutageBackoffAndStrictJWK(t *testing.T) {
 				"kty": "RSA",
 				"alg": "RS256",
 				"use": "enc",
-				"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
-				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.PublicKey.E)).Bytes()),
+				"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
 			},
 		},
 	})
@@ -312,8 +312,8 @@ func TestVerifyServiceTokenFailClosedAndColdStartBackoff(t *testing.T) {
 			"kty": "RSA",
 			"alg": "RS256",
 			"use": "sig",
-			"n":   base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes()),
-			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.PublicKey.E)).Bytes()),
+			"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
 		}},
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

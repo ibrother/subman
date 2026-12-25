@@ -42,7 +42,7 @@ func TestStoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add pubkey 1: %v", err)
 	}
-	if _, err := st.AddUserPublicKey(ctx, user.ID, "Dup", "age1pq1examplekey1", 2); err != ErrDuplicate {
+	if _, err := st.AddUserPublicKey(ctx, user.ID, "Dup", "age1pq1examplekey1", 2); !errors.Is(err, ErrDuplicate) {
 		t.Fatalf("expected ErrDuplicate, got %v", err)
 	}
 	if _, err := st.AddUserPublicKey(ctx, user.ID, "Phone", "age1pq1examplekey2", 2); err != nil {
@@ -150,6 +150,9 @@ func TestStoreLifecycle(t *testing.T) {
 		}
 		cols[name] = true
 	}
+	if err := colRows.Err(); err != nil {
+		t.Fatalf("iterate pragma table_info: %v", err)
+	}
 	for _, removed := range []string{"fetch_token_hash", "fetch_token_prefix", "last_fetch_at"} {
 		if cols[removed] {
 			t.Fatalf("expected column %q to be dropped by migration 005", removed)
@@ -175,6 +178,9 @@ func TestStoreLifecycle(t *testing.T) {
 		if name == "idx_user_public_keys_fetch_hash" {
 			t.Fatalf("expected index idx_user_public_keys_fetch_hash to be dropped by migration 005")
 		}
+	}
+	if err := idxRows.Err(); err != nil {
+		t.Fatalf("iterate pragma index_list: %v", err)
 	}
 }
 
@@ -333,7 +339,7 @@ func TestInboundAccessControlModel(t *testing.T) {
 	if err := st.DeleteServer(ctx, svB.ID); err != nil {
 		t.Fatalf("delete svB: %v", err)
 	}
-	if _, err := st.GetServerInbound(ctx, sgIB.ID); err != ErrNotFound {
+	if _, err := st.GetServerInbound(ctx, sgIB.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected sgIB cascaded on server delete, got err=%v", err)
 	}
 }

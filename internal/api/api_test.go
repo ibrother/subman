@@ -187,6 +187,7 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	// 4. Reject secret key & classical key; accept two PQ device keys.
 	pq1, _ := age.GenerateHybridIdentity()
 	pq2, _ := age.GenerateHybridIdentity()
+	//nolint:staticcheck // intentionally generates legacy X25519 key to verify PQ-only rejection
 	xKey, _ := age.GenerateX25519Identity()
 
 	badPayloads := []string{

@@ -63,6 +63,7 @@ func scanServer(sc rowScanner) (Server, error) {
 }
 
 func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
+	//nolint:gosec // serverSelectColumns returns a static constant column list, no user input
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT `+serverSelectColumns("")+`
 		FROM servers ORDER BY id ASC

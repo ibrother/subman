@@ -16,6 +16,7 @@ func TestValidatePQPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate hybrid identity: %v", err)
 	}
+	//nolint:staticcheck // intentionally generates legacy X25519 key to verify PQ-only rejection
 	xID, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("generate x25519 identity: %v", err)

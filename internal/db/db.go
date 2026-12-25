@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	// Register pure-Go modernc.org/sqlite database/sql driver.
 	_ "modernc.org/sqlite"
 )
 
@@ -60,15 +61,16 @@ func Open(dbPath string) (*Store, error) {
 	if fileBacked {
 		pragmas = append(pragmas, "PRAGMA mmap_size=268435456;")
 	}
+	initCtx := context.Background()
 	for _, p := range pragmas {
-		if _, err := sqlDB.Exec(p); err != nil {
+		if _, err := sqlDB.ExecContext(initCtx, p); err != nil {
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("exec pragma %q: %w", p, err)
 		}
 	}
 
 	store := &Store{db: sqlDB, readDB: sqlDB}
-	if err := store.migrate(); err != nil {
+	if err := store.migrate(initCtx); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
@@ -93,7 +95,7 @@ func Open(dbPath string) (*Store, error) {
 		readDB.SetMaxOpenConns(readConns)
 		readDB.SetMaxIdleConns(min(4, readConns))
 		readDB.SetConnMaxIdleTime(5 * time.Minute)
-		if err := readDB.Ping(); err != nil {
+		if err := readDB.PingContext(initCtx); err != nil {
 			_ = readDB.Close()
 			_ = sqlDB.Close()
 			return nil, fmt.Errorf("ping sqlite reader: %w", err)
@@ -125,8 +127,8 @@ func (s *Store) Close() error {
 	return readErr
 }
 
-func (s *Store) migrate() error {
-	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+func (s *Store) migrate(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version TEXT PRIMARY KEY,
 		applied_at TEXT NOT NULL
 	);`); err != nil {
@@ -145,7 +147,7 @@ func (s *Store) migrate() error {
 		}
 		version := e.Name()
 		var exists int
-		if err := s.db.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, version).Scan(&exists); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, version).Scan(&exists); err != nil {
 			return fmt.Errorf("check migration %s: %w", version, err)
 		}
 		if exists > 0 {
@@ -157,15 +159,15 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("read migration %s: %w", version, err)
 		}
 
-		tx, err := s.db.Begin()
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", version, err)
 		}
-		if _, err := tx.Exec(string(sqlBytes)); err != nil {
+		if _, err := tx.ExecContext(ctx, string(sqlBytes)); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %s: %w", version, err)
 		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, version, nowRFC3339()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, version, nowRFC3339()); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("record migration %s: %w", version, err)
 		}

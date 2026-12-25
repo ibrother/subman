@@ -156,7 +156,7 @@ func (v *Verifier) verifyClaims(ctx context.Context, rawToken string) (jwtClaims
 
 	pubKey, err := v.getKey(ctx, hdr.Kid)
 	if err != nil {
-		return zero, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+		return zero, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])

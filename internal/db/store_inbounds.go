@@ -141,23 +141,32 @@ func (s *Store) SyncDiscoveredInbounds(ctx context.Context, serverID int64, defa
 	}
 
 	// Soft-mark any existing rows on this server that were not returned by Xray ListInbounds.
-	existingRows, err := tx.QueryContext(ctx, `SELECT id, inbound_tag FROM server_inbounds WHERE server_id = ?`, serverID)
+	absentIDs, err := func() ([]int64, error) {
+		existingRows, err := tx.QueryContext(ctx, `SELECT id, inbound_tag FROM server_inbounds WHERE server_id = ?`, serverID)
+		if err != nil {
+			return nil, err
+		}
+		defer existingRows.Close()
+
+		var ids []int64
+		for existingRows.Next() {
+			var id int64
+			var tag string
+			if err := existingRows.Scan(&id, &tag); err != nil {
+				return nil, err
+			}
+			if _, ok := liveSet[tag]; !ok {
+				ids = append(ids, id)
+			}
+		}
+		if err := existingRows.Err(); err != nil {
+			return nil, err
+		}
+		return ids, nil
+	}()
 	if err != nil {
 		return nil, err
 	}
-	var absentIDs []int64
-	for existingRows.Next() {
-		var id int64
-		var tag string
-		if err := existingRows.Scan(&id, &tag); err != nil {
-			_ = existingRows.Close()
-			return nil, err
-		}
-		if _, ok := liveSet[tag]; !ok {
-			absentIDs = append(absentIDs, id)
-		}
-	}
-	_ = existingRows.Close()
 
 	for _, id := range absentIDs {
 		if _, err := tx.ExecContext(ctx, `
@@ -316,23 +325,29 @@ func (s *Store) AutoBindNewUserInbounds(ctx context.Context, userID int64) ([]in
 		return nil, err
 	}
 
-	rows, err := tx.QueryContext(ctx, `
-		SELECT inbound_id FROM user_inbounds WHERE user_id = ? ORDER BY inbound_id ASC
-	`, userID)
-	if err != nil {
-		return nil, err
-	}
-	ids := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
+	ids, err := func() ([]int64, error) {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT inbound_id FROM user_inbounds WHERE user_id = ? ORDER BY inbound_id ASC
+		`, userID)
+		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+
+		out := []int64{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out = append(out, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}()
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

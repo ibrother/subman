@@ -836,12 +836,13 @@ func (m *Manager) collectStatsAll(ctx context.Context) (StatsDeltaSummary, error
 					continue
 				}
 				kind, ident, dir := parts[0], parts[1], parts[3]
-				dirIdx := -1
-				if dir == "uplink" {
+				var dirIdx int
+				switch dir {
+				case "uplink":
 					dirIdx = 0
-				} else if dir == "downlink" {
+				case "downlink":
 					dirIdx = 1
-				} else {
+				default:
 					continue
 				}
 

@@ -40,7 +40,8 @@ func ValidatePQPublicKey(raw string) (*age.HybridRecipient, string, error) {
 	if err != nil {
 		return nil, "", ErrInvalidPublicKey
 	}
-	return rec, rec.String(), nil
+	canonical := rec.String()
+	return rec, canonical, nil
 }
 
 // EncryptArmorPQ encrypts plaintext for one or more post-quantum hybrid recipients

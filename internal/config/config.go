@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,7 +53,8 @@ func Load() (Config, error) {
 	cfg := Default()
 
 	if path := strings.TrimSpace(os.Getenv("CONFIG_FILE")); path != "" {
-		raw, err := os.ReadFile(path)
+		//nolint:gosec // operator-configured CONFIG_FILE path
+		raw, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			return cfg, fmt.Errorf("read config file %q: %w", path, err)
 		}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	// Embed IANA timezone database so static binaries resolve billing timezones without OS tzdata.
 	_ "time/tzdata"
 )
 
@@ -449,6 +451,7 @@ func (s *Store) CalibrateServerQuota(ctx context.Context, id int64, mode string,
 // reset timestamp across deduplicated quota-configured enabled servers backing userID's accessible nodes.
 // Returns (nil, nil) when no accessible server has a monthly quota configured.
 func (s *Store) GetUserAvailableTraffic(ctx context.Context, userID int64, now time.Time) (*UserAvailableTraffic, error) {
+	//nolint:gosec // serverSelectColumns returns a static constant column list, no user input
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT DISTINCT `+serverSelectColumns(`sv`)+`
 		FROM servers sv
@@ -533,6 +536,7 @@ func (s *Store) ListUserIDsAccessingQuotaServers(ctx context.Context, serverIDs,
 		args = append(args, sid)
 	}
 
+	//nolint:gosec // userPH and serverPH contain literal "?" placeholders only, values are bound via args
 	query := `
 		SELECT DISTINCT u.id
 		FROM users u

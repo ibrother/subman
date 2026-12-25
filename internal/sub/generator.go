@@ -234,6 +234,7 @@ func ComputeSubscriptionETag(hmacKey []byte, userID int64, subToken, userUUID st
 
 	writeLenStr("subman-sub-etag-v1")
 	var uidBuf [8]byte
+	//nolint:gosec // deterministic ETag HMAC input encoding of SQLite row ID
 	binary.BigEndian.PutUint64(uidBuf[:], uint64(userID))
 	_, _ = mac.Write(uidBuf[:])
 	writeLenStr(subToken)
@@ -252,6 +253,7 @@ func ComputeSubscriptionETag(hmacKey []byte, userID int64, subToken, userUUID st
 	_, _ = mac.Write(countBuf[:])
 	for _, n := range nodes {
 		var idBuf [8]byte
+		//nolint:gosec // deterministic ETag HMAC input encoding of SQLite row ID
 		binary.BigEndian.PutUint64(idBuf[:], uint64(n.ID))
 		_, _ = mac.Write(idBuf[:])
 		writeLenStr(n.Name)
@@ -301,6 +303,7 @@ func GenerateEncryptedSubscription(nodes []db.Node, userUUID string, publicKeys 
 	return crypto.EncryptArmorPQ(plainYAML, publicKeys)
 }
 
+//nolint:gosec // user-facing documentation placeholder, not a real secret key
 const SecretKeyPlaceholder = "AGE-SECRET-KEY-PQ-1<在此替换为本机私钥>"
 
 func ProxyProviderSnippet(subURL, cfClientID, cfClientSecret string) string {

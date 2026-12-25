@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -194,7 +195,8 @@ func resolveHealthcheckAddr() string {
 		return envAddr
 	}
 	if cfgPath := strings.TrimSpace(os.Getenv("CONFIG_FILE")); cfgPath != "" {
-		if raw, err := os.ReadFile(cfgPath); err == nil {
+		//nolint:gosec // operator-configured CONFIG_FILE path for local healthcheck
+		if raw, err := os.ReadFile(filepath.Clean(cfgPath)); err == nil {
 			var partial struct {
 				ListenAddr string `yaml:"listen_addr"`
 			}
@@ -225,7 +227,13 @@ func runHealthcheck() error {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

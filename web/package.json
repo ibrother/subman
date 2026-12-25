@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@lucide/svelte": "^1.95.0",
+    "@lucide/svelte": "^1.96.0",
     "@shikijs/core": "^4.8.2",
     "@shikijs/engine-javascript": "^4.8.2",
     "@shikijs/langs": "^4.8.2",
@@ -24,6 +24,6 @@
     "svelte-check": "^4.8.2",
     "tailwindcss": "^4.1.8",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.6"
   }
 }

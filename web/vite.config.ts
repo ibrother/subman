@@ -61,6 +61,7 @@ function hashThemeInitPlugin(): Plugin {
 export default defineConfig({
   plugins: [svelte(), tailwindcss(), hashThemeInitPlugin()],
   build: {
+    cssTarget: ['chrome123', 'safari17.5', 'firefox120'],
     rolldownOptions: {
       output: {
         codeSplitting: {

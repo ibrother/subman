@@ -1,88 +1,56 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 
-/* Light theme: Quartz & Deep Emerald */
+/* Adaptive Quartz (light) / Obsidian (dark) Emerald palette via CSS light-dark() */
 :root {
-  color-scheme: light;
-  --bg: #f6f8f7;
-  --surface: #ffffff;
-  --surface-subtle: #fafcfb;
-  --surface-hover: #f1f5f3;
-  --border: #e2e8e5;
-  --backdrop: rgba(15, 23, 42, 0.38);
-  --text: #0f172a;
-  --text-secondary: #334155;
-  --text-muted: #64748b;
-  --accent: #047857;
-  --accent-hover: #065f46;
-  --accent-soft: rgba(4, 120, 87, 0.09);
-  --accent-border: rgba(4, 120, 87, 0.24);
-  --accent-fg: #ffffff;
-  --accent-text: #047857;
-  --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.1);
-  --ok-border: rgba(5, 150, 105, 0.26);
-  --warn: #b45309;
-  --warn-soft: rgba(217, 119, 6, 0.1);
-  --warn-border: rgba(217, 119, 6, 0.28);
-  --danger: #be123c;
-  --danger-soft: rgba(225, 29, 72, 0.08);
-  --danger-border: rgba(225, 29, 72, 0.26);
-  --chart-down: #047857;
-  --chart-up: #0284c7;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-toast: 0 12px 28px -8px rgba(15, 23, 42, 0.16), 0 2px 6px -1px rgba(15, 23, 42, 0.06);
-  /* GitHub Light syntax tokens (Primer) */
-  --gh-fg: #24292f;
-  --gh-comment: #6e7781;
-  --gh-keyword: #cf222e;
-  --gh-entity: #8250df;
-  --gh-constant: #0550ae;
-  --gh-string: #0a3069;
-  --gh-builtin: #953800;
-  --gh-tag: #116329;
+  color-scheme: light dark;
+  --bg: light-dark(#f6f8f7, #09090b);
+  --surface: light-dark(#ffffff, #121215);
+  --surface-subtle: light-dark(#fafcfb, #18181c);
+  --surface-hover: light-dark(#f1f5f3, #1f1f25);
+  --border: light-dark(#e2e8e5, #27272a);
+  --backdrop: light-dark(rgba(15, 23, 42, 0.38), rgba(0, 0, 0, 0.62));
+  --text: light-dark(#0f172a, #fafafa);
+  --text-secondary: light-dark(#334155, #d4d4d8);
+  --text-muted: light-dark(#64748b, #a1a1aa);
+  --accent: light-dark(#047857, #10b981);
+  --accent-hover: light-dark(#065f46, #059669);
+  --accent-soft: light-dark(rgba(4, 120, 87, 0.09), rgba(16, 185, 129, 0.13));
+  --accent-border: light-dark(rgba(4, 120, 87, 0.24), rgba(16, 185, 129, 0.32));
+  --accent-fg: light-dark(#ffffff, #042f2e);
+  --accent-text: light-dark(#047857, #34d399);
+  --ok: light-dark(#059669, #34d399);
+  --ok-soft: light-dark(rgba(5, 150, 105, 0.1), rgba(16, 185, 129, 0.13));
+  --ok-border: light-dark(rgba(5, 150, 105, 0.26), rgba(16, 185, 129, 0.3));
+  --warn: light-dark(#b45309, #fbbf24);
+  --warn-soft: light-dark(rgba(217, 119, 6, 0.1), rgba(245, 158, 11, 0.12));
+  --warn-border: light-dark(rgba(217, 119, 6, 0.28), rgba(245, 158, 11, 0.32));
+  --danger: light-dark(#be123c, #fb7185);
+  --danger-soft: light-dark(rgba(225, 29, 72, 0.08), rgba(244, 63, 94, 0.12));
+  --danger-border: light-dark(rgba(225, 29, 72, 0.26), rgba(244, 63, 94, 0.32));
+  --chart-down: light-dark(#047857, #10b981);
+  --chart-up: light-dark(#0284c7, #38bdf8);
+  --shadow-card: 0 1px 2px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.35));
+  --shadow-toast:
+    0 14px 30px -8px light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.6)),
+    0 2px 8px -2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.4));
+  /* GitHub Light / Dark syntax tokens (Primer) */
+  --gh-fg: light-dark(#24292f, #c9d1d9);
+  --gh-comment: light-dark(#6e7781, #8b949e);
+  --gh-keyword: light-dark(#cf222e, #ff7b72);
+  --gh-entity: light-dark(#8250df, #d2a8ff);
+  --gh-constant: light-dark(#0550ae, #79c0ff);
+  --gh-string: light-dark(#0a3069, #a5d6ff);
+  --gh-builtin: light-dark(#953800, #ffa657);
+  --gh-tag: light-dark(#116329, #7ee787);
 }
 
-/* Dark theme: Obsidian & Emerald */
-.dark {
-  color-scheme: dark;
-  --bg: #09090b;
-  --surface: #121215;
-  --surface-subtle: #18181c;
-  --surface-hover: #1f1f25;
-  --border: #27272a;
-  --backdrop: rgba(0, 0, 0, 0.62);
-  --text: #fafafa;
-  --text-secondary: #d4d4d8;
-  --text-muted: #a1a1aa;
-  --accent: #10b981;
-  --accent-hover: #059669;
-  --accent-soft: rgba(16, 185, 129, 0.13);
-  --accent-border: rgba(16, 185, 129, 0.32);
-  --accent-fg: #042f2e;
-  --accent-text: #34d399;
-  --ok: #34d399;
-  --ok-soft: rgba(16, 185, 129, 0.13);
-  --ok-border: rgba(16, 185, 129, 0.3);
-  --warn: #fbbf24;
-  --warn-soft: rgba(245, 158, 11, 0.12);
-  --warn-border: rgba(245, 158, 11, 0.32);
-  --danger: #fb7185;
-  --danger-soft: rgba(244, 63, 94, 0.12);
-  --danger-border: rgba(244, 63, 94, 0.32);
-  --chart-down: #10b981;
-  --chart-up: #38bdf8;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-toast: 0 14px 32px -6px rgba(0, 0, 0, 0.6), 0 2px 8px -2px rgba(0, 0, 0, 0.4);
-  /* GitHub Dark syntax tokens (Primer) */
-  --gh-fg: #c9d1d9;
-  --gh-comment: #8b949e;
-  --gh-keyword: #ff7b72;
-  --gh-entity: #d2a8ff;
-  --gh-constant: #79c0ff;
-  --gh-string: #a5d6ff;
-  --gh-builtin: #ffa657;
-  --gh-tag: #7ee787;
+/* Explicit overrides with `only` opt out of Safari 27.3 Adaptive Dark Mode & Chrome Auto Dark */
+:root[data-theme="light"] {
+  color-scheme: light only;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark only;
 }
 
 @layer base {

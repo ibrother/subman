@@ -6,6 +6,7 @@
   import KeyRound from '@lucide/svelte/icons/key-round'
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard'
   import LogOut from '@lucide/svelte/icons/log-out'
+  import Monitor from '@lucide/svelte/icons/monitor'
   import Moon from '@lucide/svelte/icons/moon'
   import RefreshCw from '@lucide/svelte/icons/refresh-cw'
   import Shield from '@lucide/svelte/icons/shield'
@@ -107,12 +108,13 @@
       })
   }
 
-  // Root lifecycle runs once on mount so themeStore.current toggles never tear down SSE or admin state.
+  // Root lifecycle runs once on mount so themeStore toggles never tear down SSE or admin state.
   onMount(() => {
-    themeStore.syncDOM()
+    const stopTheme = themeStore.init()
     const stopRouter = routerStore.init()
     const stopSession = sessionStore.startLifecycle()
     return () => {
+      stopTheme()
       stopRouter()
       stopSession()
       toastStore.cleanup()
@@ -172,6 +174,13 @@
 
   const liveMeta = $derived(LIVE_STATUS_META[sessionStore.effectiveLiveStatus])
   const tab = $derived(routerStore.tab)
+  const themeTip = $derived(
+    themeStore.preference === 'system'
+      ? `主题：跟随系统（当前${themeStore.resolved === 'dark' ? '暗色' : '浅色'}）· 点击切至浅色`
+      : themeStore.preference === 'light'
+        ? '主题：浅色（Quartz）· 点击切至暗色'
+        : '主题：暗色（Obsidian）· 点击恢复跟随系统',
+  )
 </script>
 
 {#snippet errorCard(err: unknown, onRetry?: () => void)}
@@ -427,15 +436,15 @@
             <button
               type="button"
               onclick={themeStore.toggle}
-              data-tip={themeStore.current === 'dark'
-                ? '切换至浅色主题（Quartz）'
-                : '切换至暗色主题（Obsidian）'}
+              data-tip={themeTip}
               data-tip-pos="bottom"
               data-tip-align="right"
               class="btn-secondary inline-flex h-8 w-8 items-center justify-center sm:h-9 sm:w-9"
-              aria-label="切换主题"
+              aria-label={themeTip}
             >
-              {#if themeStore.current === 'dark'}
+              {#if themeStore.preference === 'system'}
+                <Monitor class="h-4 w-4" />
+              {:else if themeStore.preference === 'light'}
                 <Sun class="h-4 w-4" />
               {:else}
                 <Moon class="h-4 w-4" />

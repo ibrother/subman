@@ -47,8 +47,9 @@ type ServerSyncResult struct {
 }
 
 type SyncReport struct {
-	Timestamp time.Time          `json:"timestamp"`
-	Results   []ServerSyncResult `json:"results"`
+	Timestamp        time.Time          `json:"timestamp"`
+	Results          []ServerSyncResult `json:"results"`
+	PrunedGraceCount int                `json:"pruned_grace_count,omitempty"`
 }
 
 const (
@@ -337,7 +338,7 @@ func (m *Manager) Start(ctx context.Context) {
 				return
 			case <-syncTicker.C:
 				rep := m.SyncAll(bgCtx)
-				changed := len(rep.Results) != len(lastErrByServer)
+				changed := rep.PrunedGraceCount > 0 || len(rep.Results) != len(lastErrByServer)
 				nextErrs := make(map[int64]string, len(rep.Results))
 				for _, r := range rep.Results {
 					nextErrs[r.ServerID] = r.Error
@@ -384,7 +385,15 @@ func (m *Manager) Start(ctx context.Context) {
 // Disabled servers are skipped completely (no gRPC calls).
 // Disabled inbounds on enabled servers actively have all panel-managed `u_*` users removed.
 func (m *Manager) SyncAll(ctx context.Context) SyncReport {
-	report := SyncReport{Timestamp: time.Now().UTC()}
+	now := time.Now().UTC()
+	report := SyncReport{Timestamp: now}
+	if pruned, err := m.store.PruneExpiredUserInboundGrace(ctx, now); err != nil {
+		m.logger.Warn("prune expired user inbound grace failed", "err", err)
+	} else if pruned > 0 {
+		report.PrunedGraceCount = pruned
+		m.logger.Info("pruned expired delayed-revocation grace entries", "count", pruned)
+	}
+
 	servers, err := m.store.ListServers(ctx)
 	if err != nil {
 		m.logger.Error("list servers for sync", "err", err)
@@ -518,7 +527,7 @@ func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, 
 		}
 	}
 
-	persisted, err := m.store.SyncDiscoveredInbounds(ctx, sv.ID, sv.AutoBindNewUsers, liveInputs)
+	persisted, err := m.store.SyncDiscoveredInbounds(ctx, sv.ID, liveInputs)
 	if err != nil {
 		m.logger.Error("persist discovered inbounds failed", "server", sv.Name, "err", err)
 		return nil, errors.New("保存 Inbound 发现结果失败")
@@ -592,7 +601,7 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server) ServerSyncResult
 
 	res := ServerSyncResult{ServerID: sv.ID, ServerName: sv.Name}
 
-	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx)
+	usersByInbound, err := m.store.ListEnabledUsersByInbound(ctx, time.Now())
 	if err != nil {
 		m.logger.Error("list bound users for server sync failed", "server_id", sv.ID, "err", err)
 		res.Error = "读取用户绑定关系失败"
@@ -717,7 +726,7 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 			} else if errors.Is(err, db.ErrNotFound) {
 				latestUser.Enabled = false
 			}
-			ids, err := m.store.ListUserInboundIDs(ctx, user.ID)
+			ids, err := m.store.ListEffectiveInboundIDsForUser(ctx, user.ID, time.Now())
 			if err != nil {
 				m.logger.Error("list user inbound ids inside sync failed", "user_id", user.ID, "server_id", sv.ID, "err", err)
 				errsByIdx[i] = []string{fmt.Sprintf("%s: 读取用户绑定失败", sv.Name)}

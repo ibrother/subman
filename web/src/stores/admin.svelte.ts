@@ -2,7 +2,6 @@ import {
   adminApi,
   type AdminNode,
   type AdminOverviewResponse,
-  type NodePreset,
   type OnlineSnapshot,
   type OnlineUser,
   type ServerInbound,
@@ -11,6 +10,7 @@ import {
 } from '../api/admin'
 import { isAuthExpiredError, isForbiddenError } from '../api/client'
 import type { LiveStatus } from '../utils/favicon'
+import { isNodeUsable } from '../utils/revoke'
 import { sessionStore, type ChartWindowDays } from './session.svelte'
 import { toastStore } from './toast.svelte'
 
@@ -24,6 +24,7 @@ function initialChartWindow(): ChartWindowDays {
 const ADMIN_ONLY_REFRESH_REASONS = new Set([
   'jit_register',
   'user_delete',
+  'user_grace_clear',
   'server_create',
   'xray_sync',
   'xray_resync',
@@ -32,7 +33,7 @@ const ADMIN_ONLY_REFRESH_REASONS = new Set([
 const USER_SCOPED_REFRESH_REASONS = new Set([
   'user_toggle',
   'user_role',
-  'user_inbounds',
+  'user_nodes',
   'uuid_reset',
   'sub_token_reset',
   'pubkey_add',
@@ -68,6 +69,9 @@ class AdminStore {
   inboundById = $derived(
     new Map<number, ServerInbound>((this.data?.server_inbounds ?? []).map((ib) => [ib.id, ib])),
   )
+  nodeById = $derived(
+    new Map<number, AdminNode>((this.data?.nodes ?? []).map((n) => [n.id, n])),
+  )
   inboundsByServer = $derived.by(() => {
     const m = new Map<number, ServerInbound[]>()
     for (const ib of this.data?.server_inbounds ?? []) {
@@ -81,7 +85,7 @@ class AdminStore {
     (this.data?.server_inbounds ?? []).filter((ib) => ib.server_enabled && ib.enabled).length,
   )
   readyNodesCount = $derived(
-    (this.data?.nodes ?? []).filter((n) => n.enabled && (n.inbound_ids?.length ?? 0) > 0).length,
+    (this.data?.nodes ?? []).filter((n) => isNodeUsable(n, this.inboundById)).length,
   )
   enabledUsersCount = $derived((this.data?.users ?? []).filter((u) => u.enabled).length)
 
@@ -100,7 +104,6 @@ class AdminStore {
   private listenersBound = false
   private resetGen = 0
   private mutationSeq = 0
-  private cachedNodePresets: NodePreset[] = []
 
   activate() {
     if (!sessionStore.isAdmin) return
@@ -431,26 +434,17 @@ class AdminStore {
       let shouldRefetch = false
       let nextFromSSE = true
       try {
-        const includePresets = this.cachedNodePresets.length === 0
-        const res = await adminApi.getAdminOverview(includePresets)
+        const res = await adminApi.getAdminOverview()
         if (!this.activated || gen !== this.resetGen) return
-        if (res.node_presets && res.node_presets.length > 0) {
-          this.cachedNodePresets = res.node_presets
-        }
         if (mutSeq !== this.mutationSeq) {
           this.needsRefetch = true
           this.needsNonSSE = true
           return
         }
-        const normalized: AdminOverviewResponse = {
-          ...res,
-          node_presets:
-            res.node_presets && res.node_presets.length > 0 ? res.node_presets : this.cachedNodePresets,
-        }
         if (!opts?.fromSSE) {
           this.echoSuppressUntil = Date.now() + 800
         }
-        this.data = normalized
+        this.data = res
         this.loadError = null
       } catch (e) {
         if (!this.activated || gen !== this.resetGen) return
@@ -566,10 +560,76 @@ class AdminStore {
     this.scheduleBackgroundRefresh()
   }
 
+  applyNodeBindAll = (node: AdminNode, affectedUserIds: number[]) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      const idx = this.data.nodes.findIndex((n) => n.id === node.id)
+      if (idx >= 0) {
+        this.data.nodes[idx] = node
+      } else {
+        this.data.nodes.push(node)
+      }
+      const addedSet = new Set(affectedUserIds)
+      if (addedSet.size > 0) {
+        const usable = isNodeUsable(node, this.inboundById)
+        const coveredIBs = usable ? new Set(node.inbound_ids ?? []) : null
+        for (const u of this.data.users) {
+          if (!addedSet.has(u.id)) continue
+          if (!u.node_ids.includes(node.id)) {
+            u.node_ids = [...u.node_ids, node.id].sort((a, b) => a - b)
+            if (usable) {
+              u.accessible_node_count += 1
+            }
+          }
+          if (coveredIBs && u.pending_grace_inbounds.length > 0) {
+            u.pending_grace_inbounds = u.pending_grace_inbounds.filter(
+              (g) => !coveredIBs.has(g.inbound_id),
+            )
+          }
+        }
+      }
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
+  applyNodeUnbind = (node: AdminNode, affectedUserIds: number[]) => {
+    this.mutationSeq += 1
+    if (this.data) {
+      const idx = this.data.nodes.findIndex((n) => n.id === node.id)
+      if (idx >= 0) {
+        this.data.nodes[idx] = node
+      }
+      const removedSet = new Set(affectedUserIds)
+      if (removedSet.size > 0) {
+        const usable = isNodeUsable(node, this.inboundById)
+        for (const u of this.data.users) {
+          if (!removedSet.has(u.id)) continue
+          if (u.node_ids.includes(node.id)) {
+            u.node_ids = u.node_ids.filter((nid) => nid !== node.id)
+            if (usable && u.accessible_node_count > 0) {
+              u.accessible_node_count -= 1
+            }
+          }
+        }
+      }
+    }
+    this.scheduleBackgroundRefresh()
+  }
+
   removeNode = (id: number) => {
     this.mutationSeq += 1
     if (this.data) {
+      const removed = this.data.nodes.find((n) => n.id === id)
+      const wasUsable = isNodeUsable(removed, this.inboundById)
       this.data.nodes = this.data.nodes.filter((n) => n.id !== id)
+      for (const u of this.data.users) {
+        if (u.node_ids?.includes(id)) {
+          u.node_ids = u.node_ids.filter((nid) => nid !== id)
+          if (wasUsable && u.accessible_node_count > 0) {
+            u.accessible_node_count -= 1
+          }
+        }
+      }
     }
     this.scheduleBackgroundRefresh()
   }
@@ -680,7 +740,6 @@ class AdminStore {
     this.inFlight = null
     this.needsRefetch = false
     this.needsNonSSE = false
-    this.cachedNodePresets = []
     this.closeStream()
     this.unbindGlobalListeners()
     sessionStore.setAdminStreamOwnership(false)

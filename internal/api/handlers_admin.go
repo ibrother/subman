@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,110 +17,39 @@ import (
 	"subman/internal/xray"
 )
 
-type nodePreset struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	Summary  string `json:"summary"`
-	Template string `json:"template"`
+func (s *Server) publishAdminAndUsers(userIDs []int64, reason, target string) {
+	s.events.publishAdmin(reason, target)
+	seen := make(map[int64]struct{}, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		s.events.publishUser(uid, reason)
+	}
 }
 
-var defaultNodePresets = []nodePreset{
-	{
-		ID:      "vless-reality-vision",
-		Label:   "VLESS + REALITY + Vision",
-		Summary: "TCP 直连 + REALITY 伪装 + Vision 流控",
-		Template: `name: "JP-Reality"
-type: vless
-server: jp.example.com
-port: 443
-uuid: {{UUID}}
-network: tcp
-tls: true
-udp: true
-flow: xtls-rprx-vision
-servername: www.microsoft.com
-reality-opts:
-  public-key: "<填入 REALITY PublicKey>"
-  short-id: "<填入 ShortID>"
-client-fingerprint: chrome`,
-	},
-	{
-		ID:      "vless-xhttp-reality",
-		Label:   "VLESS + XHTTP + REALITY",
-		Summary: "XHTTP 传输 + REALITY（无 flow）",
-		Template: `name: "JP-XHTTP-Reality"
-type: vless
-server: jp.example.com
-port: 443
-uuid: {{UUID}}
-network: xhttp
-tls: true
-udp: true
-servername: www.microsoft.com
-reality-opts:
-  public-key: "<填入 REALITY PublicKey>"
-  short-id: "<填入 ShortID>"
-xhttp-opts:
-  path: "/xhttp"
-  mode: auto
-client-fingerprint: chrome`,
-	},
-	{
-		ID:      "vless-ws-tls",
-		Label:   "VLESS + WebSocket + TLS",
-		Summary: "适合过 CDN / 反向代理",
-		Template: `name: "CF-WS-TLS"
-type: vless
-server: cdn.example.com
-port: 443
-uuid: {{UUID}}
-network: ws
-tls: true
-udp: true
-servername: ws.example.com
-ws-opts:
-  path: /ws
-  headers:
-    Host: ws.example.com
-client-fingerprint: chrome`,
-	},
-	{
-		ID:      "vless-grpc-tls",
-		Label:   "VLESS + gRPC + TLS",
-		Summary: "HTTP/2 多路复用 + TLS",
-		Template: `name: "JP-gRPC"
-type: vless
-server: grpc.example.com
-port: 443
-uuid: {{UUID}}
-network: grpc
-tls: true
-udp: true
-servername: grpc.example.com
-grpc-opts:
-  grpc-service-name: "gun"
-client-fingerprint: chrome`,
-	},
-	{
-		ID:      "vmess-ws-tls",
-		Label:   "VMess + WebSocket + TLS",
-		Summary: "VMess 通用兼容模板",
-		Template: `name: "JP-VMess-WS"
-type: vmess
-server: vmess.example.com
-port: 443
-uuid: {{UUID}}
-alterId: 0
-cipher: auto
-network: ws
-tls: true
-udp: true
-servername: vmess.example.com
-ws-opts:
-  path: /vmess
-  headers:
-    Host: vmess.example.com`,
-	},
+func parseRevokeOptions(mode string, delayMinutes *int) (string, time.Duration, error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" || m == db.RevokeModeImmediate {
+		return db.RevokeModeImmediate, 0, nil
+	}
+	if m != db.RevokeModeDelayed {
+		return "", 0, errors.New("断开模式仅支持 immediate（立即断开）或 delayed（延迟断开）")
+	}
+	if delayMinutes == nil {
+		return db.RevokeModeDelayed, db.DefaultRevokeDelay, nil
+	}
+	mins := *delayMinutes
+	minMins := int(db.MinRevokeDelay / time.Minute)
+	maxMins := int(db.MaxRevokeDelay / time.Minute)
+	if mins < minMins || mins > maxMins {
+		return "", 0, fmt.Errorf("延迟断开时间必须在 %d 分钟至 %d 分钟（7 天）之间", minMins, maxMins)
+	}
+	return db.RevokeModeDelayed, time.Duration(mins) * time.Minute, nil
 }
 
 func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +57,6 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	tzOffset := parseTZOffsetMinutes(r)
 	today, month, since30d := db.DatesForTZOffset(tzOffset, 29)
 	refreshXray := r.URL.Query().Get("refresh_xray") != "0"
-	includePresets := r.URL.Query().Get("include_presets") != "0"
 
 	var discoveryErrs []string
 	var serverRuntime map[int64]xray.ServerRuntimeInfo
@@ -247,9 +176,6 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"inbound_traffic":       inboundTraffic,
 		"audit_logs":            auditLogs,
 	}
-	if includePresets {
-		payload["node_presets"] = defaultNodePresets
-	}
 	writeJSON(w, http.StatusOK, payload)
 }
 
@@ -258,6 +184,15 @@ func (s *Server) isProtectedFromCoAdmin(actor, target db.User) bool {
 		return false
 	}
 	return s.cfg.IsSeedAdmin(target.Email) || (target.Role == "admin" && target.ID != actor.ID)
+}
+
+func (s *Server) coAdminProtectFn(actor db.User) func(db.User) bool {
+	if s.cfg.IsSeedAdmin(actor.Email) {
+		return nil
+	}
+	return func(target db.User) bool {
+		return s.isProtectedFromCoAdmin(actor, target)
+	}
 }
 
 func (s *Server) handleAdminToggleUser(w http.ResponseWriter, r *http.Request) {
@@ -523,7 +458,7 @@ func (s *Server) handleAdminResetUserSubToken(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
 }
 
-func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAdminSetUserNodes(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
 	targetID, err := parsePathID(r)
 	if err != nil {
@@ -531,10 +466,17 @@ func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		InboundIDs []int64 `json:"inbound_ids"`
+		NodeIDs      []int64 `json:"node_ids"`
+		RevokeMode   string  `json:"revoke_mode"`
+		DelayMinutes *int    `json:"delay_minutes"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	revokeMode, delay, err := parseRevokeOptions(req.RevokeMode, req.DelayMinutes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -548,42 +490,117 @@ func (s *Server) handleAdminSetUserInbounds(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.isProtectedFromCoAdmin(actor, target) {
-		writeError(w, http.StatusForbidden, "仅种子超管可修改种子超管或其他管理员的 Inbound 绑定")
+		writeError(w, http.StatusForbidden, "仅种子超管可修改种子超管或其他管理员的节点绑定")
 		return
 	}
 
-	if err := s.store.SetUserInbounds(r.Context(), targetID, req.InboundIDs); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
+	res, err := s.store.SetUserNodes(r.Context(), targetID, req.NodeIDs, revokeMode, delay, time.Now(), s.coAdminProtectFn(actor))
+	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可修改种子超管或其他管理员的节点绑定")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "更新用户 Inbound 绑定失败")
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "包含不存在的节点模板 ID")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "更新用户节点绑定失败")
 		return
 	}
 
 	var syncWarning string
-	if s.xrayMgr != nil {
+	if s.xrayMgr != nil && (len(res.AddedInboundIDs) > 0 || len(res.RevokedInboundIDs) > 0) {
 		if err := s.xrayMgr.SyncUser(r.Context(), target, false); err != nil {
 			syncWarning = "绑定已保存，但 Xray 同步部分失败，后台将自动对账补偿"
 		}
 	}
 
-	boundIDs, err := s.store.ListUserInboundIDs(r.Context(), targetID)
+	_ = s.store.AddAuditLog(
+		r.Context(), &actor.ID, "user_nodes", target.Email,
+		fmt.Sprintf("nodes=%d mode=%s delay=%dm added_ib=%d revoked_ib=%d delayed_ib=%d shared_kept=%d",
+			len(res.NodeIDs), revokeMode, int(delay/time.Minute),
+			len(res.AddedInboundIDs), len(res.RevokedInboundIDs), len(res.DelayedInboundIDs), len(res.KeptSharedInboundIDs)),
+	)
+	s.events.publishAdminAndUser(targetID, "user_nodes", target.Email)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_ids":                res.NodeIDs,
+		"accessible_node_count":   res.AccessibleNodeCount,
+		"pending_grace_inbounds":  res.PendingGraceInbounds,
+		"added_inbound_ids":       res.AddedInboundIDs,
+		"revoked_inbound_ids":     res.RevokedInboundIDs,
+		"delayed_inbound_ids":     res.DelayedInboundIDs,
+		"kept_shared_inbound_ids": res.KeptSharedInboundIDs,
+		"sync_warning":            syncWarning,
+	})
+}
+
+func (s *Server) handleAdminClearUserGraceInbounds(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	targetID, err := parsePathID(r)
 	if err != nil {
-		boundIDs = []int64{}
-	}
-	accessible, err := s.store.ListAccessibleNodesForUser(r.Context(), targetID)
-	accessibleCount := 0
-	if err == nil {
-		accessibleCount = len(accessible)
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
+		return
 	}
 
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_inbounds", target.Email, fmt.Sprintf("inbounds=%d", len(boundIDs)))
-	s.events.publishAdminAndUser(targetID, "user_inbounds", target.Email)
+	var inboundID int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("inbound_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			writeError(w, http.StatusBadRequest, "无效的 Inbound ID")
+			return
+		}
+		inboundID = v
+	}
+
+	target, err := s.store.GetUserByID(r.Context(), targetID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	if s.isProtectedFromCoAdmin(actor, target) {
+		writeError(w, http.StatusForbidden, "仅种子超管可提前断开种子超管或其他管理员的宽限入站")
+		return
+	}
+
+	cleared, err := s.store.ClearUserInboundGrace(r.Context(), targetID, inboundID, s.coAdminProtectFn(actor))
+	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可提前断开种子超管或其他管理员的宽限入站")
+			return
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "清理延迟断开任务失败")
+		return
+	}
+
+	var syncWarning string
+	if cleared > 0 && s.xrayMgr != nil {
+		if err := s.xrayMgr.SyncUser(r.Context(), target, false); err != nil {
+			syncWarning = "已取消宽限等待，但 Xray 立即移除部分失败，后台将自动对账补偿"
+		}
+	}
+
+	pending, err := s.store.ListPendingUserInboundGrace(r.Context(), targetID, time.Now())
+	if err != nil {
+		pending = []db.UserInboundGrace{}
+	}
+	detail := fmt.Sprintf("cleared=%d", cleared)
+	if inboundID > 0 {
+		detail = fmt.Sprintf("inbound_id=%d cleared=%d", inboundID, cleared)
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "user_grace_clear", target.Email, detail)
+	s.events.publishAdmin("user_grace_clear", target.Email)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"inbound_ids":           boundIDs,
-		"accessible_node_count": accessibleCount,
-		"sync_warning":          syncWarning,
+		"cleared":                cleared,
+		"pending_grace_inbounds": pending,
+		"sync_warning":           syncWarning,
 	})
 }
 
@@ -592,6 +609,7 @@ type nodeRequest struct {
 	MihomoYAMLTemplate string  `json:"mihomo_yaml_template"`
 	SortOrder          int     `json:"sort_order"`
 	Enabled            bool    `json:"enabled"`
+	AutoBindNewUsers   bool    `json:"auto_bind_new_users"`
 	InboundIDs         []int64 `json:"inbound_ids"`
 }
 
@@ -633,6 +651,7 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		MihomoYAMLTemplate: req.MihomoYAMLTemplate,
 		SortOrder:          req.SortOrder,
 		Enabled:            req.Enabled,
+		AutoBindNewUsers:   req.AutoBindNewUsers,
 		InboundIDs:         inboundIDs,
 	})
 	if err != nil {
@@ -644,12 +663,8 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "创建节点模板失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, fmt.Sprintf("protocol=%s inbounds=%d", node.Protocol, len(node.InboundIDs)))
-	if node.Enabled {
-		s.events.publishAdminAndAllUsers("node_create", node.Name)
-	} else {
-		s.events.publishAdmin("node_create", node.Name)
-	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_create", node.Name, fmt.Sprintf("protocol=%s enabled=%v auto_bind=%v inbounds=%d", node.Protocol, node.Enabled, node.AutoBindNewUsers, len(node.InboundIDs)))
+	s.events.publishAdmin("node_create", node.Name)
 	writeJSON(w, http.StatusCreated, node)
 }
 
@@ -688,20 +703,35 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		MihomoYAMLTemplate: req.MihomoYAMLTemplate,
 		SortOrder:          req.SortOrder,
 		Enabled:            req.Enabled,
+		AutoBindNewUsers:   req.AutoBindNewUsers,
 		InboundIDs:         inboundIDs,
-	})
+	}, s.coAdminProtectFn(actor))
 	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可修改已绑定种子超管或其他管理员的节点模板")
+			return
+		}
 		if errors.Is(err, db.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID")
+			writeError(w, http.StatusBadRequest, "包含不存在的 Inbound ID 或节点模板")
 			return
 		}
 		s.logger.Error("update node failed", "node_id", nodeID, "err", err)
 		writeError(w, http.StatusInternalServerError, "更新节点模板失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v inbounds=%d", node.Enabled, len(node.InboundIDs)))
-	if existing.Enabled || node.Enabled {
-		s.events.publishAdminAndAllUsers("node_update", node.Name)
+
+	xrayAffected := existing.Enabled != node.Enabled || !slices.Equal(existing.InboundIDs, node.InboundIDs)
+	if xrayAffected && node.BoundUserCount > 0 && s.xrayMgr != nil {
+		_ = s.xrayMgr.SyncAll(r.Context())
+	}
+
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_update", node.Name, fmt.Sprintf("enabled=%v auto_bind=%v inbounds=%d", node.Enabled, node.AutoBindNewUsers, len(node.InboundIDs)))
+	if (existing.Enabled || node.Enabled) && node.BoundUserCount > 0 {
+		if boundUsers, err := s.store.ListBoundUserIDsForNode(r.Context(), node.ID); err == nil {
+			s.publishAdminAndUsers(boundUsers, "node_update", node.Name)
+		} else {
+			s.events.publishAdminAndAllUsers("node_update", node.Name)
+		}
 	} else {
 		s.events.publishAdmin("node_update", node.Name)
 	}
@@ -724,17 +754,158 @@ func (s *Server) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "查询节点模板失败")
 		return
 	}
-	if err := s.store.DeleteNode(r.Context(), nodeID); err != nil {
+	boundUsers, err := s.store.DeleteNode(r.Context(), nodeID, s.coAdminProtectFn(actor))
+	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可删除已绑定种子超管或其他管理员的节点模板")
+			return
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "节点模板不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "删除节点模板失败")
 		return
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_delete", existing.Name, "protocol="+existing.Protocol)
-	if existing.Enabled {
-		s.events.publishAdminAndAllUsers("node_delete", existing.Name)
+	if len(boundUsers) > 0 && existing.Enabled && s.xrayMgr != nil {
+		_ = s.xrayMgr.SyncAll(r.Context())
+	}
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_delete", existing.Name, fmt.Sprintf("protocol=%s bound_users=%d", existing.Protocol, len(boundUsers)))
+	if existing.Enabled && len(boundUsers) > 0 {
+		s.publishAdminAndUsers(boundUsers, "node_delete", existing.Name)
 	} else {
 		s.events.publishAdmin("node_delete", existing.Name)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleAdminBindAllUsersToNode(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	nodeID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的节点 ID")
+		return
+	}
+	existing, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "节点模板不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询节点模板失败")
+		return
+	}
+
+	added, affectedUserIDs, err := s.store.BindAllEnabledUsersToNode(r.Context(), nodeID, s.coAdminProtectFn(actor))
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "节点模板不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "批量绑定用户失败")
+		return
+	}
+
+	updated, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
+		updated = existing
+	}
+
+	var syncReport *xray.SyncReport
+	if added > 0 && updated.Enabled && s.xrayMgr != nil {
+		syncReport = new(s.xrayMgr.SyncAll(r.Context()))
+	}
+
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "node_bind_all", updated.Name, fmt.Sprintf("added=%d", added))
+	if added > 0 && updated.Enabled {
+		s.publishAdminAndUsers(affectedUserIDs, "node_bind_all", updated.Name)
+	} else {
+		s.events.publishAdmin("node_bind_all", updated.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node":              updated,
+		"added_bindings":    added,
+		"affected_user_ids": affectedUserIDs,
+		"sync_report":       syncReport,
+	})
+}
+
+func (s *Server) handleAdminUnbindUsersFromNode(w http.ResponseWriter, r *http.Request) {
+	actor := userFromContext(r.Context())
+	nodeID, err := parsePathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的节点 ID")
+		return
+	}
+	var req struct {
+		UserIDs      []int64 `json:"user_ids"`
+		All          bool    `json:"all"`
+		RevokeMode   string  `json:"revoke_mode"`
+		DelayMinutes *int    `json:"delay_minutes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if !req.All && len(db.DedupePositiveIDs(req.UserIDs)) == 0 {
+		writeError(w, http.StatusBadRequest, "请至少选择 1 位要解绑的用户")
+		return
+	}
+	revokeMode, delay, err := parseRevokeOptions(req.RevokeMode, req.DelayMinutes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	existing, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "节点模板不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "查询节点模板失败")
+		return
+	}
+
+	res, err := s.store.UnbindUsersFromNode(r.Context(), nodeID, req.UserIDs, req.All, revokeMode, delay, time.Now(), s.coAdminProtectFn(actor))
+	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可解绑种子超管或其他管理员的节点绑定")
+			return
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "节点模板不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "批量解绑用户失败")
+		return
+	}
+
+	var syncReport *xray.SyncReport
+	if res.RevokedInboundCount > 0 && s.xrayMgr != nil {
+		syncReport = new(s.xrayMgr.SyncAll(r.Context()))
+	}
+	updated, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
+		updated = existing
+	}
+
+	_ = s.store.AddAuditLog(
+		r.Context(), &actor.ID, "node_unbind_users", updated.Name,
+		fmt.Sprintf("removed=%d mode=%s delay=%dm revoked_ib=%d delayed_ib=%d shared_kept=%d",
+			res.RemovedBindings, revokeMode, int(delay/time.Minute),
+			res.RevokedInboundCount, res.DelayedInboundCount, res.KeptSharedCount),
+	)
+	if res.RemovedBindings > 0 {
+		s.publishAdminAndUsers(res.AffectedUserIDs, "node_unbind_users", updated.Name)
+	} else {
+		s.events.publishAdmin("node_unbind_users", updated.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node":        updated,
+		"result":      res,
+		"sync_report": syncReport,
+	})
 }
 
 func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request) {
@@ -745,9 +916,8 @@ func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Flow             string `json:"flow"`
-		Enabled          bool   `json:"enabled"`
-		AutoBindNewUsers bool   `json:"auto_bind_new_users"`
+		Flow    string `json:"flow"`
+		Enabled bool   `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -768,20 +938,38 @@ func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request
 	if existing.Protocol == "vless" {
 		flow = strings.TrimSpace(req.Flow)
 	}
-	updated, err := s.store.UpdateServerInbound(r.Context(), inboundID, flow, req.Enabled, req.AutoBindNewUsers)
+	updated, err := s.store.UpdateServerInbound(r.Context(), inboundID, flow, req.Enabled, s.coAdminProtectFn(actor))
 	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可修改已关联种子超管或其他管理员的 Inbound")
+			return
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "Inbound 不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "保存 Inbound 配置失败")
 		return
 	}
 	_ = s.store.AddAuditLog(
 		r.Context(), &actor.ID, "inbound_update",
 		fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag),
-		fmt.Sprintf("enabled=%v auto_bind=%v flow=%s", updated.Enabled, updated.AutoBindNewUsers, updated.Flow),
+		fmt.Sprintf("enabled=%v flow=%s", updated.Enabled, updated.Flow),
 	)
 
 	var syncRes *xray.ServerSyncResult
-	if s.xrayMgr != nil && updated.ServerEnabled {
-		syncRes = new(s.xrayMgr.SyncServer(r.Context(), updated.ServerID))
+	if s.xrayMgr != nil {
+		if existing.Enabled != updated.Enabled {
+			rep := s.xrayMgr.SyncAll(r.Context())
+			for i := range rep.Results {
+				if rep.Results[i].ServerID == updated.ServerID {
+					syncRes = &rep.Results[i]
+					break
+				}
+			}
+		} else if updated.ServerEnabled {
+			syncRes = new(s.xrayMgr.SyncServer(r.Context(), updated.ServerID))
+		}
 	}
 	if existing.Enabled != updated.Enabled {
 		s.events.publishAdminAndAllUsers("inbound_update", fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag))
@@ -796,6 +984,10 @@ func (s *Server) handleAdminUpdateInbound(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request) {
 	actor := userFromContext(r.Context())
+	if !s.cfg.IsSeedAdmin(actor.Email) {
+		writeError(w, http.StatusForbidden, "仅种子超管可删除 Inbound 记录")
+		return
+	}
 	inboundID, err := parsePathID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 Inbound ID")
@@ -818,6 +1010,9 @@ func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "删除 Inbound 记录失败")
 		return
 	}
+	if existing.DependentNodeCount > 0 && s.xrayMgr != nil {
+		_ = s.xrayMgr.SyncAll(r.Context())
+	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_delete", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag), "removed stale record")
 	if existing.DependentNodeCount > 0 && existing.Enabled && existing.ServerEnabled {
 		s.events.publishAdminAndAllUsers("inbound_delete", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag))
@@ -827,55 +1022,10 @@ func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-func (s *Server) handleAdminBindAllUsersToInbound(w http.ResponseWriter, r *http.Request) {
-	actor := userFromContext(r.Context())
-	inboundID, err := parsePathID(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "无效的 Inbound ID")
-		return
-	}
-	existing, err := s.store.GetServerInbound(r.Context(), inboundID)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "Inbound 不存在")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "查询 Inbound 失败")
-		return
-	}
-
-	added, err := s.store.BindAllEnabledUsersToInbound(r.Context(), inboundID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "批量绑定用户失败")
-		return
-	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "inbound_bind_all", fmt.Sprintf("%s/%s", existing.ServerName, existing.InboundTag), fmt.Sprintf("added=%d", added))
-
-	var syncRes *xray.ServerSyncResult
-	if s.xrayMgr != nil && existing.ServerEnabled && existing.Enabled {
-		syncRes = new(s.xrayMgr.SyncServer(r.Context(), existing.ServerID))
-	}
-	updated, err := s.store.GetServerInbound(r.Context(), inboundID)
-	if err != nil {
-		updated = existing
-	}
-	if added > 0 && updated.Enabled && updated.ServerEnabled && updated.DependentNodeCount > 0 {
-		s.events.publishAdminAndAllUsers("inbound_bind_all", fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag))
-	} else {
-		s.events.publishAdmin("inbound_bind_all", fmt.Sprintf("%s/%s", updated.ServerName, updated.InboundTag))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"inbound":        updated,
-		"added_bindings": added,
-		"sync_result":    syncRes,
-	})
-}
-
 type serverRequest struct {
-	Name             string `json:"name"`
-	GRPCAddr         string `json:"grpc_addr"`
-	Enabled          bool   `json:"enabled"`
-	AutoBindNewUsers bool   `json:"auto_bind_new_users"`
+	Name     string `json:"name"`
+	GRPCAddr string `json:"grpc_addr"`
+	Enabled  bool   `json:"enabled"`
 }
 
 func validateGRPCAddr(raw string) error {
@@ -913,7 +1063,7 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	sv, err := s.store.CreateServer(r.Context(), req.Name, req.GRPCAddr, req.Enabled, req.AutoBindNewUsers)
+	sv, err := s.store.CreateServer(r.Context(), req.Name, req.GRPCAddr, req.Enabled)
 	if err != nil {
 		if errors.Is(err, db.ErrDuplicate) {
 			writeError(w, http.StatusConflict, "服务器名称已存在")
@@ -928,7 +1078,7 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 			sv = refreshed
 		}
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, fmt.Sprintf("grpc=%s enabled=%v", sv.GRPCAddr, sv.Enabled))
 	s.events.publishAdmin("server_create", sv.Name)
 	svList := []db.Server{sv}
 	_ = s.store.PopulateServerQuotaStatuses(r.Context(), svList, time.Now())
@@ -969,8 +1119,16 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	sv, err := s.store.UpdateServer(r.Context(), svID, req.Name, req.GRPCAddr, req.Enabled, req.AutoBindNewUsers)
+	sv, err := s.store.UpdateServer(r.Context(), svID, req.Name, req.GRPCAddr, req.Enabled, s.coAdminProtectFn(actor))
 	if err != nil {
+		if errors.Is(err, db.ErrProtectedTarget) {
+			writeError(w, http.StatusForbidden, "仅种子超管可修改服务器 gRPC 地址或启停已关联种子超管或其他管理员的服务器")
+			return
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "服务器不存在")
+			return
+		}
 		if errors.Is(err, db.ErrDuplicate) {
 			writeError(w, http.StatusConflict, "服务器名称已存在")
 			return
@@ -982,14 +1140,19 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		if existing.GRPCAddr != sv.GRPCAddr || !sv.Enabled {
 			s.xrayMgr.ForgetServer(existing.ID, existing.GRPCAddr)
 		}
-		if sv.Enabled {
+		if existing.Enabled != sv.Enabled {
+			_ = s.xrayMgr.SyncAll(r.Context())
+			if refreshed, err := s.store.GetServer(r.Context(), sv.ID); err == nil {
+				sv = refreshed
+			}
+		} else if sv.Enabled {
 			_ = s.xrayMgr.SyncServer(r.Context(), sv.ID)
 			if refreshed, err := s.store.GetServer(r.Context(), sv.ID); err == nil {
 				sv = refreshed
 			}
 		}
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("grpc=%s enabled=%v auto_bind=%v", sv.GRPCAddr, sv.Enabled, sv.AutoBindNewUsers))
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("grpc=%s enabled=%v", sv.GRPCAddr, sv.Enabled))
 	if existing.Enabled != sv.Enabled {
 		s.events.publishAdminAndAllUsers("server_update", sv.Name)
 	} else {
@@ -1164,6 +1327,9 @@ func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request)
 	}
 	if s.xrayMgr != nil {
 		s.xrayMgr.ForgetServer(existing.ID, existing.GRPCAddr)
+		if existing.Enabled {
+			_ = s.xrayMgr.SyncAll(r.Context())
+		}
 	}
 	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_delete", existing.Name, "grpc="+existing.GRPCAddr)
 	if existing.Enabled {

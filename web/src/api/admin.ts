@@ -5,6 +5,8 @@ import {
   type TrafficTotals,
 } from './client'
 
+export type RevokeMode = 'immediate' | 'delayed'
+
 export interface ServerQuotaStatus {
   cycle_start_at: string
   next_reset_at: string
@@ -24,7 +26,6 @@ export interface ServerInfo {
   name: string
   grpc_addr: string
   enabled: boolean
-  auto_bind_new_users: boolean
   last_seen_at: string | null
   last_error: string
   monthly_quota_bytes: number
@@ -46,6 +47,8 @@ export interface AdminNode {
   mihomo_yaml_template: string
   sort_order: number
   enabled: boolean
+  auto_bind_new_users: boolean
+  bound_user_count: number
   inbound_ids: number[]
   created_at: string
   updated_at: string
@@ -60,13 +63,22 @@ export interface ServerInbound {
   protocol: string
   flow: string
   enabled: boolean
-  auto_bind_new_users: boolean
   present_in_xray: boolean
-  bound_user_count: number
   dependent_node_count: number
   last_seen_at: string | null
   created_at: string
   updated_at: string
+}
+
+export interface UserInboundGrace {
+  user_id: number
+  inbound_id: number
+  server_id: number
+  server_name: string
+  inbound_tag: string
+  protocol: string
+  expires_at: string
+  created_at: string
 }
 
 export interface UserAdminView {
@@ -79,13 +91,33 @@ export interface UserAdminView {
   created_at: string
   last_login_at: string | null
   public_key_count: number
-  inbound_ids: number[]
+  node_ids: number[]
   accessible_node_count: number
+  pending_grace_inbounds: UserInboundGrace[]
   total_uplink_bytes: number
   total_downlink_bytes: number
   month_uplink_bytes: number
   month_downlink_bytes: number
   is_seed_admin: boolean
+}
+
+export interface UserNodesUpdateResponse {
+  node_ids: number[]
+  accessible_node_count: number
+  pending_grace_inbounds: UserInboundGrace[]
+  added_inbound_ids: number[]
+  revoked_inbound_ids: number[]
+  delayed_inbound_ids: number[]
+  kept_shared_inbound_ids: number[]
+  sync_warning?: string
+}
+
+export interface BatchNodeUnbindResult {
+  removed_bindings: number
+  affected_user_ids: number[]
+  revoked_inbound_count: number
+  delayed_inbound_count: number
+  kept_shared_count: number
 }
 
 export interface InboundTrafficSummary {
@@ -108,13 +140,6 @@ export interface AuditLog {
   target: string
   detail: string
   created_at: string
-}
-
-export interface NodePreset {
-  id: string
-  label: string
-  summary: string
-  template: string
 }
 
 export interface ServerRuntimeInfo {
@@ -146,11 +171,6 @@ export interface AdminOverviewResponse {
   global_traffic_daily: DailyTrafficPoint[]
   inbound_traffic: InboundTrafficSummary[]
   audit_logs: AuditLog[]
-  node_presets: NodePreset[]
-}
-
-export type AdminOverviewWireResponse = Omit<AdminOverviewResponse, 'node_presets'> & {
-  node_presets?: NodePreset[]
 }
 
 export interface OnlineIP {
@@ -175,10 +195,14 @@ export interface OnlineSnapshot {
   errors?: string[]
 }
 
+export interface SyncReportSummary {
+  results: Array<{ server_name: string; added: number; updated: number; removed: number; error?: string }>
+}
+
 export const adminApi = {
-  getAdminOverview: (includePresets = true) =>
-    request<AdminOverviewWireResponse>(
-      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}&refresh_xray=0${includePresets ? '' : '&include_presets=0'}`,
+  getAdminOverview: () =>
+    request<AdminOverviewResponse>(
+      `/api/admin/overview?tz_offset=${getBrowserTimezone().offsetMinutes}&refresh_xray=0`,
     ),
   getAdminOnline: () => request<OnlineSnapshot>('/api/admin/online'),
   toggleUser: (id: number, enabled: boolean) =>
@@ -206,19 +230,29 @@ export const adminApi = {
     request(`/api/admin/users/${id}/reset-sub-token`, {
       method: 'POST',
     }),
-  setUserInbounds: (id: number, inbound_ids: number[]) =>
-    request<{ inbound_ids: number[]; accessible_node_count: number; sync_warning?: string }>(
-      `/api/admin/users/${id}/inbounds`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ inbound_ids }),
-      },
+  setUserNodes: (
+    id: number,
+    payload: { node_ids: number[]; revoke_mode?: RevokeMode; delay_minutes?: number },
+  ) =>
+    request<UserNodesUpdateResponse>(`/api/admin/users/${id}/nodes`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  clearUserGraceInbounds: (id: number, inboundId?: number) =>
+    request<{
+      cleared: number
+      pending_grace_inbounds: UserInboundGrace[]
+      sync_warning?: string
+    }>(
+      `/api/admin/users/${id}/grace-inbounds${inboundId ? `?inbound_id=${inboundId}` : ''}`,
+      { method: 'DELETE' },
     ),
   createNode: (payload: {
     name: string
     mihomo_yaml_template: string
     sort_order: number
     enabled: boolean
+    auto_bind_new_users: boolean
     inbound_ids: number[]
   }) =>
     request<AdminNode>('/api/admin/nodes', {
@@ -232,6 +266,7 @@ export const adminApi = {
       mihomo_yaml_template: string
       sort_order: number
       enabled: boolean
+      auto_bind_new_users: boolean
       inbound_ids: number[]
     },
   ) =>
@@ -243,10 +278,33 @@ export const adminApi = {
     request<{ deleted: boolean }>(`/api/admin/nodes/${id}`, {
       method: 'DELETE',
     }),
-  updateInbound: (
+  bindAllUsersToNode: (id: number) =>
+    request<{
+      node: AdminNode
+      added_bindings: number
+      affected_user_ids: number[]
+      sync_report?: SyncReportSummary
+    }>(`/api/admin/nodes/${id}/bind-all-users`, {
+      method: 'POST',
+    }),
+  unbindUsersFromNode: (
     id: number,
-    payload: { flow: string; enabled: boolean; auto_bind_new_users: boolean },
+    payload: {
+      user_ids?: number[]
+      all?: boolean
+      revoke_mode?: RevokeMode
+      delay_minutes?: number
+    },
   ) =>
+    request<{
+      node: AdminNode
+      result: BatchNodeUnbindResult
+      sync_report?: SyncReportSummary
+    }>(`/api/admin/nodes/${id}/unbind-users`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateInbound: (id: number, payload: { flow: string; enabled: boolean }) =>
     request<{
       inbound: ServerInbound
       sync_result?: { server_name: string; added: number; updated: number; removed: number; error?: string }
@@ -258,33 +316,12 @@ export const adminApi = {
     request<{ deleted: boolean }>(`/api/admin/inbounds/${id}`, {
       method: 'DELETE',
     }),
-  bindAllUsersToInbound: (id: number) =>
-    request<{
-      inbound: ServerInbound
-      added_bindings: number
-      sync_result?: { server_name: string; added: number; updated: number; removed: number; error?: string }
-    }>(`/api/admin/inbounds/${id}/bind-all-users`, {
-      method: 'POST',
-    }),
-  createServer: (payload: {
-    name: string
-    grpc_addr: string
-    enabled: boolean
-    auto_bind_new_users: boolean
-  }) =>
+  createServer: (payload: { name: string; grpc_addr: string; enabled: boolean }) =>
     request<ServerInfo>('/api/admin/servers', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateServer: (
-    id: number,
-    payload: {
-      name: string
-      grpc_addr: string
-      enabled: boolean
-      auto_bind_new_users: boolean
-    },
-  ) =>
+  updateServer: (id: number, payload: { name: string; grpc_addr: string; enabled: boolean }) =>
     request<ServerInfo>(`/api/admin/servers/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -321,9 +358,7 @@ export const adminApi = {
     }),
   triggerXraySync: () =>
     request<{
-      sync_report: {
-        results: Array<{ server_name: string; added: number; updated: number; removed: number; error?: string }>
-      }
+      sync_report: SyncReportSummary
       stats_error?: string
     }>('/api/admin/xray/sync', { method: 'POST' }),
 }

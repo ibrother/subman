@@ -10,7 +10,6 @@ type Server struct {
 	Name                   string             `json:"name"`
 	GRPCAddr               string             `json:"grpc_addr"`
 	Enabled                bool               `json:"enabled"`
-	AutoBindNewUsers       bool               `json:"auto_bind_new_users"`
 	LastSeenAt             *time.Time         `json:"last_seen_at"`
 	LastError              string             `json:"last_error"`
 	MonthlyQuotaBytes      int64              `json:"monthly_quota_bytes"`
@@ -34,6 +33,8 @@ type Node struct {
 	MihomoYAMLTemplate string    `json:"mihomo_yaml_template"`
 	SortOrder          int       `json:"sort_order"`
 	Enabled            bool      `json:"enabled"`
+	AutoBindNewUsers   bool      `json:"auto_bind_new_users"`
+	BoundUserCount     int       `json:"bound_user_count"`
 	InboundIDs         []int64   `json:"inbound_ids"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
@@ -48,13 +49,48 @@ type ServerInbound struct {
 	Protocol           string     `json:"protocol"`
 	Flow               string     `json:"flow"`
 	Enabled            bool       `json:"enabled"`
-	AutoBindNewUsers   bool       `json:"auto_bind_new_users"`
 	PresentInXray      bool       `json:"present_in_xray"`
-	BoundUserCount     int        `json:"bound_user_count"`
 	DependentNodeCount int        `json:"dependent_node_count"`
 	LastSeenAt         *time.Time `json:"last_seen_at"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+const (
+	RevokeModeImmediate = "immediate"
+	RevokeModeDelayed   = "delayed"
+	DefaultRevokeDelay  = time.Hour
+	MinRevokeDelay      = time.Minute
+	MaxRevokeDelay      = 7 * 24 * time.Hour
+)
+
+type UserInboundGrace struct {
+	UserID     int64     `json:"user_id"`
+	InboundID  int64     `json:"inbound_id"`
+	ServerID   int64     `json:"server_id"`
+	ServerName string    `json:"server_name"`
+	InboundTag string    `json:"inbound_tag"`
+	Protocol   string    `json:"protocol"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type UserNodesUpdateResult struct {
+	NodeIDs              []int64            `json:"node_ids"`
+	AccessibleNodeCount  int                `json:"accessible_node_count"`
+	PendingGraceInbounds []UserInboundGrace `json:"pending_grace_inbounds"`
+	AddedInboundIDs      []int64            `json:"added_inbound_ids"`
+	RevokedInboundIDs    []int64            `json:"revoked_inbound_ids"`
+	DelayedInboundIDs    []int64            `json:"delayed_inbound_ids"`
+	KeptSharedInboundIDs []int64            `json:"kept_shared_inbound_ids"`
+}
+
+type BatchNodeUnbindResult struct {
+	RemovedBindings     int     `json:"removed_bindings"`
+	AffectedUserIDs     []int64 `json:"affected_user_ids"`
+	RevokedInboundCount int     `json:"revoked_inbound_count"`
+	DelayedInboundCount int     `json:"delayed_inbound_count"`
+	KeptSharedCount     int     `json:"kept_shared_count"`
 }
 
 type DiscoveredInboundInput struct {
@@ -89,14 +125,15 @@ type UserPublicKey struct {
 
 type UserAdminView struct {
 	User
-	PublicKeyCount      int     `json:"public_key_count"`
-	InboundIDs          []int64 `json:"inbound_ids"`
-	AccessibleNodeCount int     `json:"accessible_node_count"`
-	TotalUplink         int64   `json:"total_uplink_bytes"`
-	TotalDownlink       int64   `json:"total_downlink_bytes"`
-	MonthUplink         int64   `json:"month_uplink_bytes"`
-	MonthDownlink       int64   `json:"month_downlink_bytes"`
-	IsSeedAdmin         bool    `json:"is_seed_admin"`
+	PublicKeyCount       int                `json:"public_key_count"`
+	NodeIDs              []int64            `json:"node_ids"`
+	AccessibleNodeCount  int                `json:"accessible_node_count"`
+	PendingGraceInbounds []UserInboundGrace `json:"pending_grace_inbounds"`
+	TotalUplink          int64              `json:"total_uplink_bytes"`
+	TotalDownlink        int64              `json:"total_downlink_bytes"`
+	MonthUplink          int64              `json:"month_uplink_bytes"`
+	MonthDownlink        int64              `json:"month_downlink_bytes"`
+	IsSeedAdmin          bool               `json:"is_seed_admin"`
 }
 
 type TrafficTotals struct {

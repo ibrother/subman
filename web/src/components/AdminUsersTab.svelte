@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Clock from '@lucide/svelte/icons/clock'
   import Link2 from '@lucide/svelte/icons/link-2'
   import Search from '@lucide/svelte/icons/search'
   import Shield from '@lucide/svelte/icons/shield'
@@ -16,9 +17,10 @@
   import { confirmStore } from '../stores/confirm.svelte'
   import { sessionStore } from '../stores/session.svelte'
   import { toastStore } from '../stores/toast.svelte'
+  import { formatRemainingTime } from '../utils/revoke'
   import AdminOnlineCard from './AdminOnlineCard.svelte'
   import TrafficChart from './TrafficChart.svelte'
-  import UserInboundsModal from './UserInboundsModal.svelte'
+  import UserNodesModal from './UserNodesModal.svelte'
 
   type UserStatusFilter = 'all' | 'online' | 'offline' | 'disabled'
 
@@ -62,7 +64,11 @@
     busyUserIds.add(u.id)
     try {
       const res = await adminApi.toggleUser(u.id, !wasEnabled)
-      adminStore.patchUser(u.id, { enabled: res.user?.enabled ?? !wasEnabled })
+      const nextEnabled = res.user?.enabled ?? !wasEnabled
+      adminStore.patchUser(u.id, {
+        enabled: nextEnabled,
+        ...(nextEnabled ? {} : { pending_grace_inbounds: [] }),
+      })
       toastStore.show(
         res.sync_warning || `已${wasEnabled ? '禁用并踢出' : '启用'} ${u.email}`,
         res.sync_warning ? 'warn' : 'ok',
@@ -95,7 +101,7 @@
       title: `确认永久删除用户 ${u.email}？`,
       description: '将彻底删除该账号及其全部关联数据，此操作不可恢复。',
       details: [
-        '级联删除该用户所有后量子公钥、Inbound 绑定与历史流量记录',
+        '级联删除该用户所有后量子公钥、节点模板绑定、宽限入站与历史流量记录',
         '立即通过 gRPC 从所有已启用的 Xray 节点移除该用户 UUID',
         '若该邮箱仍在 Cloudflare Access 白名单中，下次登录会以全新 UUID 与订阅 Token 重新建号',
       ],
@@ -166,10 +172,21 @@
     }
   }
 
-  function openUserInboundsModal(u: UserAdminView) {
+  function openUserNodesModal(u: UserAdminView) {
     if (isProtectedFromCoAdmin(u)) return
     managingUserId = u.id
   }
+
+  let nowMs = $state(Date.now())
+  $effect(() => {
+    const hasGrace = (data.users ?? []).some((u) => (u.pending_grace_inbounds?.length ?? 0) > 0)
+    if (!hasGrace) return
+    nowMs = Date.now()
+    const timer = window.setInterval(() => {
+      nowMs = Date.now()
+    }, 30000)
+    return () => window.clearInterval(timer)
+  })
 
   const userFilterCounts = $derived.by(() => {
     const allUsers = data.users ?? []
@@ -397,19 +414,31 @@
                 <button
                   type="button"
                   disabled={cannotManageAdminTarget}
-                  onclick={() => openUserInboundsModal(u)}
+                  onclick={() => openUserNodesModal(u)}
                   class="text-left transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <span class="block" style="color: var(--text-muted)">Inbound / 节点</span>
+                  <span class="block" style="color: var(--text-muted)">节点绑定</span>
                   <span
                     class="inline-flex items-center gap-1 font-semibold"
-                    style="color: {(u.inbound_ids?.length ?? 0) > 0
+                    style="color: {(u.node_ids?.length ?? 0) > 0
                       ? 'var(--accent-text)'
                       : 'var(--text-secondary)'}"
                   >
                     <Link2 class="h-3 w-3 shrink-0" />
-                    {u.inbound_ids?.length ?? 0} 入站 · {u.accessible_node_count} 节点
+                    {u.node_ids?.length ?? 0} 模板 · {u.accessible_node_count} 可用
                   </span>
+                  {#if (u.pending_grace_inbounds?.length ?? 0) > 0}
+                    <span
+                      class="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium"
+                      style="color: var(--warn)"
+                    >
+                      <Clock class="h-2.5 w-2.5 shrink-0" />
+                      {u.pending_grace_inbounds.length} 入站待断 · 剩 {formatRemainingTime(
+                        u.pending_grace_inbounds[0].expires_at,
+                        nowMs,
+                      )}
+                    </span>
+                  {/if}
                 </button>
                 <div>
                   <span class="block" style="color: var(--text-muted)">公钥数</span>
@@ -489,7 +518,7 @@
             <tr class="border-b" style="border-color: var(--border)">
               <th class="px-4 py-3 font-medium">邮箱 / 角色</th>
               <th class="px-4 py-3 font-medium">在线状态</th>
-              <th class="px-4 py-3 font-medium">Inbound / 节点</th>
+              <th class="px-4 py-3 font-medium">节点绑定</th>
               <th class="px-4 py-3 font-medium">公钥数</th>
               <th class="px-4 py-3 font-medium">本月流量</th>
               <th class="px-4 py-3 font-medium">累计流量</th>
@@ -549,26 +578,52 @@
                     {@render userOnlineStatus(u, ou, true, rowTipPos)}
                   </td>
                   <td class="px-4 py-3">
-                    <button
-                      type="button"
-                      disabled={cannotManageAdminTarget}
-                      onclick={() => openUserInboundsModal(u)}
-                      class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
-                      style="background-color: {(u.inbound_ids?.length ?? 0) > 0
-                        ? 'var(--accent-soft)'
-                        : 'var(--surface-subtle)'}; color: {(u.inbound_ids?.length ?? 0) > 0
-                        ? 'var(--accent-text)'
-                        : 'var(--text-muted)'}; border: 1px solid var(--border)"
-                      data-tip={cannotManageAdminTarget
-                        ? '仅种子超管可修改种子超管或其他管理员的 Inbound 绑定'
-                        : '点击管理该用户绑定的 Inbound'}
-                      data-tip-pos={rowTipPos}
-                    >
-                      <Link2 class="h-3 w-3" />
-                      <span>
-                        {u.inbound_ids?.length ?? 0} 入站 · {u.accessible_node_count} 节点
-                      </span>
-                    </button>
+                    <div class="flex flex-col items-start gap-1">
+                      <button
+                        type="button"
+                        disabled={cannotManageAdminTarget}
+                        onclick={() => openUserNodesModal(u)}
+                        class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
+                        style="background-color: {(u.node_ids?.length ?? 0) > 0
+                          ? 'var(--accent-soft)'
+                          : 'var(--surface-subtle)'}; color: {(u.node_ids?.length ?? 0) > 0
+                          ? 'var(--accent-text)'
+                          : 'var(--text-muted)'}; border: 1px solid var(--border)"
+                        data-tip={cannotManageAdminTarget
+                          ? '仅种子超管可修改种子超管或其他管理员的节点绑定'
+                          : '点击管理该用户绑定的节点模板'}
+                        data-tip-pos={rowTipPos}
+                      >
+                        <Link2 class="h-3 w-3" />
+                        <span>
+                          {u.node_ids?.length ?? 0} 模板 · {u.accessible_node_count} 可用
+                        </span>
+                      </button>
+                      {#if (u.pending_grace_inbounds?.length ?? 0) > 0}
+                        <button
+                          type="button"
+                          disabled={cannotManageAdminTarget}
+                          onclick={() => openUserNodesModal(u)}
+                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:opacity-85 disabled:cursor-not-allowed"
+                          style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+                          data-tip={u.pending_grace_inbounds
+                            .map(
+                              (g) =>
+                                `${g.server_name}/${g.inbound_tag}（剩余 ${formatRemainingTime(g.expires_at, nowMs)}）`,
+                            )
+                            .join('\n')}
+                          data-tip-pos={rowTipPos}
+                        >
+                          <Clock class="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            {u.pending_grace_inbounds.length} 入站待断 · 剩 {formatRemainingTime(
+                              u.pending_grace_inbounds[0].expires_at,
+                              nowMs,
+                            )}
+                          </span>
+                        </button>
+                      {/if}
+                    </div>
                   </td>
                   <td class="px-4 py-3">{u.public_key_count}</td>
                   <td class="px-4 py-3 font-medium" style="color: var(--accent-text)">
@@ -668,10 +723,10 @@
   </div>
 </div>
 
-<!-- User Inbound Binding Modal -->
+<!-- User Node Template Binding Modal -->
 {#if managingUser}
   {#key managingUser.id}
-    <UserInboundsModal
+    <UserNodesModal
       user={managingUser}
       {currentUserId}
       {data}

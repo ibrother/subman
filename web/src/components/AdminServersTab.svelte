@@ -6,7 +6,6 @@
   import Plus from '@lucide/svelte/icons/plus'
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
   import Trash2 from '@lucide/svelte/icons/trash-2'
-  import UserPlus from '@lucide/svelte/icons/user-plus'
   import { on } from 'svelte/events'
   import { SvelteSet } from 'svelte/reactivity'
   import {
@@ -14,6 +13,7 @@
     type AdminOverviewResponse,
     type ServerInbound,
     type ServerInfo,
+    type UserAdminView,
   } from '../api/admin'
   import {
     formatBytes,
@@ -36,17 +36,53 @@
 
   let { data }: Props = $props()
 
+  const currentUserId = $derived(sessionStore.me?.user.id ?? 0)
   const isSeedAdmin = $derived(Boolean(sessionStore.me?.user.is_seed_admin))
 
-  // Server editor state (new servers default to disabled + auto_bind off)
+  function isProtectedFromCoAdmin(u: UserAdminView): boolean {
+    if (isSeedAdmin) return false
+    return u.is_seed_admin || (u.role === 'admin' && u.id !== currentUserId)
+  }
+
+  const protectedInfra = $derived.by(() => {
+    const inboundIds = new Set<number>()
+    const serverIds = new Set<number>()
+    if (isSeedAdmin) return { inboundIds, serverIds }
+    for (const u of data.users ?? []) {
+      if (!isProtectedFromCoAdmin(u)) continue
+      for (const nid of u.node_ids ?? []) {
+        const node = adminStore.nodeById.get(nid)
+        for (const ibId of node?.inbound_ids ?? []) {
+          inboundIds.add(ibId)
+          const ib = adminStore.inboundById.get(ibId)
+          if (ib) {
+            serverIds.add(ib.server_id)
+          }
+        }
+      }
+      for (const g of u.pending_grace_inbounds ?? []) {
+        inboundIds.add(g.inbound_id)
+        serverIds.add(g.server_id)
+      }
+    }
+    return { inboundIds, serverIds }
+  })
+
+  // Server editor state (new servers default to disabled)
   let editingServer = $state<ServerInfo | null>(null)
   let showServerForm = $state(false)
   let serverForm = $state({
     name: '',
     grpc_addr: '127.0.0.1:10085',
     enabled: false,
-    auto_bind_new_users: false,
   })
+
+  const editingServerLive = $derived(
+    editingServer ? (data.servers.find((s) => s.id === editingServer!.id) ?? null) : null,
+  )
+  const editingServerProtected = $derived(
+    editingServer !== null && protectedInfra.serverIds.has(editingServer.id),
+  )
 
   // Seed-admin-only inline quota / calibration editor state
   let quotaServerId = $state<number | null>(null)
@@ -92,7 +128,6 @@
       name: '',
       grpc_addr: '127.0.0.1:10085',
       enabled: false,
-      auto_bind_new_users: false,
     }
     showServerForm = true
   }
@@ -103,10 +138,29 @@
       name: sv.name,
       grpc_addr: sv.grpc_addr,
       enabled: sv.enabled,
-      auto_bind_new_users: sv.auto_bind_new_users,
     }
     showServerForm = true
   }
+
+  $effect(() => {
+    if (editingFlowInboundId !== null) {
+      if (
+        !adminStore.inboundById.has(editingFlowInboundId) ||
+        protectedInfra.inboundIds.has(editingFlowInboundId)
+      ) {
+        editingFlowInboundId = null
+      }
+    }
+  })
+
+  $effect(() => {
+    if (!savingServer && showServerForm && editingServer && !editingServerLive) {
+      editingServer = null
+      showServerForm = false
+    } else if (editingServerProtected && editingServerLive) {
+      serverForm.enabled = editingServerLive.enabled
+    }
+  })
 
   async function handleSaveServer(e: SubmitEvent) {
     e.preventDefault()
@@ -115,9 +169,8 @@
     try {
       const payload = {
         name: serverForm.name,
-        grpc_addr: serverForm.grpc_addr,
-        enabled: serverForm.enabled,
-        auto_bind_new_users: serverForm.auto_bind_new_users,
+        grpc_addr: !isSeedAdmin && editingServerLive ? editingServerLive.grpc_addr : serverForm.grpc_addr,
+        enabled: editingServerProtected && editingServerLive ? editingServerLive.enabled : serverForm.enabled,
       }
       if (editingServer) {
         const updated = await adminApi.updateServer(editingServer.id, payload)
@@ -144,12 +197,10 @@
     }
   }
 
-  async function handleQuickToggleServer(sv: ServerInfo, field: 'enabled' | 'auto_bind_new_users') {
-    if (busyServerIds.has(sv.id)) return
-    const nextEnabled = field === 'enabled' ? !sv.enabled : sv.enabled
-    const nextAutoBind =
-      field === 'auto_bind_new_users' ? !sv.auto_bind_new_users : sv.auto_bind_new_users
-    if (field === 'enabled' && !nextEnabled) {
+  async function handleToggleServerEnabled(sv: ServerInfo) {
+    if (busyServerIds.has(sv.id) || protectedInfra.serverIds.has(sv.id)) return
+    const nextEnabled = !sv.enabled
+    if (!nextEnabled) {
       const ok = await confirmStore.ask({
         title: `确认停用 Xray 节点「${sv.name}」？`,
         description: `停用后，面板将彻底停止与 ${sv.grpc_addr} 的一切 gRPC 通信。`,
@@ -165,30 +216,21 @@
     }
     busyServerIds.add(sv.id)
     adminStore.patchServers((prev) =>
-      prev.map((item) =>
-        item.id === sv.id
-          ? { ...item, enabled: nextEnabled, auto_bind_new_users: nextAutoBind }
-          : item,
-      ),
+      prev.map((item) => (item.id === sv.id ? { ...item, enabled: nextEnabled } : item)),
     )
     try {
       const updated = await adminApi.updateServer(sv.id, {
         name: sv.name,
         grpc_addr: sv.grpc_addr,
         enabled: nextEnabled,
-        auto_bind_new_users: nextAutoBind,
       })
       adminStore.upsertServer(updated)
-      if (field === 'enabled') {
-        toastStore.show(
-          nextEnabled
-            ? `已启用 Xray 节点「${sv.name}」并完成 Inbound 自动发现`
-            : `已停用 Xray 节点「${sv.name}」`,
-          'ok',
-        )
-      } else {
-        toastStore.show(`已${nextAutoBind ? '开启' : '关闭'}「${sv.name}」的新用户自动绑定`, 'ok')
-      }
+      toastStore.show(
+        nextEnabled
+          ? `已启用 Xray 节点「${sv.name}」并完成 Inbound 自动发现`
+          : `已停用 Xray 节点「${sv.name}」`,
+        'ok',
+      )
     } catch (err) {
       adminStore.patchServers((prev) => prev.map((item) => (item.id === sv.id ? sv : item)))
       sessionStore.handleMutationError(err, '更新节点开关失败', { checkForbidden: true })
@@ -203,8 +245,8 @@
       title: `确认删除 Xray 节点「${sv.name}」？`,
       description: `将删除节点记录 ${sv.grpc_addr} 及其全部关联数据，此操作不可恢复。`,
       details: [
-        '级联删除该节点名下所有持久化 Inbound 记录',
-        '级联清理对应的用户 Inbound 绑定与节点模板依赖关系',
+        '级联删除该节点名下所有持久化 Inbound 记录与待延迟断开队列',
+        '自动停用并解绑依赖这些 Inbound 的节点模板关联',
         '不会修改远程 Xray 进程本身',
       ],
       confirmLabel: '确认删除节点',
@@ -237,27 +279,22 @@
 
   async function handleUpdateInbound(
     ib: ServerInbound,
-    patch: { flow?: string; enabled?: boolean; auto_bind_new_users?: boolean },
+    patch: { flow?: string; enabled?: boolean },
     successMsg: string,
   ) {
-    if (busyInboundIds.has(ib.id)) return
+    if (busyInboundIds.has(ib.id) || protectedInfra.inboundIds.has(ib.id)) return
     busyInboundIds.add(ib.id)
     const nextFlow = patch.flow !== undefined ? patch.flow : ib.flow
     const nextEnabled = patch.enabled !== undefined ? patch.enabled : ib.enabled
-    const nextAutoBind =
-      patch.auto_bind_new_users !== undefined ? patch.auto_bind_new_users : ib.auto_bind_new_users
     adminStore.patchInbounds((prev) =>
       prev.map((item) =>
-        item.id === ib.id
-          ? { ...item, flow: nextFlow, enabled: nextEnabled, auto_bind_new_users: nextAutoBind }
-          : item,
+        item.id === ib.id ? { ...item, flow: nextFlow, enabled: nextEnabled } : item,
       ),
     )
     try {
       const res = await adminApi.updateInbound(ib.id, {
         flow: nextFlow,
         enabled: nextEnabled,
-        auto_bind_new_users: nextAutoBind,
       })
       adminStore.upsertInbound(res.inbound)
       if (res.sync_result?.error) {
@@ -276,52 +313,13 @@
     }
   }
 
-  async function handleBindAllUsersToInbound(ib: ServerInbound) {
-    if (busyInboundIds.has(ib.id)) return
-    const ok = await confirmStore.ask({
-      title: `一键绑定全员至「${ib.inbound_tag}」？`,
-      description: `将当前所有已启用用户批量绑定到 ${ib.server_name} / ${ib.inbound_tag}（已绑定用户自动跳过）。`,
-      details:
-        ib.enabled && ib.server_enabled
-          ? [
-              '保存后将立即通过 gRPC 同步至该 Xray 入站',
-              '依赖此 Inbound 的节点模板将对符合条件的用户立即生效',
-            ]
-          : [
-              '当前该 Inbound 或所属节点未启用，绑定记录将先保存在数据库中',
-              '启用节点与该 Inbound 后将自动同步至 Xray',
-            ],
-      confirmLabel: '确认绑定全员',
-      tone: 'accent',
-    })
-    if (!ok) return
-    busyInboundIds.add(ib.id)
-    try {
-      const res = await adminApi.bindAllUsersToInbound(ib.id)
-      adminStore.upsertInbound(res.inbound)
-      if (res.sync_result?.error) {
-        toastStore.show(
-          `已新增绑定 ${res.added_bindings} 人，但 Xray 同步存在告警：${res.sync_result.error}`,
-          'warn',
-        )
-      } else {
-        toastStore.show(`已为 ${ib.inbound_tag} 批量新增绑定 ${res.added_bindings} 名用户`, 'ok')
-      }
-    } catch (err) {
-      sessionStore.handleMutationError(err, '批量绑定失败', { checkForbidden: true })
-    } finally {
-      busyInboundIds.delete(ib.id)
-    }
-  }
-
   async function handleDeleteInbound(ib: ServerInbound) {
-    if (busyInboundIds.has(ib.id)) return
+    if (!isSeedAdmin || busyInboundIds.has(ib.id)) return
     const ok = await confirmStore.ask({
       title: `确认删除残留 Inbound「${ib.inbound_tag}」？`,
       description: `将从数据库移除 ${ib.server_name} / ${ib.inbound_tag} 的历史记录。`,
       details: [
-        `级联清理该 Inbound 的用户绑定（当前 ${ib.bound_user_count} 人）`,
-        `级联清理节点模板对该 Inbound 的依赖（当前 ${ib.dependent_node_count} 条模板）`,
+        `自动停用并清理节点模板对该 Inbound 的依赖（当前 ${ib.dependent_node_count} 条模板）`,
         '不会修改 Xray 服务端配置或运行状态',
       ],
       confirmLabel: '确认删除残留',
@@ -344,6 +342,7 @@
   }
 
   async function handleToggleInboundEnabled(ib: ServerInbound) {
+    if (busyInboundIds.has(ib.id) || protectedInfra.inboundIds.has(ib.id)) return
     if (ib.enabled) {
       const ok = await confirmStore.ask({
         title: `确认停用 Inbound「${ib.inbound_tag}」？`,
@@ -351,7 +350,7 @@
         details: [
           '主动从 Xray 该入站移除全部面板托管用户（u_*），静态配置用户不受影响',
           `依赖此 Inbound 的 Mihomo 节点模板（当前 ${ib.dependent_node_count} 条）将从订阅中隐藏`,
-          `已绑定的用户记录（当前 ${ib.bound_user_count} 人）会保留，重新启用后自动回放`,
+          '用户的节点模板绑定关系保持不变，重新启用后自动回放注册',
         ],
         confirmLabel: '确认停用 Inbound',
         tone: 'warn',
@@ -363,7 +362,7 @@
       { enabled: !ib.enabled },
       ib.enabled
         ? `已停用 ${ib.inbound_tag} 并同步清理 Xray 面板用户`
-        : `已启用 ${ib.inbound_tag} 并同步已绑定用户`,
+        : `已启用 ${ib.inbound_tag} 并同步关联模板用户`,
     )
   }
 </script>
@@ -398,7 +397,7 @@
         </div>
         <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
           仅对已启用节点执行 <code>ListInbounds</code> 自动发现（新发现 Inbound 默认停用，便于先配
-          Flow 再启用）。新用户自动绑定采用节点与 Inbound 双重开关「同时开启」门禁。
+          Flow 再启用）。用户权限与自动绑定已统一在「模板」页按节点模板管理。
         </p>
       </div>
       {#if isSeedAdmin}
@@ -464,13 +463,21 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-5 pt-1 text-xs">
-          <label class="inline-flex cursor-pointer items-center gap-2">
-            <input type="checkbox" bind:checked={serverForm.enabled} />
-            <span>启用节点（自动发现 Inbound 并同步用户）</span>
-          </label>
-          <label class="inline-flex cursor-pointer items-center gap-2">
-            <input type="checkbox" bind:checked={serverForm.auto_bind_new_users} />
-            <span>新用户自动绑定（与 Inbound 开关取交集）</span>
+          <label
+            class="inline-flex items-center gap-2 {editingServerProtected
+              ? 'cursor-not-allowed opacity-60'
+              : 'cursor-pointer'}"
+          >
+            <input
+              type="checkbox"
+              disabled={editingServerProtected}
+              bind:checked={serverForm.enabled}
+            />
+            <span>
+              启用节点（自动发现 Inbound 并同步用户）{editingServerProtected
+                ? '（已关联受保护管理员，仅种子超管可启停）'
+                : ''}
+            </span>
           </label>
         </div>
         <div class="flex justify-end gap-2 pt-1">
@@ -583,26 +590,19 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              {const serverProtected = $derived(protectedInfra.serverIds.has(sv.id))}
               <AdminStatusPill
                 checked={sv.enabled}
                 label={sv.enabled ? '节点启用' : '节点停用'}
                 tone="ok"
-                disabled={serverBusy}
-                tip={sv.enabled
-                  ? '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）'
-                  : '点击启用此节点并立即自动发现 Inbound'}
+                disabled={serverBusy || serverProtected}
+                tip={serverProtected
+                  ? '该服务器已关联种子超管或其他管理员，仅种子超管可启停'
+                  : sv.enabled
+                    ? '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）'
+                    : '点击启用此节点并立即自动发现 Inbound'}
                 tipAlign="right"
-                onclick={() => void handleQuickToggleServer(sv, 'enabled')}
-              />
-              <AdminStatusPill
-                checked={sv.auto_bind_new_users}
-                label="新用户自动绑定"
-                tone="accent"
-                dashedInactive={!sv.enabled}
-                disabled={serverBusy}
-                tip="开启后，新注册用户会自动绑定此节点下同样开启自动绑定的启用 Inbound"
-                tipAlign="right"
-                onclick={() => void handleQuickToggleServer(sv, 'auto_bind_new_users')}
+                onclick={() => void handleToggleServerEnabled(sv)}
               />
               <div class="inline-flex flex-wrap items-center gap-1.5">
                 {#if isSeedAdmin}
@@ -756,9 +756,6 @@
                 {#each svInbounds as ib (ib.id)}
                   {const isEditingFlow = $derived(editingFlowInboundId === ib.id)}
                   {const inboundBusy = $derived(busyInboundIds.has(ib.id))}
-                  {const autoBindEffective = $derived(
-                    sv.enabled && sv.auto_bind_new_users && ib.enabled && ib.auto_bind_new_users,
-                  )}
                   <div
                     class="rounded-lg p-3 text-xs"
                     style="background-color: var(--surface); border: 1px solid var(--border); opacity: {sv.enabled
@@ -781,7 +778,7 @@
                             <span
                               class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"
                               style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
-                              data-tip="最近一次探测未在 Xray 中发现该 tag；已保留绑定关系，如需彻底清理可点击删除残留"
+                              data-tip="最近一次探测未在 Xray 中发现该 tag；已保留模板依赖关系，如需彻底清理可点击删除残留"
                               data-tip-align="left"
                             >
                               <AlertTriangle class="h-3 w-3" />
@@ -789,10 +786,11 @@
                             </span>
                           {/if}
                           <span class="text-[11px]" style="color: var(--text-muted)">
-                            已绑 {ib.bound_user_count} 人 · 关联 {ib.dependent_node_count} 模板
+                            关联 {ib.dependent_node_count} 模板
                           </span>
                         </div>
 
+                        {const inboundProtected = $derived(protectedInfra.inboundIds.has(ib.id))}
                         {#if ib.protocol === 'vless' && !isEditingFlow}
                           <div
                             class="flex flex-wrap items-center gap-2 text-[11px]"
@@ -808,12 +806,16 @@
                             </span>
                             <button
                               type="button"
-                              disabled={inboundBusy}
+                              disabled={inboundBusy || inboundProtected}
                               onclick={() => {
+                                if (inboundProtected) return
                                 editingFlowInboundId = ib.id
                                 editingFlowVal = ib.flow || ''
                               }}
-                              class="underline decoration-dotted underline-offset-2 hover:opacity-80"
+                              data-tip={inboundProtected
+                                ? '该 Inbound 已关联种子超管或其他管理员，仅种子超管可修改 Flow'
+                                : undefined}
+                              class="underline decoration-dotted underline-offset-2 hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-45"
                               style="color: var(--accent-text)"
                             >
                               设置 Flow
@@ -823,64 +825,32 @@
                       </div>
 
                       <div class="flex flex-wrap items-center gap-2">
+                        {const inboundProtectedBtn = $derived(protectedInfra.inboundIds.has(ib.id))}
                         <AdminStatusPill
                           checked={ib.enabled}
                           label={ib.enabled ? '已启用' : '已停用'}
                           tone="ok"
-                          disabled={inboundBusy}
-                          tip={ib.enabled
-                            ? '点击停用此 Inbound（主动清理 Xray 中的面板用户 u_*）'
-                            : '点击启用此 Inbound 并同步已绑定用户'}
+                          disabled={inboundBusy || inboundProtectedBtn}
+                          tip={inboundProtectedBtn
+                            ? '该 Inbound 已关联种子超管或其他管理员，仅种子超管可启停'
+                            : ib.enabled
+                              ? '点击停用此 Inbound（主动清理 Xray 中的面板用户 u_*）'
+                              : '点击启用此 Inbound 并同步关联模板用户'}
                           tipAlign="right"
                           onclick={() => void handleToggleInboundEnabled(ib)}
                         />
 
-                        <AdminStatusPill
-                          checked={ib.auto_bind_new_users}
-                          label="自动绑定"
-                          suffix={ib.auto_bind_new_users && !autoBindEffective
-                            ? ' (未生效)'
-                            : undefined}
-                          tone="accent"
-                          dashedInactive={!autoBindEffective}
-                          disabled={inboundBusy}
-                          tip={autoBindEffective
-                            ? '当前对新注册用户生效（节点与 Inbound 均已启用且开启自动绑定）'
-                            : '需节点启用 + 节点自动绑定 + Inbound 启用 + Inbound 自动绑定四项同时开启才会对新用户生效'}
-                          tipAlign="right"
-                          onclick={() =>
-                            void handleUpdateInbound(
-                              ib,
-                              { auto_bind_new_users: !ib.auto_bind_new_users },
-                              `已${ib.auto_bind_new_users ? '关闭' : '开启'} ${ib.inbound_tag} 的新用户自动绑定`,
-                            )}
-                        />
-
-                        <div class="inline-flex items-center gap-1.5">
+                        {#if isSeedAdmin && (!ib.present_in_xray || !sv.enabled)}
                           <button
                             type="button"
                             disabled={inboundBusy}
-                            onclick={() => void handleBindAllUsersToInbound(ib)}
-                            class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                            data-tip="将当前所有已启用用户一键绑定到此 Inbound"
-                            data-tip-align="right"
+                            onclick={() => void handleDeleteInbound(ib)}
+                            class="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
                           >
-                            <UserPlus class="h-3 w-3" />
-                            绑定全员
+                            <Trash2 class="h-3 w-3" />
+                            删除残留
                           </button>
-
-                          {#if !ib.present_in_xray || !sv.enabled}
-                            <button
-                              type="button"
-                              disabled={inboundBusy}
-                              onclick={() => void handleDeleteInbound(ib)}
-                              class="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                            >
-                              <Trash2 class="h-3 w-3" />
-                              删除残留
-                            </button>
-                          {/if}
-                        </div>
+                        {/if}
                       </div>
                     </div>
 

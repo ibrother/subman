@@ -15,6 +15,7 @@ var (
 	ErrNotFound        = errors.New("record not found")
 	ErrDuplicate       = errors.New("duplicate record")
 	ErrKeyLimitReached = errors.New("public key limit reached")
+	ErrProtectedTarget = errors.New("operation affects protected admin target")
 )
 
 type CooldownError struct {

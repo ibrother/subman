@@ -401,17 +401,31 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 		t.Fatalf("stale panel user on disabled inbound was not removed")
 	}
 
-	// 2. Enable both inbounds (explicit flow on vless-reality only), bind Alice ONLY to vless-reality.
-	ibReality, err := store.UpdateServerInbound(ctx, ibByTag["vless-reality"].ID, "xtls-rprx-vision", true, true)
+	// 2. Enable both inbounds (explicit flow on vless-reality only), create node templates, bind Alice ONLY to directNode.
+	ibReality, err := store.UpdateServerInbound(ctx, ibByTag["vless-reality"].ID, "xtls-rprx-vision", true, nil)
 	if err != nil {
 		t.Fatalf("enable vless-reality: %v", err)
 	}
-	ibXHTTP, err := store.UpdateServerInbound(ctx, ibByTag["vless-xhttp"].ID, "", true, false)
+	ibXHTTP, err := store.UpdateServerInbound(ctx, ibByTag["vless-xhttp"].ID, "", true, nil)
 	if err != nil {
 		t.Fatalf("enable vless-xhttp: %v", err)
 	}
-	if err := store.SetUserInbounds(ctx, alice.ID, []int64{ibReality.ID}); err != nil {
-		t.Fatalf("bind alice to vless-reality: %v", err)
+	directNode, err := store.CreateNode(ctx, db.Node{
+		Name: "Direct", Protocol: "vless", MihomoYAMLTemplate: "name: Direct\ntype: vless\n",
+		Enabled: true, InboundIDs: []int64{ibReality.ID},
+	})
+	if err != nil {
+		t.Fatalf("create directNode: %v", err)
+	}
+	splitNode, err := store.CreateNode(ctx, db.Node{
+		Name: "Split", Protocol: "vless", MihomoYAMLTemplate: "name: Split\ntype: vless\n",
+		Enabled: true, InboundIDs: []int64{ibReality.ID, ibXHTTP.ID},
+	})
+	if err != nil {
+		t.Fatalf("create splitNode: %v", err)
+	}
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{directNode.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("bind alice to directNode: %v", err)
 	}
 
 	rep = mgr.SyncAll(ctx)
@@ -425,9 +439,9 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 		t.Fatalf("unbound inbound vless-xhttp should not contain Alice")
 	}
 
-	// Bind Alice to vless-xhttp as well -> SyncUser pushes immediately.
-	if err := store.SetUserInbounds(ctx, alice.ID, []int64{ibReality.ID, ibXHTTP.ID}); err != nil {
-		t.Fatalf("bind alice to both inbounds: %v", err)
+	// Bind Alice to splitNode (shares vless-reality + adds vless-xhttp) -> SyncUser pushes deduplicated vless-xhttp immediately.
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{directNode.ID, splitNode.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("bind alice to both nodes: %v", err)
 	}
 	if err := mgr.SyncUser(ctx, alice, false); err != nil {
 		t.Fatalf("sync user bind: %v", err)
@@ -437,6 +451,44 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	}
 	if fake.users["vless-xhttp"][alice.XrayEmail()].Flow != "" {
 		t.Fatalf("expected empty flow on vless-xhttp without override")
+	}
+
+	// 2.5. Delayed unbind of splitNode: vless-reality stays (shared with directNode), vless-xhttp stays during grace,
+	// and once grace expires SyncAll prunes & removes Alice from vless-xhttp while preserving vless-reality!
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{directNode.ID}, db.RevokeModeDelayed, time.Hour, time.Now(), nil); err != nil {
+		t.Fatalf("delayed unbind splitNode: %v", err)
+	}
+	rep = mgr.SyncAll(ctx)
+	if rep.Results[0].Error != "" || rep.Results[0].Removed != 0 {
+		t.Fatalf("expected 0 removals during grace window, got %+v", rep)
+	}
+	if _, exists := fake.users["vless-xhttp"][alice.XrayEmail()]; !exists {
+		t.Fatalf("expected Alice still present on vless-xhttp during grace")
+	}
+	// Backdate grace expiry by scheduling with a past reference timestamp to verify automatic prune & Xray removal.
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{directNode.ID, splitNode.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("rebind splitNode: %v", err)
+	}
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{directNode.ID}, db.RevokeModeDelayed, time.Minute, time.Now().Add(-2*time.Minute), nil); err != nil {
+		t.Fatalf("schedule expired grace: %v", err)
+	}
+	rep = mgr.SyncAll(ctx)
+	if rep.Results[0].Error != "" || rep.PrunedGraceCount != 1 || rep.Results[0].Removed != 1 {
+		t.Fatalf("expected 1 pruned grace + 1 removal after expiry, got %+v", rep)
+	}
+	if _, exists := fake.users["vless-xhttp"][alice.XrayEmail()]; exists {
+		t.Fatalf("expected expired grace user removed from vless-xhttp")
+	}
+	if _, exists := fake.users["vless-reality"][alice.XrayEmail()]; !exists {
+		t.Fatalf("expected shared vless-reality preserved after splitNode unbind")
+	}
+
+	// Re-bind both nodes for the remaining reset/restart/disable tests.
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{directNode.ID, splitNode.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("rebind both nodes: %v", err)
+	}
+	if err := mgr.SyncUser(ctx, alice, false); err != nil {
+		t.Fatalf("sync user rebind: %v", err)
 	}
 
 	// 3. Simulate UUID reset in DB + SyncUser(removeFirst=true) updates BOTH bound inbounds.
@@ -462,7 +514,7 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	}
 
 	// 4.2. Disable vless-xhttp -> SyncServer actively removes Alice from vless-xhttp while keeping vless-reality.
-	if _, err := store.UpdateServerInbound(ctx, ibXHTTP.ID, "", false, false); err != nil {
+	if _, err := store.UpdateServerInbound(ctx, ibXHTTP.ID, "", false, nil); err != nil {
 		t.Fatalf("disable vless-xhttp: %v", err)
 	}
 	svRes := mgr.SyncServer(ctx, servers[0].ID)
@@ -529,7 +581,7 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	}
 
 	// 6. Disable server -> SyncAll skips it completely (0 results).
-	if _, err := store.UpdateServer(ctx, servers[0].ID, servers[0].Name, servers[0].GRPCAddr, false, false); err != nil {
+	if _, err := store.UpdateServer(ctx, servers[0].ID, servers[0].Name, servers[0].GRPCAddr, false, nil); err != nil {
 		t.Fatalf("disable server: %v", err)
 	}
 	rep = mgr.SyncAll(ctx)
@@ -547,7 +599,7 @@ func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	fake := startFakeXray(t)
-	if _, err := store.CreateServer(ctx, "edge-1", fake.addr, true, true); err != nil {
+	if _, err := store.CreateServer(ctx, "edge-1", fake.addr, true); err != nil {
 		t.Fatalf("create server: %v", err)
 	}
 
@@ -650,11 +702,11 @@ func TestGetOnlineSnapshotDeterministicIPOrder(t *testing.T) {
 
 	fakeA := startFakeXray(t)
 	fakeB := startFakeXray(t)
-	svA, err := store.CreateServer(ctx, "edge-a", fakeA.addr, true, true)
+	svA, err := store.CreateServer(ctx, "edge-a", fakeA.addr, true)
 	if err != nil {
 		t.Fatalf("create server A: %v", err)
 	}
-	svB, err := store.CreateServer(ctx, "edge-b", fakeB.addr, true, true)
+	svB, err := store.CreateServer(ctx, "edge-b", fakeB.addr, true)
 	if err != nil {
 		t.Fatalf("create server B: %v", err)
 	}
@@ -763,7 +815,7 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 		_ = lis.Close()
 	})
 
-	sv, err := store.CreateServer(ctx, "Restartable Node", addr, true, true)
+	sv, err := store.CreateServer(ctx, "Restartable Node", addr, true)
 	if err != nil {
 		t.Fatalf("create server: %v", err)
 	}
@@ -775,7 +827,7 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 	mgr := NewManager(store, time.Minute, time.Minute, nil)
 	t.Cleanup(mgr.Close)
 
-	// 1. Discover inbound, enable vless-reality, bind alice, and verify initial sync succeeds.
+	// 1. Discover inbound, enable vless-reality, create node template & bind alice, and verify initial sync succeeds.
 	if errs := mgr.RefreshDiscoveredInbounds(ctx); len(errs) != 0 {
 		t.Fatalf("initial discovery failed: %v", errs)
 	}
@@ -786,14 +838,21 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 	var realityID int64
 	for _, ib := range inbounds {
 		if ib.InboundTag == "vless-reality" {
-			updated, err := store.UpdateServerInbound(ctx, ib.ID, "xtls-rprx-vision", true, true)
+			updated, err := store.UpdateServerInbound(ctx, ib.ID, "xtls-rprx-vision", true, nil)
 			if err != nil {
 				t.Fatalf("enable vless-reality: %v", err)
 			}
 			realityID = updated.ID
 		}
 	}
-	if err := store.SetUserInbounds(ctx, alice.ID, []int64{realityID}); err != nil {
+	node, err := store.CreateNode(ctx, db.Node{
+		Name: "Restartable-Reality", Protocol: "vless", MihomoYAMLTemplate: "name: R\ntype: vless\n",
+		Enabled: true, InboundIDs: []int64{realityID},
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if _, err := store.SetUserNodes(ctx, alice.ID, []int64{node.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
 		t.Fatalf("bind alice: %v", err)
 	}
 

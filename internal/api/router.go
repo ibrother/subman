@@ -226,10 +226,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/admin/users/{id}/role", s.requireAdmin(s.handleAdminSetUserRole))
 	mux.Handle("POST /api/admin/users/{id}/reset-uuid", s.requireAdmin(s.handleAdminResetUserUUID))
 	mux.Handle("POST /api/admin/users/{id}/reset-sub-token", s.requireAdmin(s.handleAdminResetUserSubToken))
-	mux.Handle("PUT /api/admin/users/{id}/inbounds", s.requireAdmin(s.handleAdminSetUserInbounds))
+	mux.Handle("PUT /api/admin/users/{id}/nodes", s.requireAdmin(s.handleAdminSetUserNodes))
+	mux.Handle("DELETE /api/admin/users/{id}/grace-inbounds", s.requireAdmin(s.handleAdminClearUserGraceInbounds))
 	mux.Handle("POST /api/admin/nodes", s.requireAdmin(s.handleAdminCreateNode))
 	mux.Handle("PUT /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminUpdateNode))
 	mux.Handle("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
+	mux.Handle("POST /api/admin/nodes/{id}/bind-all-users", s.requireAdmin(s.handleAdminBindAllUsersToNode))
+	mux.Handle("POST /api/admin/nodes/{id}/unbind-users", s.requireAdmin(s.handleAdminUnbindUsersFromNode))
 	mux.Handle("POST /api/admin/servers", s.requireAdmin(s.handleAdminCreateServer))
 	mux.Handle("PUT /api/admin/servers/{id}", s.requireAdmin(s.handleAdminUpdateServer))
 	mux.Handle("PUT /api/admin/servers/{id}/quota", s.requireAdmin(s.handleAdminUpdateServerQuota))
@@ -237,7 +240,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/admin/servers/{id}", s.requireAdmin(s.handleAdminDeleteServer))
 	mux.Handle("PUT /api/admin/inbounds/{id}", s.requireAdmin(s.handleAdminUpdateInbound))
 	mux.Handle("DELETE /api/admin/inbounds/{id}", s.requireAdmin(s.handleAdminDeleteInbound))
-	mux.Handle("POST /api/admin/inbounds/{id}/bind-all-users", s.requireAdmin(s.handleAdminBindAllUsersToInbound))
 	mux.Handle("POST /api/admin/xray/sync", s.requireAdmin(s.handleAdminXraySync))
 
 	// Frontend SPA (embedded web/dist).
@@ -325,12 +327,12 @@ func (s *Server) requireUser(next http.HandlerFunc) http.Handler {
 		}
 
 		if created {
-			boundIDs, bindErr := s.store.AutoBindNewUserInbounds(r.Context(), user.ID)
+			boundNodeIDs, bindErr := s.store.AutoBindNewUserNodes(r.Context(), user.ID)
 			if bindErr != nil {
-				s.logger.Warn("auto-bind new user inbounds failed", "user_id", user.ID, "err", bindErr)
+				s.logger.Warn("auto-bind new user nodes failed", "user_id", user.ID, "err", bindErr)
 			}
-			s.logger.Info("jit provisioned user", "user_id", user.ID, "email", user.Email, "role", user.Role, "auto_inbounds", len(boundIDs))
-			_ = s.store.AddAuditLog(r.Context(), &user.ID, "jit_register", user.Email, "role="+user.Role+" auto_inbounds="+strconv.Itoa(len(boundIDs)))
+			s.logger.Info("jit provisioned user", "user_id", user.ID, "email", user.Email, "role", user.Role, "auto_nodes", len(boundNodeIDs))
+			_ = s.store.AddAuditLog(r.Context(), &user.ID, "jit_register", user.Email, "role="+user.Role+" auto_nodes="+strconv.Itoa(len(boundNodeIDs)))
 			if s.xrayMgr != nil {
 				if syncErr := s.xrayMgr.SyncUser(r.Context(), user, false); syncErr != nil {
 					s.logger.Warn("jit user immediate xray sync failed (will reconcile)", "user_id", user.ID, "err", syncErr)

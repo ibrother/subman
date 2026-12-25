@@ -18,7 +18,7 @@ func serverSelectColumns(alias string) string {
 	if alias != "" {
 		p = alias + "."
 	}
-	return p + `id, ` + p + `name, ` + p + `grpc_addr, ` + p + `enabled, ` + p + `auto_bind_new_users, ` +
+	return p + `id, ` + p + `name, ` + p + `grpc_addr, ` + p + `enabled, ` +
 		p + `last_seen_at, ` + p + `last_error, ` +
 		p + `monthly_quota_bytes, ` + p + `traffic_multiplier, ` + p + `reset_cycle_type, ` +
 		p + `reset_day, ` + p + `reset_anchor_date, ` + p + `reset_timezone, ` +
@@ -28,11 +28,11 @@ func serverSelectColumns(alias string) string {
 
 func scanServer(sc rowScanner) (Server, error) {
 	var sv Server
-	var enabled, autoBind int
+	var enabled int
 	var lastSeen, calibratedAt sql.NullString
 	var createdAt, updatedAt string
 	if err := sc.Scan(
-		&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled, &autoBind,
+		&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled,
 		&lastSeen, &sv.LastError,
 		&sv.MonthlyQuotaBytes, &sv.TrafficMultiplier, &sv.ResetCycleType,
 		&sv.ResetDay, &sv.ResetAnchorDate, &sv.ResetTimezone,
@@ -42,7 +42,6 @@ func scanServer(sc rowScanner) (Server, error) {
 		return Server{}, err
 	}
 	sv.Enabled = enabled != 0
-	sv.AutoBindNewUsers = autoBind != 0
 	sv.LastSeenAt = parseTimePtr(lastSeen)
 	sv.CalibratedAt = parseTimePtr(calibratedAt)
 	sv.CreatedAt = parseTime(createdAt)
@@ -98,12 +97,12 @@ func (s *Store) GetServer(ctx context.Context, id int64) (Server, error) {
 	return sv, nil
 }
 
-func (s *Store) CreateServer(ctx context.Context, name, grpcAddr string, enabled, autoBindNewUsers bool) (Server, error) {
+func (s *Store) CreateServer(ctx context.Context, name, grpcAddr string, enabled bool) (Server, error) {
 	now := nowRFC3339()
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO servers (name, grpc_addr, enabled, auto_bind_new_users, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), boolToInt(autoBindNewUsers), now, now)
+		INSERT INTO servers (name, grpc_addr, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), now, now)
 	if err != nil {
 		if isConstraintErr(err) {
 			return Server{}, ErrDuplicate
@@ -117,21 +116,62 @@ func (s *Store) CreateServer(ctx context.Context, name, grpcAddr string, enabled
 	return s.GetServer(ctx, id)
 }
 
-func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr string, enabled, autoBindNewUsers bool) (Server, error) {
+func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr string, enabled bool, isProtected func(User) bool) (Server, error) {
 	now := nowRFC3339()
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE servers SET name = ?, grpc_addr = ?, enabled = ?, auto_bind_new_users = ?, updated_at = ?
-		WHERE id = ?
-	`, strings.TrimSpace(name), strings.TrimSpace(grpcAddr), boolToInt(enabled), boolToInt(autoBindNewUsers), now, id)
+	trimmedGRPC := strings.TrimSpace(grpcAddr)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return Server{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		curGRPCAddr   string
+		curEnabledInt int
+	)
+	if err := tx.QueryRowContext(ctx, `SELECT grpc_addr, enabled FROM servers WHERE id = ?`, id).Scan(&curGRPCAddr, &curEnabledInt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Server{}, ErrNotFound
+		}
+		return Server{}, err
+	}
+	if isProtected != nil && curGRPCAddr != trimmedGRPC {
+		return Server{}, ErrProtectedTarget
+	}
+	curEnabled := curEnabledInt != 0
+	if isProtected != nil && curEnabled != enabled {
+		protected, err := hasProtectedUserOnServerTx(ctx, tx, id, now, isProtected)
+		if err != nil {
+			return Server{}, err
+		}
+		if protected {
+			return Server{}, ErrProtectedTarget
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE servers SET name = ?, grpc_addr = ?, enabled = ?, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(name), trimmedGRPC, boolToInt(enabled), now, id); err != nil {
 		if isConstraintErr(err) {
 			return Server{}, ErrDuplicate
 		}
 		return Server{}, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return Server{}, ErrNotFound
+	if enabled {
+		if err := pruneCoveredGraceTx(ctx, tx); err != nil {
+			return Server{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM user_inbound_grace
+			WHERE inbound_id IN (SELECT id FROM server_inbounds WHERE server_id = ?)
+		`, id); err != nil {
+			return Server{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Server{}, err
 	}
 	return s.GetServer(ctx, id)
 }

@@ -240,7 +240,13 @@ func (s *Store) UpdateUserSubToken(ctx context.Context, userID int64, newToken s
 
 func (s *Store) SetUserEnabled(ctx context.Context, userID int64, enabled bool) (User, error) {
 	now := nowRFC3339()
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 		UPDATE users SET enabled = ?, updated_at = ? WHERE id = ?
 	`, boolToInt(enabled), now, userID)
 	if err != nil {
@@ -249,6 +255,14 @@ func (s *Store) SetUserEnabled(ctx context.Context, userID int64, enabled bool) 
 	aff, _ := res.RowsAffected()
 	if aff == 0 {
 		return User{}, ErrNotFound
+	}
+	if !enabled {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_inbound_grace WHERE user_id = ?`, userID); err != nil {
+			return User{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
 	}
 	return s.GetUserByID(ctx, userID)
 }
@@ -283,54 +297,35 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
 	return nil
 }
 
-func (s *Store) listEligibleNodeInboundReqs(ctx context.Context) ([][]int64, error) {
+func (s *Store) listUsableNodeIDSet(ctx context.Context) (map[int64]struct{}, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT n.id, ni.inbound_id, CASE WHEN sv.enabled = 1 AND si.enabled = 1 THEN 1 ELSE 0 END AS ib_active
+		SELECT n.id
 		FROM nodes n
-		JOIN node_inbounds ni ON ni.node_id = n.id
-		JOIN server_inbounds si ON si.id = ni.inbound_id
-		JOIN servers sv ON sv.id = si.server_id
 		WHERE n.enabled = 1
-		ORDER BY n.id ASC, ni.inbound_id ASC
+		  AND EXISTS (SELECT 1 FROM node_inbounds ni WHERE ni.node_id = n.id)
+		  AND NOT EXISTS (
+		    SELECT 1
+		    FROM node_inbounds ni
+		    JOIN server_inbounds si ON si.id = ni.inbound_id
+		    JOIN servers sv ON sv.id = si.server_id
+		    WHERE ni.node_id = n.id
+		      AND (sv.enabled = 0 OR si.enabled = 0)
+		  )
 	`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	type nodeReq struct {
-		ids     []int64
-		blocked bool
-	}
-	byNode := make(map[int64]*nodeReq)
+	out := make(map[int64]struct{})
 	for rows.Next() {
-		var nodeID, ibID int64
-		var active int
-		if err := rows.Scan(&nodeID, &ibID, &active); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		nr := byNode[nodeID]
-		if nr == nil {
-			nr = &nodeReq{}
-			byNode[nodeID] = nr
-		}
-		if active == 0 {
-			nr.blocked = true
-		} else {
-			nr.ids = append(nr.ids, ibID)
-		}
+		out[id] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	out := make([][]int64, 0, len(byNode))
-	for _, nr := range byNode {
-		if !nr.blocked && len(nr.ids) > 0 {
-			out = append(out, nr.ids)
-		}
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOffsetMinutes int) ([]UserAdminView, error) {
@@ -397,7 +392,8 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 		v.CreatedAt = parseTime(createdAt)
 		v.UpdatedAt = parseTime(updatedAt)
 		v.LastLoginAt = parseTimePtr(lastLoginAt)
-		v.InboundIDs = []int64{}
+		v.NodeIDs = []int64{}
+		v.PendingGraceInbounds = []UserInboundGrace{}
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
@@ -407,41 +403,34 @@ func (s *Store) ListUsersAdminView(ctx context.Context, monthPrefix string, tzOf
 		return out, nil
 	}
 
-	ibMap, err := s.listAllUserInboundIDs(ctx)
+	nodeMap, err := s.listAllUserNodeIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	nodeReqs, err := s.listEligibleNodeInboundReqs(ctx)
+	usableNodes, err := s.listUsableNodeIDSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	graceMap, err := s.ListAllPendingUserInboundGrace(ctx, time.Now())
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range out {
-		ids := ibMap[out[i].ID]
+		ids := nodeMap[out[i].ID]
 		if len(ids) > 0 {
-			out[i].InboundIDs = ids
-		}
-		if len(ids) == 0 || len(nodeReqs) == 0 {
-			continue
-		}
-		boundSet := make(map[int64]struct{}, len(ids))
-		for _, id := range ids {
-			boundSet[id] = struct{}{}
-		}
-		acc := 0
-		for _, reqs := range nodeReqs {
-			allBound := true
-			for _, reqID := range reqs {
-				if _, ok := boundSet[reqID]; !ok {
-					allBound = false
-					break
+			out[i].NodeIDs = ids
+			acc := 0
+			for _, nid := range ids {
+				if _, ok := usableNodes[nid]; ok {
+					acc++
 				}
 			}
-			if allBound {
-				acc++
-			}
+			out[i].AccessibleNodeCount = acc
 		}
-		out[i].AccessibleNodeCount = acc
+		if g := graceMap[out[i].ID]; len(g) > 0 {
+			out[i].PendingGraceInbounds = g
+		}
 	}
 	return out, nil
 }

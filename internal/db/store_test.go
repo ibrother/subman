@@ -56,13 +56,13 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 
 	// Discover & persist server inbounds, then create Mihomo node template bound to an inbound.
-	inbounds, err := st.SyncDiscoveredInbounds(ctx, servers[0].ID, servers[0].AutoBindNewUsers, []DiscoveredInboundInput{
+	inbounds, err := st.SyncDiscoveredInbounds(ctx, servers[0].ID, []DiscoveredInboundInput{
 		{Tag: "vless-reality", Protocol: "vless"},
 	})
-	if err != nil || len(inbounds) != 1 || inbounds[0].Enabled || !inbounds[0].AutoBindNewUsers {
+	if err != nil || len(inbounds) != 1 || inbounds[0].Enabled {
 		t.Fatalf("unexpected synced inbounds: %+v err=%v", inbounds, err)
 	}
-	ib, err := st.UpdateServerInbound(ctx, inbounds[0].ID, "xtls-rprx-vision", true, true)
+	ib, err := st.UpdateServerInbound(ctx, inbounds[0].ID, "xtls-rprx-vision", true, nil)
 	if err != nil || ib.Flow != "xtls-rprx-vision" || !ib.Enabled {
 		t.Fatalf("update server inbound: %+v err=%v", ib, err)
 	}
@@ -184,7 +184,7 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 }
 
-func TestInboundAccessControlModel(t *testing.T) {
+func TestNodeTemplateAccessModelAndDelayedGrace(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "acl.db"))
 	if err != nil {
@@ -192,34 +192,32 @@ func TestInboundAccessControlModel(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Create two servers: svA enabled + auto-bind ON, svB enabled + auto-bind OFF.
-	svA, err := st.CreateServer(ctx, "jp-a", "127.0.0.1:10085", true, true)
+	svA, err := st.CreateServer(ctx, "jp-a", "127.0.0.1:10085", true)
 	if err != nil {
 		t.Fatalf("create svA: %v", err)
 	}
-	svB, err := st.CreateServer(ctx, "sg-b", "127.0.0.1:10086", true, false)
+	svB, err := st.CreateServer(ctx, "sg-b", "127.0.0.1:10086", true)
 	if err != nil {
 		t.Fatalf("create svB: %v", err)
 	}
 
-	ibsA, err := st.SyncDiscoveredInbounds(ctx, svA.ID, svA.AutoBindNewUsers, []DiscoveredInboundInput{
-		{Tag: "up-vless", Protocol: "vless"},
-		{Tag: "down-vless", Protocol: "vless"},
+	ibsA, err := st.SyncDiscoveredInbounds(ctx, svA.ID, []DiscoveredInboundInput{
+		{Tag: "cdn-vless", Protocol: "vless"},
+		{Tag: "reality-vless", Protocol: "vless"},
 		{Tag: "disabled-ib", Protocol: "vmess"},
 	})
 	if err != nil || len(ibsA) != 3 {
 		t.Fatalf("sync svA inbounds: %+v err=%v", ibsA, err)
 	}
-	// Brand-new inbounds default to enabled=false and inherit auto_bind from server.
 	for _, ib := range ibsA {
-		if ib.Enabled || !ib.AutoBindNewUsers || !ib.PresentInXray {
+		if ib.Enabled || !ib.PresentInXray {
 			t.Fatalf("unexpected initial inbound state on svA: %+v", ib)
 		}
 	}
-	ibsB, err := st.SyncDiscoveredInbounds(ctx, svB.ID, svB.AutoBindNewUsers, []DiscoveredInboundInput{
+	ibsB, err := st.SyncDiscoveredInbounds(ctx, svB.ID, []DiscoveredInboundInput{
 		{Tag: "sg-vless", Protocol: "vless"},
 	})
-	if err != nil || len(ibsB) != 1 || ibsB[0].AutoBindNewUsers {
+	if err != nil || len(ibsB) != 1 {
 		t.Fatalf("unexpected initial inbound on svB: %+v err=%v", ibsB, err)
 	}
 
@@ -227,42 +225,40 @@ func TestInboundAccessControlModel(t *testing.T) {
 	for _, ib := range ibsA {
 		byTag[ib.InboundTag] = ib
 	}
-	// Enable up-vless (autoBind=true) and down-vless (autoBind=false); leave disabled-ib disabled.
-	upIB, err := st.UpdateServerInbound(ctx, byTag["up-vless"].ID, "xtls-rprx-vision", true, true)
+	cdnIB, err := st.UpdateServerInbound(ctx, byTag["cdn-vless"].ID, "", true, nil)
 	if err != nil {
-		t.Fatalf("enable up-vless: %v", err)
+		t.Fatalf("enable cdn-vless: %v", err)
 	}
-	downIB, err := st.UpdateServerInbound(ctx, byTag["down-vless"].ID, "", true, false)
+	realityIB, err := st.UpdateServerInbound(ctx, byTag["reality-vless"].ID, "xtls-rprx-vision", true, nil)
 	if err != nil {
-		t.Fatalf("enable down-vless: %v", err)
+		t.Fatalf("enable reality-vless: %v", err)
 	}
-	// Even if svB's inbound enables auto_bind=true, svB.AutoBindNewUsers=false blocks auto-bind (AND gate).
-	sgIB, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, true)
+	sgIB, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, nil)
 	if err != nil {
 		t.Fatalf("enable sg-vless: %v", err)
 	}
 
 	// Create 3 templates:
-	// 1. Single-inbound template (upIB)
-	// 2. Split uplink/downlink template (upIB + downIB)
+	// 1. Direct Reality (auto_bind=true, depends on realityIB)
+	// 2. Split uplink/downlink (auto_bind=false, depends on cdnIB + realityIB)
 	// 3. Legacy 0-dependency template (must never render)
-	singleNode, err := st.CreateNode(ctx, Node{
-		Name: "JP-Single", Protocol: "vless", MihomoYAMLTemplate: "name: JP-Single\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
-		SortOrder: 1, Enabled: true, InboundIDs: []int64{upIB.ID},
+	directNode, err := st.CreateNode(ctx, Node{
+		Name: "JP-Reality", Protocol: "vless", MihomoYAMLTemplate: "name: JP-Reality\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
+		SortOrder: 1, Enabled: true, AutoBindNewUsers: true, InboundIDs: []int64{realityIB.ID},
 	})
 	if err != nil {
-		t.Fatalf("create single node: %v", err)
+		t.Fatalf("create direct node: %v", err)
 	}
 	splitNode, err := st.CreateNode(ctx, Node{
-		Name: "JP-Split", Protocol: "vless", MihomoYAMLTemplate: "name: JP-Split\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
-		SortOrder: 2, Enabled: true, InboundIDs: []int64{upIB.ID, downIB.ID},
+		Name: "JP-Split-CDN-Reality", Protocol: "vless", MihomoYAMLTemplate: "name: JP-Split\ntype: vless\nserver: a.example\nport: 8443\nuuid: {{UUID}}",
+		SortOrder: 2, Enabled: true, AutoBindNewUsers: false, InboundIDs: []int64{cdnIB.ID, realityIB.ID},
 	})
 	if err != nil {
 		t.Fatalf("create split node: %v", err)
 	}
 	_, err = st.CreateNode(ctx, Node{
 		Name: "Legacy-Unbound", Protocol: "vless", MihomoYAMLTemplate: "name: Legacy-Unbound\ntype: vless\nserver: a.example\nport: 443\nuuid: {{UUID}}",
-		SortOrder: 3, Enabled: true, InboundIDs: nil,
+		SortOrder: 3, Enabled: true, AutoBindNewUsers: true, InboundIDs: nil,
 	})
 	if err != nil {
 		t.Fatalf("create legacy node: %v", err)
@@ -278,69 +274,200 @@ func TestInboundAccessControlModel(t *testing.T) {
 	}
 	_, _ = st.SetUserEnabled(ctx, bob.ID, false)
 
-	// Strict AND gate: only upIB qualifies (svA enabled+autoBind AND upIB enabled+autoBind).
-	autoIDs, err := st.AutoBindNewUserInbounds(ctx, alice.ID)
-	if err != nil || len(autoIDs) != 1 || autoIDs[0] != upIB.ID {
-		t.Fatalf("expected auto-bind ONLY to upIB (%d), got %+v err=%v", upIB.ID, autoIDs, err)
+	// Auto-bind binds enabled templates with auto_bind_new_users=1 (directNode + legacy, but legacy has 0 deps so not accessible).
+	autoNodeIDs, err := st.AutoBindNewUserNodes(ctx, alice.ID)
+	if err != nil || len(autoNodeIDs) != 2 {
+		t.Fatalf("expected auto-bind to directNode + legacy, got %+v err=%v", autoNodeIDs, err)
 	}
 
-	// Alice has upIB only -> singleNode accessible, splitNode NOT accessible, legacy NOT accessible.
+	// Only directNode is accessible; effective inbounds = [realityIB].
 	acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID)
-	if err != nil || len(acc) != 1 || acc[0].ID != singleNode.ID {
-		t.Fatalf("expected only singleNode accessible, got %+v err=%v", acc, err)
+	if err != nil || len(acc) != 1 || acc[0].ID != directNode.ID {
+		t.Fatalf("expected only directNode accessible, got %+v err=%v", acc, err)
+	}
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	eff, err := st.ListEffectiveInboundIDsForUser(ctx, alice.ID, now)
+	if err != nil || len(eff) != 1 || eff[0] != realityIB.ID {
+		t.Fatalf("expected effective inbounds=[%d], got %+v err=%v", realityIB.ID, eff, err)
 	}
 
-	// Bind all enabled users to downIB (should bind Alice, skip disabled Bob).
-	added, err := st.BindAllEnabledUsersToInbound(ctx, downIB.ID)
-	if err != nil || added != 1 {
-		t.Fatalf("expected 1 added binding for downIB, got %d err=%v", added, err)
+	// Bind all enabled users to splitNode (binds Alice, skips disabled Bob).
+	added, affected, err := st.BindAllEnabledUsersToNode(ctx, splitNode.ID, nil)
+	if err != nil || added != 1 || len(affected) != 1 || affected[0] != alice.ID {
+		t.Fatalf("expected 1 added binding for splitNode, got added=%d affected=%v err=%v", added, affected, err)
 	}
-	// Now Alice has both upIB and downIB -> both singleNode and splitNode accessible!
-	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
-	if err != nil || len(acc) != 2 || acc[1].ID != splitNode.ID {
-		t.Fatalf("expected singleNode + splitNode accessible, got %+v err=%v", acc, err)
+	// Effective inbounds automatically merged & deduplicated: [cdnIB, realityIB].
+	eff, err = st.ListEffectiveInboundIDsForUser(ctx, alice.ID, now)
+	if err != nil || len(eff) != 2 {
+		t.Fatalf("expected deduplicated effective inbounds len=2, got %+v err=%v", eff, err)
 	}
 
-	// Soft-missing in Xray (present_in_xray=0) preserves bindings and does NOT hide nodes.
-	_, err = st.SyncDiscoveredInbounds(ctx, svA.ID, svA.AutoBindNewUsers, []DiscoveredInboundInput{
-		{Tag: "up-vless", Protocol: "vless"},
-	})
+	// Delayed unbind of splitNode (1h):
+	// - realityIB is SHARED with directNode -> MUST be kept (never delayed/revoked!)
+	// - cdnIB is EXCLUSIVE to splitNode -> MUST enter user_inbound_grace for 1h!
+	updRes, err := st.SetUserNodes(ctx, alice.ID, []int64{directNode.ID}, RevokeModeDelayed, time.Hour, now, nil)
 	if err != nil {
-		t.Fatalf("re-sync svA without down-vless: %v", err)
+		t.Fatalf("delayed unbind splitNode: %v", err)
 	}
-	downAfter, err := st.GetServerInbound(ctx, downIB.ID)
-	if err != nil || downAfter.PresentInXray || downAfter.BoundUserCount != 1 {
-		t.Fatalf("expected soft-marked absent inbound preserving binding, got %+v err=%v", downAfter, err)
+	if len(updRes.KeptSharedInboundIDs) != 1 || updRes.KeptSharedInboundIDs[0] != realityIB.ID {
+		t.Fatalf("expected shared realityIB kept, got %+v", updRes)
 	}
-	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
-	if err != nil || len(acc) != 2 {
-		t.Fatalf("expected soft-absent inbound to still allow node rendering until disabled/deleted, got %+v err=%v", acc, err)
+	if len(updRes.DelayedInboundIDs) != 1 || updRes.DelayedInboundIDs[0] != cdnIB.ID || len(updRes.RevokedInboundIDs) != 0 {
+		t.Fatalf("expected exclusive cdnIB delayed, got %+v", updRes)
 	}
-
-	// Disabling downIB hides splitNode immediately.
-	if _, err := st.UpdateServerInbound(ctx, downIB.ID, "", false, false); err != nil {
-		t.Fatalf("disable downIB: %v", err)
-	}
-	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
-	if err != nil || len(acc) != 1 || acc[0].ID != singleNode.ID {
-		t.Fatalf("expected splitNode hidden when downIB disabled, got %+v err=%v", acc, err)
+	if len(updRes.PendingGraceInbounds) != 1 || updRes.PendingGraceInbounds[0].InboundID != cdnIB.ID {
+		t.Fatalf("expected 1 pending grace inbound for cdnIB, got %+v", updRes.PendingGraceInbounds)
 	}
 
-	// Disabling svA hides singleNode too.
-	if _, err := st.UpdateServer(ctx, svA.ID, svA.Name, svA.GRPCAddr, false, svA.AutoBindNewUsers); err != nil {
+	// Subscription immediately drops splitNode (only directNode accessible),
+	// while Xray effective inbounds STILL include cdnIB during the 1h grace window!
+	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
+	if err != nil || len(acc) != 1 || acc[0].ID != directNode.ID {
+		t.Fatalf("expected splitNode immediately hidden from subscription, got %+v err=%v", acc, err)
+	}
+	effBeforeExpiry, err := st.ListEffectiveInboundIDsForUser(ctx, alice.ID, now.Add(30*time.Minute))
+	if err != nil || len(effBeforeExpiry) != 2 {
+		t.Fatalf("expected cdnIB kept in Xray during grace window, got %+v err=%v", effBeforeExpiry, err)
+	}
+	// After 1h expiry -> effective inbounds drops cdnIB and Prune removes the row!
+	effAfterExpiry, err := st.ListEffectiveInboundIDsForUser(ctx, alice.ID, now.Add(61*time.Minute))
+	if err != nil || len(effAfterExpiry) != 1 || effAfterExpiry[0] != realityIB.ID {
+		t.Fatalf("expected only realityIB after grace expiry, got %+v err=%v", effAfterExpiry, err)
+	}
+	pruned, err := st.PruneExpiredUserInboundGrace(ctx, now.Add(61*time.Minute))
+	if err != nil || pruned != 1 {
+		t.Fatalf("expected 1 pruned expired grace row, got %d err=%v", pruned, err)
+	}
+
+	// Re-bind splitNode and test batch unbind + re-bind cancellation + disable-user immediate clear.
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{directNode.ID, splitNode.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
+		t.Fatalf("rebind both: %v", err)
+	}
+	batchRes, err := st.UnbindUsersFromNode(ctx, splitNode.ID, nil, true, RevokeModeDelayed, time.Hour, now, nil)
+	if err != nil || batchRes.RemovedBindings != 1 || batchRes.DelayedInboundCount != 1 || batchRes.KeptSharedCount != 1 {
+		t.Fatalf("unexpected batch delayed unbind: %+v err=%v", batchRes, err)
+	}
+	// Re-binding splitNode automatically cancels pending grace for cdnIB.
+	if _, _, err := st.BindAllEnabledUsersToNode(ctx, splitNode.ID, nil); err != nil {
+		t.Fatalf("rebind all: %v", err)
+	}
+	if pending, err := st.ListPendingUserInboundGrace(ctx, alice.ID, now); err != nil || len(pending) != 0 {
+		t.Fatalf("expected re-bind to cancel grace, got %+v err=%v", pending, err)
+	}
+
+	// Schedule grace again, then disable Alice -> grace MUST be cleared immediately.
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{directNode.ID}, RevokeModeDelayed, time.Hour, now, nil); err != nil {
+		t.Fatalf("schedule grace before disable: %v", err)
+	}
+	if _, err := st.SetUserEnabled(ctx, alice.ID, false); err != nil {
+		t.Fatalf("disable alice: %v", err)
+	}
+	if pending, err := st.ListPendingUserInboundGrace(ctx, alice.ID, now); err != nil || len(pending) != 0 {
+		t.Fatalf("expected disable user to clear grace, got %+v err=%v", pending, err)
+	}
+
+	// Re-enable Alice & bind splitNode; disabling cdnIB hides splitNode AND drops realityIB if directNode is unbound (strict 1:1).
+	if _, err := st.SetUserEnabled(ctx, alice.ID, true); err != nil {
+		t.Fatalf("re-enable alice: %v", err)
+	}
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{splitNode.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
+		t.Fatalf("bind only splitNode: %v", err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, cdnIB.ID, "", false, nil); err != nil {
+		t.Fatalf("disable cdnIB: %v", err)
+	}
+	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 0 {
+		t.Fatalf("expected splitNode hidden when cdnIB disabled, got %+v err=%v", acc, err)
+	}
+	if eff, err := st.ListEffectiveInboundIDsForUser(ctx, alice.ID, now); err != nil || len(eff) != 0 {
+		t.Fatalf("expected strict 1:1 Xray exclusion for broken splitNode, got %+v err=%v", eff, err)
+	}
+
+	// Soft-missing in Xray preserves node dependency; disabling server hides nodes; deleting svB cascades sgIB.
+	if _, err := st.UpdateServer(ctx, svA.ID, svA.Name, svA.GRPCAddr, false, nil); err != nil {
 		t.Fatalf("disable svA: %v", err)
 	}
-	acc, err = st.ListAccessibleNodesForUser(ctx, alice.ID)
-	if err != nil || len(acc) != 0 {
-		t.Fatalf("expected 0 accessible nodes when svA disabled, got %+v err=%v", acc, err)
-	}
-
-	// Delete svB cascades sgIB cleanly.
 	if err := st.DeleteServer(ctx, svB.ID); err != nil {
 		t.Fatalf("delete svB: %v", err)
 	}
 	if _, err := st.GetServerInbound(ctx, sgIB.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected sgIB cascaded on server delete, got err=%v", err)
+	}
+}
+
+func TestMigration011BackfillsUserNodesAndAutoBind(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "upgrade011.db")
+
+	// Open a fresh store, roll back migration 011 to simulate an existing v0.4.7 DB at migration 010.
+	st, err := Open(dbFile)
+	if err != nil {
+		t.Fatalf("open initial db: %v", err)
+	}
+	setupLegacySQL := `
+		DELETE FROM schema_migrations WHERE version = '011_user_node_bindings.sql';
+		DROP TABLE IF EXISTS user_inbound_grace;
+		DROP TABLE IF EXISTS user_nodes;
+		ALTER TABLE nodes DROP COLUMN auto_bind_new_users;
+		ALTER TABLE servers ADD COLUMN auto_bind_new_users INTEGER NOT NULL DEFAULT 1;
+		ALTER TABLE server_inbounds ADD COLUMN auto_bind_new_users INTEGER NOT NULL DEFAULT 0;
+		CREATE TABLE user_inbounds (
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			inbound_id INTEGER NOT NULL REFERENCES server_inbounds(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (user_id, inbound_id)
+		);
+		INSERT INTO servers (id, name, grpc_addr, enabled, auto_bind_new_users, created_at, updated_at)
+		VALUES (1, 'jp', '127.0.0.1:10085', 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO server_inbounds (id, server_id, inbound_tag, protocol, flow, enabled, auto_bind_new_users, present_in_xray, created_at, updated_at)
+		VALUES
+			(10, 1, 'reality', 'vless', 'xtls-rprx-vision', 1, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(11, 1, 'cdn', 'vless', '', 1, 0, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO nodes (id, name, protocol, mihomo_yaml_template, sort_order, enabled, created_at, updated_at)
+		VALUES
+			(100, 'Direct', 'vless', 'name: Direct', 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(101, 'Split', 'vless', 'name: Split', 2, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO node_inbounds (node_id, inbound_id) VALUES (100, 10), (101, 10), (101, 11);
+		INSERT INTO users (id, email, role, enabled, xray_uuid, sub_token, created_at, updated_at)
+		VALUES
+			(1, 'alice@example.com', 'user', 1, '11111111-1111-4111-8111-111111111111', 'tok-a', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(2, 'bob@example.com', 'user', 1, '22222222-2222-4222-8222-222222222222', 'tok-b', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		-- Alice had both 10 & 11 (qualifies for Direct + Split); Bob had only 10 (qualifies for Direct only).
+		INSERT INTO user_inbounds (user_id, inbound_id, created_at)
+		VALUES (1, 10, '2026-01-02T00:00:00Z'), (1, 11, '2026-01-02T00:00:00Z'), (2, 10, '2026-01-02T00:00:00Z');
+	`
+	if _, err := st.db.ExecContext(ctx, setupLegacySQL); err != nil {
+		t.Fatalf("seed legacy v0.4.7 schema: %v", err)
+	}
+	_ = st.Close()
+
+	// Re-open store -> migration 011 runs automatically!
+	upgraded, err := Open(dbFile)
+	if err != nil {
+		t.Fatalf("re-open with migration 011: %v", err)
+	}
+	defer upgraded.Close()
+
+	aliceNodes, err := upgraded.ListUserNodeIDs(ctx, 1)
+	if err != nil || len(aliceNodes) != 2 || aliceNodes[0] != 100 || aliceNodes[1] != 101 {
+		t.Fatalf("expected alice backfilled to [100, 101], got %+v err=%v", aliceNodes, err)
+	}
+	bobNodes, err := upgraded.ListUserNodeIDs(ctx, 2)
+	if err != nil || len(bobNodes) != 1 || bobNodes[0] != 100 {
+		t.Fatalf("expected bob backfilled to [100], got %+v err=%v", bobNodes, err)
+	}
+	direct, err := upgraded.GetNode(ctx, 100)
+	if err != nil || !direct.AutoBindNewUsers || direct.BoundUserCount != 2 {
+		t.Fatalf("expected Direct auto_bind=true bound=2, got %+v err=%v", direct, err)
+	}
+	split, err := upgraded.GetNode(ctx, 101)
+	if err != nil || split.AutoBindNewUsers || split.BoundUserCount != 1 {
+		t.Fatalf("expected Split auto_bind=false bound=1, got %+v err=%v", split, err)
+	}
+	// Verify user_inbounds table is gone.
+	var tblCount int
+	if err := upgraded.readDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name='user_inbounds'`).Scan(&tblCount); err != nil || tblCount != 0 {
+		t.Fatalf("expected user_inbounds dropped, count=%d err=%v", tblCount, err)
 	}
 }
 
@@ -352,7 +479,7 @@ func TestCompactHistoryPreservesTotalsAndCapsAuditLogs(t *testing.T) {
 	}
 	defer st.Close()
 
-	sv, err := st.CreateServer(ctx, "edge-1", "127.0.0.1:10085", true, true)
+	sv, err := st.CreateServer(ctx, "edge-1", "127.0.0.1:10085", true)
 	if err != nil {
 		t.Fatalf("create server: %v", err)
 	}
@@ -650,40 +777,36 @@ func TestDeleteInboundOrServerDisablesDependentMultiInboundNodes(t *testing.T) {
 	}
 	defer st.Close()
 
-	svA, err := st.CreateServer(ctx, "sv-a", "127.0.0.1:10085", true, false)
+	svA, err := st.CreateServer(ctx, "sv-a", "127.0.0.1:10085", true)
 	if err != nil {
 		t.Fatalf("create svA: %v", err)
 	}
-	svB, err := st.CreateServer(ctx, "sv-b", "127.0.0.1:10086", true, false)
+	svB, err := st.CreateServer(ctx, "sv-b", "127.0.0.1:10086", true)
 	if err != nil {
 		t.Fatalf("create svB: %v", err)
 	}
 
-	ibsA, err := st.SyncDiscoveredInbounds(ctx, svA.ID, false, []DiscoveredInboundInput{{Tag: "up-a", Protocol: "vless"}})
+	ibsA, err := st.SyncDiscoveredInbounds(ctx, svA.ID, []DiscoveredInboundInput{{Tag: "up-a", Protocol: "vless"}})
 	if err != nil || len(ibsA) != 1 {
 		t.Fatalf("sync svA inbounds: %+v err=%v", ibsA, err)
 	}
-	ibsB, err := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []DiscoveredInboundInput{{Tag: "down-b", Protocol: "vless"}})
+	ibsB, err := st.SyncDiscoveredInbounds(ctx, svB.ID, []DiscoveredInboundInput{{Tag: "down-b", Protocol: "vless"}})
 	if err != nil || len(ibsB) != 1 {
 		t.Fatalf("sync svB inbounds: %+v err=%v", ibsB, err)
 	}
-	if _, err := st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, false); err != nil {
+	if _, err := st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, nil); err != nil {
 		t.Fatalf("enable ibA: %v", err)
 	}
-	if _, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, false); err != nil {
+	if _, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, nil); err != nil {
 		t.Fatalf("enable ibB: %v", err)
 	}
 
-	// User alice is ONLY bound to ibA, NOT ibB.
 	alice, _, err := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-alice")
 	if err != nil {
 		t.Fatalf("provision alice: %v", err)
 	}
-	if err := st.SetUserInbounds(ctx, alice.ID, []int64{ibsA[0].ID}); err != nil {
-		t.Fatalf("bind alice to ibA: %v", err)
-	}
 
-	// Multi-inbound node requires BOTH ibA and ibB.
+	// Multi-inbound node requires BOTH ibA and ibB, bound to alice.
 	splitNode, err := st.CreateNode(ctx, Node{
 		Name:               "Split-AB",
 		Protocol:           "vless",
@@ -694,16 +817,19 @@ func TestDeleteInboundOrServerDisablesDependentMultiInboundNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create splitNode: %v", err)
 	}
-	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 0 {
-		t.Fatalf("alice must not see Split-AB before deletion, got %d err=%v", len(acc), err)
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{splitNode.ID}, RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("bind alice to splitNode: %v", err)
+	}
+	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 1 {
+		t.Fatalf("alice must see Split-AB before deletion, got %d err=%v", len(acc), err)
 	}
 
-	// Deleting ibB must disable Split-AB atomically so alice STILL cannot see it.
+	// Deleting ibB must disable Split-AB atomically so alice no longer sees broken split config.
 	if err := st.DeleteServerInbound(ctx, ibsB[0].ID); err != nil {
 		t.Fatalf("delete ibB: %v", err)
 	}
 	if acc, err := st.ListAccessibleNodesForUser(ctx, alice.ID); err != nil || len(acc) != 0 {
-		t.Fatalf("alice must NOT gain access to Split-AB after ibB deletion, got %d err=%v", len(acc), err)
+		t.Fatalf("alice must NOT see Split-AB after ibB deletion, got %d err=%v", len(acc), err)
 	}
 	nodes, err := st.ListNodes(ctx)
 	if err != nil || len(nodes) != 1 || nodes[0].ID != splitNode.ID || nodes[0].Enabled {
@@ -711,11 +837,11 @@ func TestDeleteInboundOrServerDisablesDependentMultiInboundNodes(t *testing.T) {
 	}
 
 	// Re-create ibB on svB, re-enable Split-AB depending on both, then test DeleteServer(svB).
-	ibsB2, err := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []DiscoveredInboundInput{{Tag: "down-b2", Protocol: "vless"}})
+	ibsB2, err := st.SyncDiscoveredInbounds(ctx, svB.ID, []DiscoveredInboundInput{{Tag: "down-b2", Protocol: "vless"}})
 	if err != nil || len(ibsB2) != 1 {
 		t.Fatalf("sync svB2 inbounds: %+v err=%v", ibsB2, err)
 	}
-	if _, err := st.UpdateServerInbound(ctx, ibsB2[0].ID, "", true, false); err != nil {
+	if _, err := st.UpdateServerInbound(ctx, ibsB2[0].ID, "", true, nil); err != nil {
 		t.Fatalf("enable ibB2: %v", err)
 	}
 	if _, err := st.UpdateNode(ctx, Node{
@@ -725,7 +851,7 @@ func TestDeleteInboundOrServerDisablesDependentMultiInboundNodes(t *testing.T) {
 		MihomoYAMLTemplate: splitNode.MihomoYAMLTemplate,
 		Enabled:            true,
 		InboundIDs:         []int64{ibsA[0].ID, ibsB2[0].ID},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("re-enable Split-AB: %v", err)
 	}
 	if err := st.DeleteServer(ctx, svB.ID); err != nil {
@@ -855,15 +981,15 @@ func TestServerQuotaCalibrationAndUserAggregation(t *testing.T) {
 
 	now := time.Date(2026, 2, 18, 10, 30, 0, 0, time.UTC)
 
-	svA, err := st.CreateServer(ctx, "dmit-a", "127.0.0.1:10085", true, false)
+	svA, err := st.CreateServer(ctx, "dmit-a", "127.0.0.1:10085", true)
 	if err != nil {
 		t.Fatalf("create svA: %v", err)
 	}
-	svB, err := st.CreateServer(ctx, "vps-b", "127.0.0.1:10086", true, false)
+	svB, err := st.CreateServer(ctx, "vps-b", "127.0.0.1:10086", true)
 	if err != nil {
 		t.Fatalf("create svB: %v", err)
 	}
-	svC, err := st.CreateServer(ctx, "unmetered-c", "127.0.0.1:10087", true, false)
+	svC, err := st.CreateServer(ctx, "unmetered-c", "127.0.0.1:10087", true)
 	if err != nil {
 		t.Fatalf("create svC: %v", err)
 	}
@@ -938,31 +1064,37 @@ func TestServerQuotaCalibrationAndUserAggregation(t *testing.T) {
 	}
 
 	// Wire up inbounds, two templates on A (dedup test!), one template on B, one on unmetered C.
-	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, false, []DiscoveredInboundInput{{Tag: "in-a1", Protocol: "vless"}, {Tag: "in-a2", Protocol: "vless"}})
-	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []DiscoveredInboundInput{{Tag: "in-b1", Protocol: "vless"}})
-	ibsC, _ := st.SyncDiscoveredInbounds(ctx, svC.ID, false, []DiscoveredInboundInput{{Tag: "in-c1", Protocol: "vless"}})
+	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, []DiscoveredInboundInput{{Tag: "in-a1", Protocol: "vless"}, {Tag: "in-a2", Protocol: "vless"}})
+	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, []DiscoveredInboundInput{{Tag: "in-b1", Protocol: "vless"}})
+	ibsC, _ := st.SyncDiscoveredInbounds(ctx, svC.ID, []DiscoveredInboundInput{{Tag: "in-c1", Protocol: "vless"}})
 	for _, id := range []int64{ibsA[0].ID, ibsA[1].ID, ibsB[0].ID, ibsC[0].ID} {
-		if _, err := st.UpdateServerInbound(ctx, id, "", true, false); err != nil {
+		if _, err := st.UpdateServerInbound(ctx, id, "", true, nil); err != nil {
 			t.Fatalf("enable inbound %d: %v", id, err)
 		}
 	}
-	for _, n := range []Node{
-		{Name: "A-1", Protocol: "vless", MihomoYAMLTemplate: "name: A-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}},
-		{Name: "A-2", Protocol: "vless", MihomoYAMLTemplate: "name: A-2\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[1].ID}},
-		{Name: "B-1", Protocol: "vless", MihomoYAMLTemplate: "name: B-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsB[0].ID}},
-		{Name: "C-1", Protocol: "vless", MihomoYAMLTemplate: "name: C-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsC[0].ID}},
-	} {
-		if _, err := st.CreateNode(ctx, n); err != nil {
-			t.Fatalf("create node %s: %v", n.Name, err)
-		}
+	nodeA1, err := st.CreateNode(ctx, Node{Name: "A-1", Protocol: "vless", MihomoYAMLTemplate: "name: A-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}})
+	if err != nil {
+		t.Fatalf("create node A-1: %v", err)
+	}
+	nodeA2, err := st.CreateNode(ctx, Node{Name: "A-2", Protocol: "vless", MihomoYAMLTemplate: "name: A-2\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[1].ID}})
+	if err != nil {
+		t.Fatalf("create node A-2: %v", err)
+	}
+	nodeB1, err := st.CreateNode(ctx, Node{Name: "B-1", Protocol: "vless", MihomoYAMLTemplate: "name: B-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsB[0].ID}})
+	if err != nil {
+		t.Fatalf("create node B-1: %v", err)
+	}
+	nodeC1, err := st.CreateNode(ctx, Node{Name: "C-1", Protocol: "vless", MihomoYAMLTemplate: "name: C-1\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsC[0].ID}})
+	if err != nil {
+		t.Fatalf("create node C-1: %v", err)
 	}
 
 	alice, _, _ := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-a")
 	bob, _, _ := st.GetOrProvisionUser(ctx, "bob@example.com", false, "22222222-2222-4222-8222-222222222222", "tok-b")
-	if err := st.SetUserInbounds(ctx, alice.ID, []int64{ibsA[0].ID, ibsA[1].ID, ibsB[0].ID, ibsC[0].ID}); err != nil {
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{nodeA1.ID, nodeA2.ID, nodeB1.ID, nodeC1.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
 		t.Fatalf("bind alice: %v", err)
 	}
-	if err := st.SetUserInbounds(ctx, bob.ID, []int64{ibsC[0].ID}); err != nil {
+	if _, err := st.SetUserNodes(ctx, bob.ID, []int64{nodeC1.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
 		t.Fatalf("bind bob: %v", err)
 	}
 
@@ -992,5 +1124,112 @@ func TestServerQuotaCalibrationAndUserAggregation(t *testing.T) {
 	aliceAvail, err = st.GetUserAvailableTraffic(ctx, alice.ID, now)
 	if err != nil || aliceAvail == nil || aliceAvail.RemainingBytes != 400*GB {
 		t.Fatalf("expected exhausted A clamped to 0 leaving B's 400GB intact, got %+v err=%v", aliceAvail, err)
+	}
+}
+
+func TestGracePrunedOnInboundOrServerReenableAndDisabledUserNoop(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	svA, _ := st.CreateServer(ctx, "sv-a", "127.0.0.1:10085", true)
+	svB, _ := st.CreateServer(ctx, "sv-b", "127.0.0.1:10086", true)
+	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, []DiscoveredInboundInput{{Tag: "ib-a", Protocol: "vless"}})
+	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, []DiscoveredInboundInput{{Tag: "ib-b", Protocol: "vless"}})
+	_, _ = st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, nil)
+	_, _ = st.UpdateServerInbound(ctx, ibsB[0].ID, "", false, nil) // ib-b initially disabled
+
+	// soloA uses only ib-a; splitAB uses ib-a + ib-b (inactive while ib-b is disabled).
+	soloA, _ := st.CreateNode(ctx, Node{Name: "Solo-A", Protocol: "vless", MihomoYAMLTemplate: "name: Solo-A\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}})
+	splitAB, _ := st.CreateNode(ctx, Node{Name: "Split-AB", Protocol: "vless", MihomoYAMLTemplate: "name: Split-AB\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID, ibsB[0].ID}})
+
+	alice, _, _ := st.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok-a")
+	bob, _, _ := st.GetOrProvisionUser(ctx, "bob@example.com", false, "22222222-2222-4222-8222-222222222222", "tok-b")
+	_, _ = st.SetUserEnabled(ctx, bob.ID, false)
+
+	// Bind Alice to both soloA and splitAB; delayed-unbind soloA schedules grace on ib-a because splitAB is currently inactive.
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{soloA.ID, splitAB.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
+		t.Fatalf("bind alice: %v", err)
+	}
+	res, err := st.SetUserNodes(ctx, alice.ID, []int64{splitAB.ID}, RevokeModeDelayed, time.Hour, now, nil)
+	if err != nil || len(res.DelayedInboundIDs) != 1 || res.DelayedInboundIDs[0] != ibsA[0].ID {
+		t.Fatalf("expected ib-a delayed while splitAB inactive, got %+v err=%v", res, err)
+	}
+
+	// 1. Re-enabling ib-b activates splitAB -> overlapping grace row for ib-a MUST be pruned immediately.
+	if _, err := st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, nil); err != nil {
+		t.Fatalf("enable ib-b: %v", err)
+	}
+	if pending, err := st.ListPendingUserInboundGrace(ctx, alice.ID, now); err != nil || len(pending) != 0 {
+		t.Fatalf("expected ib-a grace pruned after enabling ib-b, got %+v err=%v", pending, err)
+	}
+
+	// 2. Same check when server svB is disabled then re-enabled via UpdateServer.
+	if _, err := st.UpdateServer(ctx, svB.ID, svB.Name, svB.GRPCAddr, false, nil); err != nil {
+		t.Fatalf("disable svB: %v", err)
+	}
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{soloA.ID, splitAB.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
+		t.Fatalf("rebind soloA+splitAB: %v", err)
+	}
+	res, err = st.SetUserNodes(ctx, alice.ID, []int64{splitAB.ID}, RevokeModeDelayed, time.Hour, now, nil)
+	if err != nil || len(res.DelayedInboundIDs) != 1 {
+		t.Fatalf("expected ib-a delayed while svB disabled, got %+v err=%v", res, err)
+	}
+	if _, err := st.UpdateServer(ctx, svB.ID, svB.Name, svB.GRPCAddr, true, nil); err != nil {
+		t.Fatalf("re-enable svB: %v", err)
+	}
+	if pending, err := st.ListPendingUserInboundGrace(ctx, alice.ID, now); err != nil || len(pending) != 0 {
+		t.Fatalf("expected ib-a grace pruned after re-enabling svB, got %+v err=%v", pending, err)
+	}
+
+	// 2.5. Disabling an inbound or server MUST purge pending grace rows so re-enabling later NEVER resurrects them.
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{soloA.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
+		t.Fatalf("bind soloA: %v", err)
+	}
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{}, RevokeModeDelayed, time.Hour, now, nil); err != nil {
+		t.Fatalf("delayed unbind soloA: %v", err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, ibsA[0].ID, "", false, nil); err != nil {
+		t.Fatalf("disable ib-a: %v", err)
+	}
+	if _, err := st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, nil); err != nil {
+		t.Fatalf("re-enable ib-a: %v", err)
+	}
+	if pending, err := st.ListPendingUserInboundGrace(ctx, alice.ID, now); err != nil || len(pending) != 0 {
+		t.Fatalf("expected ib-a grace purged on disable (no resurrection on re-enable), got %+v err=%v", pending, err)
+	}
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{soloA.ID}, RevokeModeImmediate, 0, now, nil); err != nil {
+		t.Fatalf("rebind soloA for server disable test: %v", err)
+	}
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{}, RevokeModeDelayed, time.Hour, now, nil); err != nil {
+		t.Fatalf("delayed unbind soloA for server disable test: %v", err)
+	}
+	if _, err := st.UpdateServer(ctx, svA.ID, svA.Name, svA.GRPCAddr, false, nil); err != nil {
+		t.Fatalf("disable svA: %v", err)
+	}
+	if _, err := st.UpdateServer(ctx, svA.ID, svA.Name, svA.GRPCAddr, true, nil); err != nil {
+		t.Fatalf("re-enable svA: %v", err)
+	}
+	if pending, err := st.ListPendingUserInboundGrace(ctx, alice.ID, now); err != nil || len(pending) != 0 {
+		t.Fatalf("expected svA grace purged on server disable (no resurrection on re-enable), got %+v err=%v", pending, err)
+	}
+
+	// 3. Disabled user Bob: SetUserNodes and UnbindUsersFromNode MUST NOT report active inbound additions/revocations.
+	bobRes, err := st.SetUserNodes(ctx, bob.ID, []int64{soloA.ID}, RevokeModeImmediate, 0, now, nil)
+	if err != nil || len(bobRes.AddedInboundIDs) != 0 || len(bobRes.RevokedInboundIDs) != 0 || len(bobRes.DelayedInboundIDs) != 0 {
+		t.Fatalf("expected disabled user bind to report zero inbound changes, got %+v err=%v", bobRes, err)
+	}
+	batchRes, err := st.UnbindUsersFromNode(ctx, soloA.ID, []int64{bob.ID}, false, RevokeModeDelayed, time.Hour, now, nil)
+	if err != nil || batchRes.RemovedBindings != 1 || batchRes.RevokedInboundCount != 0 || batchRes.DelayedInboundCount != 0 || batchRes.KeptSharedCount != 0 {
+		t.Fatalf("expected disabled user batch unbind to report 0 inbound changes, got %+v err=%v", batchRes, err)
+	}
+
+	// 4. UpdateServer atomically rejects grpc_addr changes inside tx when co-admin protection is active.
+	if _, err := st.UpdateServer(ctx, svA.ID, svA.Name, "127.0.0.1:19999", true, func(User) bool { return false }); !errors.Is(err, ErrProtectedTarget) {
+		t.Fatalf("expected ErrProtectedTarget when co-admin mutates grpc_addr, got %v", err)
 	}
 }

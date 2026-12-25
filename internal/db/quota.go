@@ -458,6 +458,7 @@ func (s *Store) GetUserAvailableTraffic(ctx context.Context, userID int64, now t
 		JOIN server_inbounds si ON si.server_id = sv.id
 		JOIN node_inbounds ni ON ni.inbound_id = si.id
 		JOIN nodes n ON n.id = ni.node_id
+		JOIN user_nodes un ON un.node_id = n.id AND un.user_id = ?
 		WHERE sv.enabled = 1
 		  AND sv.monthly_quota_bytes > 0
 		  AND n.enabled = 1
@@ -466,9 +467,8 @@ func (s *Store) GetUserAvailableTraffic(ctx context.Context, userID int64, now t
 		    FROM node_inbounds ni2
 		    JOIN server_inbounds si2 ON si2.id = ni2.inbound_id
 		    JOIN servers sv2 ON sv2.id = si2.server_id
-		    LEFT JOIN user_inbounds ui2 ON ui2.inbound_id = si2.id AND ui2.user_id = ?
 		    WHERE ni2.node_id = n.id
-		      AND (sv2.enabled = 0 OR si2.enabled = 0 OR ui2.user_id IS NULL)
+		      AND (sv2.enabled = 0 OR si2.enabled = 0)
 		  )
 		ORDER BY sv.id ASC
 	`, userID)
@@ -540,11 +540,11 @@ func (s *Store) ListUserIDsAccessingQuotaServers(ctx context.Context, serverIDs,
 	query := `
 		SELECT DISTINCT u.id
 		FROM users u
-		JOIN user_inbounds ui ON ui.user_id = u.id
-		JOIN server_inbounds si ON si.id = ui.inbound_id
+		JOIN user_nodes un ON un.user_id = u.id
+		JOIN nodes n ON n.id = un.node_id
+		JOIN node_inbounds ni ON ni.node_id = n.id
+		JOIN server_inbounds si ON si.id = ni.inbound_id
 		JOIN servers sv ON sv.id = si.server_id
-		JOIN node_inbounds ni ON ni.inbound_id = si.id
-		JOIN nodes n ON n.id = ni.node_id
 		WHERE u.enabled = 1
 		  AND u.id IN (` + strings.Join(userPH, ",") + `)
 		  AND sv.enabled = 1
@@ -556,9 +556,8 @@ func (s *Store) ListUserIDsAccessingQuotaServers(ctx context.Context, serverIDs,
 		    FROM node_inbounds ni2
 		    JOIN server_inbounds si2 ON si2.id = ni2.inbound_id
 		    JOIN servers sv2 ON sv2.id = si2.server_id
-		    LEFT JOIN user_inbounds ui2 ON ui2.inbound_id = si2.id AND ui2.user_id = u.id
 		    WHERE ni2.node_id = n.id
-		      AND (sv2.enabled = 0 OR si2.enabled = 0 OR ui2.user_id IS NULL)
+		      AND (sv2.enabled = 0 OR si2.enabled = 0)
 		  )
 		ORDER BY u.id ASC
 	`

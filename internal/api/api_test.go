@@ -54,14 +54,12 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	h := srv.Handler()
 	ctx := context.Background()
 
-	// Seed two persisted inbounds on default local server:
-	// - vless-up: enabled + auto_bind=true
-	// - vless-down: enabled + auto_bind=false
+	// Seed two persisted enabled inbounds on default local server: vless-up & vless-down.
 	servers, err := st.ListServers(ctx)
 	if err != nil || len(servers) != 1 {
 		t.Fatalf("list servers: %+v err=%v", servers, err)
 	}
-	persisted, err := st.SyncDiscoveredInbounds(ctx, servers[0].ID, true, []db.DiscoveredInboundInput{
+	persisted, err := st.SyncDiscoveredInbounds(ctx, servers[0].ID, []db.DiscoveredInboundInput{
 		{Tag: "vless-up", Protocol: "vless"},
 		{Tag: "vless-down", Protocol: "vless"},
 	})
@@ -72,11 +70,11 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	for _, ib := range persisted {
 		ibByTag[ib.InboundTag] = ib
 	}
-	upIB, err := st.UpdateServerInbound(ctx, ibByTag["vless-up"].ID, "xtls-rprx-vision", true, true)
+	upIB, err := st.UpdateServerInbound(ctx, ibByTag["vless-up"].ID, "xtls-rprx-vision", true, nil)
 	if err != nil {
 		t.Fatalf("enable vless-up: %v", err)
 	}
-	downIB, err := st.UpdateServerInbound(ctx, ibByTag["vless-down"].ID, "", true, false)
+	downIB, err := st.UpdateServerInbound(ctx, ibByTag["vless-down"].ID, "", true, nil)
 	if err != nil {
 		t.Fatalf("enable vless-down: %v", err)
 	}
@@ -95,6 +93,7 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		"mihomo_yaml_template": "name: Missing-Deps\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}",
 		"sort_order": 1,
 		"enabled": true,
+		"auto_bind_new_users": false,
 		"inbound_ids": []
 	}`
 	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(badNodeBody))
@@ -104,12 +103,13 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		t.Fatalf("expected 400 when inbound_ids empty, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Create single-inbound template (JP-Reality -> vless-up) and split dual-inbound template (JP-Split -> vless-up + vless-down).
+	// Create single-inbound template (auto_bind=true, JP-Reality -> vless-up) and split template (auto_bind=false, JP-Split -> vless-up + vless-down).
 	singleBody := fmt.Sprintf(`{
 		"name": "JP-Reality",
 		"mihomo_yaml_template": "name: JP-Reality\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}",
 		"sort_order": 1,
 		"enabled": true,
+		"auto_bind_new_users": true,
 		"inbound_ids": [%d]
 	}`, upIB.ID)
 	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(singleBody))
@@ -118,12 +118,15 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/admin/nodes single: %d %s", rec.Code, rec.Body.String())
 	}
+	var singleNode db.Node
+	_ = json.Unmarshal(rec.Body.Bytes(), &singleNode)
 
 	splitBody := fmt.Sprintf(`{
 		"name": "JP-Split",
 		"mihomo_yaml_template": "name: JP-Split\ntype: vless\nserver: jp.example.com\nport: 8443\nuuid: {{UUID}}",
 		"sort_order": 2,
 		"enabled": true,
+		"auto_bind_new_users": false,
 		"inbound_ids": [%d, %d]
 	}`, upIB.ID, downIB.ID)
 	req = httptest.NewRequest(http.MethodPost, "/api/admin/nodes", strings.NewReader(splitBody))
@@ -132,6 +135,8 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/admin/nodes split: %d %s", rec.Code, rec.Body.String())
 	}
+	var splitNode db.Node
+	_ = json.Unmarshal(rec.Body.Bytes(), &splitNode)
 
 	// 2. Normal user JIT login via X-Dev-User-Email header.
 	// Auto-bind AND gate binds Alice ONLY to vless-up -> enabled_nodes contains ONLY JP-Reality (NOT JP-Split).
@@ -237,31 +242,64 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		}
 	}
 
-	// 5.5. Admin binds Alice to BOTH vless-up + vless-down -> JP-Split now renders in encrypted subscription.
-	bindBody := fmt.Sprintf(`{"inbound_ids":[%d,%d]}`, upIB.ID, downIB.ID)
-	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", meResp.User.ID), strings.NewReader(bindBody))
+	// 5.5. Admin binds Alice to BOTH JP-Reality + JP-Split -> JP-Split now renders in encrypted subscription.
+	bindBody := fmt.Sprintf(`{"node_ids":[%d,%d]}`, singleNode.ID, splitNode.ID)
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/users/%d/nodes", meResp.User.ID), strings.NewReader(bindBody))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT /api/admin/users/%d/inbounds: %d %s", meResp.User.ID, rec.Code, rec.Body.String())
+		t.Fatalf("PUT /api/admin/users/%d/nodes: %d %s", meResp.User.ID, rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, subPath, nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET sub after binding downIB: %d", rec.Code)
+		t.Fatalf("GET sub after binding splitNode: %d", rec.Code)
 	}
 	decReader, err := age.Decrypt(armor.NewReader(bytes.NewReader(rec.Body.Bytes())), pq1)
 	if err != nil {
-		t.Fatalf("decrypt sub after binding downIB: %v", err)
+		t.Fatalf("decrypt sub after binding splitNode: %v", err)
 	}
 	plainBoth, _ := io.ReadAll(decReader)
 	if !strings.Contains(string(plainBoth), "JP-Reality") || !strings.Contains(string(plainBoth), "JP-Split") {
-		t.Fatalf("expected both JP-Reality and JP-Split after binding both inbounds, got:\n%s", string(plainBoth))
+		t.Fatalf("expected both JP-Reality and JP-Split after binding both templates, got:\n%s", string(plainBoth))
 	}
 
-	// 5.6. Admin disables vless-down -> JP-Split disappears immediately from subscription.
-	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", downIB.ID), strings.NewReader(`{"flow":"","enabled":false,"auto_bind_new_users":false}`))
+	// 5.55. Delayed unbind of JP-Split: subscription drops JP-Split immediately, downIB enters 30m grace, shared upIB is kept!
+	delayedUnbindBody := fmt.Sprintf(`{"node_ids":[%d],"revoke_mode":"delayed","delay_minutes":30}`, singleNode.ID)
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/users/%d/nodes", meResp.User.ID), strings.NewReader(delayedUnbindBody))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT delayed unbind: %d %s", rec.Code, rec.Body.String())
+	}
+	var unbindResp struct {
+		DelayedInboundIDs    []int64               `json:"delayed_inbound_ids"`
+		KeptSharedInboundIDs []int64               `json:"kept_shared_inbound_ids"`
+		PendingGraceInbounds []db.UserInboundGrace `json:"pending_grace_inbounds"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &unbindResp)
+	if len(unbindResp.DelayedInboundIDs) != 1 || unbindResp.DelayedInboundIDs[0] != downIB.ID ||
+		len(unbindResp.KeptSharedInboundIDs) != 1 || unbindResp.KeptSharedInboundIDs[0] != upIB.ID ||
+		len(unbindResp.PendingGraceInbounds) != 1 {
+		t.Fatalf("unexpected delayed unbind response: %+v", unbindResp)
+	}
+	// Clear grace immediately via DELETE /api/admin/users/{id}/grace-inbounds.
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/users/%d/grace-inbounds?inbound_id=%d", meResp.User.ID, downIB.ID), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"cleared":1`) {
+		t.Fatalf("DELETE grace-inbounds: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5.6. Bind all users to splitNode, verify batch unbind, then disable vless-down -> JP-Split disappears immediately.
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/bind-all-users", splitNode.ID), nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST node bind-all-users: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", downIB.ID), strings.NewReader(`{"flow":"","enabled":false}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -279,20 +317,20 @@ func TestUserAdminAndEncryptedSubFlow(t *testing.T) {
 		t.Fatalf("expected JP-Split hidden after disabling downIB, got:\n%s", string(plainAfterDisable))
 	}
 
-	// 5.7. Delete live inbound on enabled server is rejected (400); bind-all-users succeeds; create+delete server succeeds.
+	// 5.7. Delete live inbound on enabled server is rejected (400); batch unbind node succeeds; create+delete server succeeds.
 	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/inbounds/%d", downIB.ID), nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 deleting live inbound on enabled server, got %d %s", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/inbounds/%d/bind-all-users", downIB.ID), nil)
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/unbind-users", splitNode.ID), strings.NewReader(`{"all":true,"revoke_mode":"immediate"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST bind-all-users: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST node unbind-users: %d %s", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodPost, "/api/admin/servers", strings.NewReader(`{"name":"temp-jp","grpc_addr":"127.0.0.1:19998","enabled":false,"auto_bind_new_users":false}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/admin/servers", strings.NewReader(`{"name":"temp-jp","grpc_addr":"127.0.0.1:19998","enabled":false}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
@@ -534,19 +572,19 @@ func TestMultiplexedAdminAndUserSSEStreams(t *testing.T) {
 		t.Fatalf("expected initial alice 'ready' event, got ev=%q data=%q", ev, data)
 	}
 
-	// 2. Admin updates Alice's inbounds -> BOTH Admin SSE and Alice's /api/me/stream receive 'refresh'.
-	putReq, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d/inbounds", ts.URL, alice.ID), strings.NewReader(`{"inbound_ids":[]}`))
+	// 2. Admin updates Alice's nodes -> BOTH Admin SSE and Alice's /api/me/stream receive 'refresh'.
+	putReq, _ := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d/nodes", ts.URL, alice.ID), strings.NewReader(`{"node_ids":[]}`))
 	putResp, err := http.DefaultClient.Do(putReq)
 	if err != nil || putResp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT alice inbounds: err=%v resp=%v", err, putResp)
+		t.Fatalf("PUT alice nodes: err=%v resp=%v", err, putResp)
 	}
 	_ = putResp.Body.Close()
 
-	if ev, data := readEvent(streamCtx, adminScanner); ev != "refresh" || !strings.Contains(data, `"reason":"user_inbounds"`) {
-		t.Fatalf("expected admin multiplexed 'refresh' event for user_inbounds, got ev=%q data=%q", ev, data)
+	if ev, data := readEvent(streamCtx, adminScanner); ev != "refresh" || !strings.Contains(data, `"reason":"user_nodes"`) {
+		t.Fatalf("expected admin multiplexed 'refresh' event for user_nodes, got ev=%q data=%q", ev, data)
 	}
-	if ev, data := readEvent(streamCtx, aliceScanner); ev != "refresh" || !strings.Contains(data, `"reason":"user_inbounds"`) {
-		t.Fatalf("expected alice 'refresh' event for user_inbounds, got ev=%q data=%q", ev, data)
+	if ev, data := readEvent(streamCtx, aliceScanner); ev != "refresh" || !strings.Contains(data, `"reason":"user_nodes"`) {
+		t.Fatalf("expected alice 'refresh' event for user_nodes, got ev=%q data=%q", ev, data)
 	}
 
 	// 3. Global broadcast reaches all connected users (e.g. stats_collected).
@@ -870,10 +908,12 @@ func TestSecurityHardeningSuite(t *testing.T) {
 	}{
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-uuid", boss.ID), ""},
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-sub-token", boss.ID), ""},
-		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", boss.ID), `{"inbound_ids":[]}`},
+		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/nodes", boss.ID), `{"node_ids":[]}`},
+		{http.MethodDelete, fmt.Sprintf("/api/admin/users/%d/grace-inbounds", boss.ID), ""},
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-uuid", co2.ID), ""},
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/reset-sub-token", co2.ID), ""},
-		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/inbounds", co2.ID), `{"inbound_ids":[]}`},
+		{http.MethodPut, fmt.Sprintf("/api/admin/users/%d/nodes", co2.ID), `{"node_ids":[]}`},
+		{http.MethodDelete, fmt.Sprintf("/api/admin/users/%d/grace-inbounds", co2.ID), ""},
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", member.ID), `{"role":"admin"}`},
 		{http.MethodPost, fmt.Sprintf("/api/admin/users/%d/role", co2.ID), `{"role":"user"}`},
 		{http.MethodPost, "/api/admin/users/999999/role", `{"role":"admin"}`},
@@ -1316,21 +1356,15 @@ func TestSSESubscribePostAuthTOCTOU(t *testing.T) {
 	}
 }
 
-func TestOverviewIncludePresetsAndResetUUIDCooldownPayload(t *testing.T) {
+func TestOverviewOmitsRemovedPresetsAndResetUUIDCooldownPayload(t *testing.T) {
 	srv, _ := setupTestAPI(t)
 	h := srv.Handler()
 
-	// Default overview includes node_presets; include_presets=0 omits them to save bandwidth on repeat refreshes.
-	fullRec := httptest.NewRecorder()
-	h.ServeHTTP(fullRec, httptest.NewRequest(http.MethodGet, "/api/admin/overview?refresh_xray=0", nil))
-	if fullRec.Code != http.StatusOK || !strings.Contains(fullRec.Body.String(), `"node_presets":[`) {
-		t.Fatalf("expected node_presets in default overview, code=%d body=%s", fullRec.Code, fullRec.Body.String())
-	}
-
-	slimRec := httptest.NewRecorder()
-	h.ServeHTTP(slimRec, httptest.NewRequest(http.MethodGet, "/api/admin/overview?refresh_xray=0&include_presets=0", nil))
-	if slimRec.Code != http.StatusOK || strings.Contains(slimRec.Body.String(), `"node_presets"`) {
-		t.Fatalf("expected node_presets omitted when include_presets=0, code=%d body=%s", slimRec.Code, slimRec.Body.String())
+	// node_presets has been completely removed from /api/admin/overview.
+	ovRec := httptest.NewRecorder()
+	h.ServeHTTP(ovRec, httptest.NewRequest(http.MethodGet, "/api/admin/overview?refresh_xray=0", nil))
+	if ovRec.Code != http.StatusOK || strings.Contains(ovRec.Body.String(), `"node_presets"`) {
+		t.Fatalf("expected node_presets absent from overview, code=%d body=%s", ovRec.Code, ovRec.Body.String())
 	}
 
 	// POST /api/me/uuid/reset returns uuid_reset_cooldown_remaining_sec for 0-RTT client-side patching.
@@ -1522,7 +1556,7 @@ func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
 	// 1. Create disabled server -> admin only.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/servers",
-		strings.NewReader(`{"name":"edge-quiet","grpc_addr":"127.0.0.1:10085","enabled":false,"auto_bind_new_users":false}`)))
+		strings.NewReader(`{"name":"edge-quiet","grpc_addr":"127.0.0.1:10085","enabled":false}`)))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create server: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1537,7 +1571,7 @@ func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
 	// 2. Rename server without changing enabled -> admin only.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", createdSv.ID),
-		strings.NewReader(`{"name":"edge-quiet-2","grpc_addr":"127.0.0.1:10085","enabled":false,"auto_bind_new_users":true}`)))
+		strings.NewReader(`{"name":"edge-quiet-2","grpc_addr":"127.0.0.1:10085","enabled":false}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update server metadata: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1546,14 +1580,14 @@ func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
 	// 3. Toggle server enabled false -> true -> both admin and users.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", createdSv.ID),
-		strings.NewReader(`{"name":"edge-quiet-2","grpc_addr":"127.0.0.1:10085","enabled":true,"auto_bind_new_users":true}`)))
+		strings.NewReader(`{"name":"edge-quiet-2","grpc_addr":"127.0.0.1:10085","enabled":true}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("enable server: %d %s", rec.Code, rec.Body.String())
 	}
 	expectAdminAndAlice("server_update_enabled")
 
-	// 4. Seed an inbound; updating only flow/auto_bind -> admin only; toggling enabled -> both.
-	ibs, err := st.SyncDiscoveredInbounds(context.Background(), createdSv.ID, false, []db.DiscoveredInboundInput{
+	// 4. Seed an inbound; updating only flow -> admin only.
+	ibs, err := st.SyncDiscoveredInbounds(context.Background(), createdSv.ID, []db.DiscoveredInboundInput{
 		{Tag: "vless-in", Protocol: "vless"},
 	})
 	if err != nil || len(ibs) != 1 {
@@ -1563,16 +1597,16 @@ func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", ibID),
-		strings.NewReader(`{"flow":"xtls-rprx-vision","enabled":false,"auto_bind_new_users":true}`)))
+		strings.NewReader(`{"flow":"xtls-rprx-vision","enabled":false}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update inbound flow: %d %s", rec.Code, rec.Body.String())
 	}
 	expectAdminOnly("inbound_update_flow")
 
-	// 5. Create disabled node -> admin only; update staying disabled -> admin only; enable -> both.
+	// 5. Create disabled node -> admin only; update staying disabled -> admin only; bind alice & enable -> both.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/nodes",
-		strings.NewReader(fmt.Sprintf(`{"name":"n1","mihomo_yaml_template":"name: n1\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":1,"enabled":false,"inbound_ids":[%d]}`, ibID))))
+		strings.NewReader(fmt.Sprintf(`{"name":"n1","mihomo_yaml_template":"name: n1\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":1,"enabled":false,"auto_bind_new_users":false,"inbound_ids":[%d]}`, ibID))))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create disabled node: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1586,15 +1620,19 @@ func TestAdminMutationsSkipUnnecessaryUserSSEBroadcasts(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/nodes/%d", createdNode.ID),
-		strings.NewReader(fmt.Sprintf(`{"name":"n1-renamed","mihomo_yaml_template":"name: n1-renamed\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":2,"enabled":false,"inbound_ids":[%d]}`, ibID))))
+		strings.NewReader(fmt.Sprintf(`{"name":"n1-renamed","mihomo_yaml_template":"name: n1-renamed\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":2,"enabled":false,"auto_bind_new_users":false,"inbound_ids":[%d]}`, ibID))))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update disabled node: %d %s", rec.Code, rec.Body.String())
 	}
 	expectAdminOnly("node_update_disabled")
 
+	// Bind Alice to node, then enable node -> notifies admin and bound Alice!
+	if _, err := st.SetUserNodes(context.Background(), alice.ID, []int64{createdNode.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("bind alice to node: %v", err)
+	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/nodes/%d", createdNode.ID),
-		strings.NewReader(fmt.Sprintf(`{"name":"n1-renamed","mihomo_yaml_template":"name: n1-renamed\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":2,"enabled":true,"inbound_ids":[%d]}`, ibID))))
+		strings.NewReader(fmt.Sprintf(`{"name":"n1-renamed","mihomo_yaml_template":"name: n1-renamed\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n","sort_order":2,"enabled":true,"auto_bind_new_users":false,"inbound_ids":[%d]}`, ibID))))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("enable node: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1624,27 +1662,28 @@ func TestServerQuotaRBACCalibrationAndMeAggregation(t *testing.T) {
 	}
 
 	// Create server + enabled inbound + enabled node bound to Alice.
-	sv, err := st.CreateServer(ctx, "dmit-lax", "127.0.0.1:10085", true, false)
+	sv, err := st.CreateServer(ctx, "dmit-lax", "127.0.0.1:10085", true)
 	if err != nil {
 		t.Fatalf("create server: %v", err)
 	}
-	ibs, err := st.SyncDiscoveredInbounds(ctx, sv.ID, false, []db.DiscoveredInboundInput{{Tag: "vless-1", Protocol: "vless"}})
+	ibs, err := st.SyncDiscoveredInbounds(ctx, sv.ID, []db.DiscoveredInboundInput{{Tag: "vless-1", Protocol: "vless"}})
 	if err != nil || len(ibs) != 1 {
 		t.Fatalf("sync inbound: %v", err)
 	}
-	if _, err := st.UpdateServerInbound(ctx, ibs[0].ID, "", true, false); err != nil {
+	if _, err := st.UpdateServerInbound(ctx, ibs[0].ID, "", true, nil); err != nil {
 		t.Fatalf("enable inbound: %v", err)
 	}
-	if _, err := st.CreateNode(ctx, db.Node{
+	laxNode, err := st.CreateNode(ctx, db.Node{
 		Name:               "LAX",
 		Protocol:           "vless",
 		MihomoYAMLTemplate: "name: LAX\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n",
 		Enabled:            true,
 		InboundIDs:         []int64{ibs[0].ID},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if err := st.SetUserInbounds(ctx, alice.ID, []int64{ibs[0].ID}); err != nil {
+	if _, err := st.SetUserNodes(ctx, alice.ID, []int64{laxNode.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
 		t.Fatalf("bind alice: %v", err)
 	}
 
@@ -1729,9 +1768,9 @@ func TestServerQuotaRBACCalibrationAndMeAggregation(t *testing.T) {
 	}
 
 	// 6. Co-admin MUST be rejected (403) when creating/deleting servers or changing grpc_addr,
-	// while still allowed to toggle enabled/auto_bind on existing servers.
+	// while still allowed to toggle enabled on existing servers.
 	coCreateReq := httptest.NewRequest(http.MethodPost, "/api/admin/servers",
-		strings.NewReader(`{"name":"rogue","grpc_addr":"127.0.0.1:9999","enabled":false,"auto_bind_new_users":false}`))
+		strings.NewReader(`{"name":"rogue","grpc_addr":"127.0.0.1:9999","enabled":false}`))
 	coCreateReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
 	coCreateRec := httptest.NewRecorder()
 	h.ServeHTTP(coCreateRec, coCreateReq)
@@ -1740,7 +1779,7 @@ func TestServerQuotaRBACCalibrationAndMeAggregation(t *testing.T) {
 	}
 
 	coChangeAddrReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", sv.ID),
-		strings.NewReader(`{"name":"dmit-lax","grpc_addr":"10.0.0.1:9999","enabled":true,"auto_bind_new_users":false}`))
+		strings.NewReader(`{"name":"dmit-lax","grpc_addr":"10.0.0.1:9999","enabled":true}`))
 	coChangeAddrReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
 	coChangeAddrRec := httptest.NewRecorder()
 	h.ServeHTTP(coChangeAddrRec, coChangeAddrReq)
@@ -1757,7 +1796,7 @@ func TestServerQuotaRBACCalibrationAndMeAggregation(t *testing.T) {
 	}
 
 	coToggleReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", sv.ID),
-		strings.NewReader(`{"name":"dmit-lax","grpc_addr":"127.0.0.1:10085","enabled":false,"auto_bind_new_users":true}`))
+		strings.NewReader(`{"name":"dmit-lax","grpc_addr":"127.0.0.1:10085","enabled":false}`))
 	coToggleReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
 	coToggleRec := httptest.NewRecorder()
 	h.ServeHTTP(coToggleRec, coToggleReq)
@@ -1822,8 +1861,8 @@ func TestSharedQuotaServerStatsSSETargeting(t *testing.T) {
 	carol, _ := st.GetUserByEmail(ctx, "carol@example.com")
 
 	// Server A has monthly quota (1000 GB); Server B is unmetered (quota = 0).
-	svA, _ := st.CreateServer(ctx, "quota-a", "127.0.0.1:10085", true, false)
-	svB, _ := st.CreateServer(ctx, "unmetered-b", "127.0.0.1:10086", true, false)
+	svA, _ := st.CreateServer(ctx, "quota-a", "127.0.0.1:10085", true)
+	svB, _ := st.CreateServer(ctx, "unmetered-b", "127.0.0.1:10086", true)
 	if _, err := st.UpdateServerQuota(ctx, svA.ID, db.ServerQuotaConfig{
 		MonthlyQuotaBytes: 1_000_000_000_000,
 		TrafficMultiplier: 2,
@@ -1834,17 +1873,17 @@ func TestSharedQuotaServerStatsSSETargeting(t *testing.T) {
 		t.Fatalf("set quota on svA: %v", err)
 	}
 
-	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, false, []db.DiscoveredInboundInput{{Tag: "in-a", Protocol: "vless"}})
-	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, false, []db.DiscoveredInboundInput{{Tag: "in-b", Protocol: "vless"}})
-	_, _ = st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, false)
-	_, _ = st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, false)
-	_, _ = st.CreateNode(ctx, db.Node{Name: "Node-A", Protocol: "vless", MihomoYAMLTemplate: "name: Node-A\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}})
-	_, _ = st.CreateNode(ctx, db.Node{Name: "Node-B", Protocol: "vless", MihomoYAMLTemplate: "name: Node-B\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsB[0].ID}})
+	ibsA, _ := st.SyncDiscoveredInbounds(ctx, svA.ID, []db.DiscoveredInboundInput{{Tag: "in-a", Protocol: "vless"}})
+	ibsB, _ := st.SyncDiscoveredInbounds(ctx, svB.ID, []db.DiscoveredInboundInput{{Tag: "in-b", Protocol: "vless"}})
+	_, _ = st.UpdateServerInbound(ctx, ibsA[0].ID, "", true, nil)
+	_, _ = st.UpdateServerInbound(ctx, ibsB[0].ID, "", true, nil)
+	nodeA, _ := st.CreateNode(ctx, db.Node{Name: "Node-A", Protocol: "vless", MihomoYAMLTemplate: "name: Node-A\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsA[0].ID}})
+	nodeB, _ := st.CreateNode(ctx, db.Node{Name: "Node-B", Protocol: "vless", MihomoYAMLTemplate: "name: Node-B\ntype: vless\n", Enabled: true, InboundIDs: []int64{ibsB[0].ID}})
 
 	// Alice & Bob share quota Server A; Carol & Bob share unmetered Server B.
-	_ = st.SetUserInbounds(ctx, alice.ID, []int64{ibsA[0].ID})
-	_ = st.SetUserInbounds(ctx, bob.ID, []int64{ibsA[0].ID, ibsB[0].ID})
-	_ = st.SetUserInbounds(ctx, carol.ID, []int64{ibsB[0].ID})
+	_, _ = st.SetUserNodes(ctx, alice.ID, []int64{nodeA.ID}, db.RevokeModeImmediate, 0, time.Now(), nil)
+	_, _ = st.SetUserNodes(ctx, bob.ID, []int64{nodeA.ID, nodeB.ID}, db.RevokeModeImmediate, 0, time.Now(), nil)
+	_, _ = st.SetUserNodes(ctx, carol.ID, []int64{nodeB.ID}, db.RevokeModeImmediate, 0, time.Now(), nil)
 
 	adminSub, unsubAdmin, _ := srv.events.subscribeAdmin(1)
 	defer unsubAdmin()
@@ -1903,5 +1942,146 @@ func TestSharedQuotaServerStatsSSETargeting(t *testing.T) {
 	}, "")
 	if drainCount(adminSub.ch) != 1 || drainCount(bobSub.ch) != 1 || drainCount(carolSub.ch) != 0 || drainCount(aliceSub.ch) != 0 {
 		t.Fatalf("case3 unexpected frame counts for delta on unmetered server B")
+	}
+}
+
+func TestCoAdminNodeRBACProtection(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	defer srv.Close()
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Provision seed admin (boss@example.com from setupTestAPI), co-admin, peer admin, and regular user Alice.
+	for _, email := range []string{"boss@example.com", "coadmin@example.com", "peeradmin@example.com", "alice@example.com"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.Header.Set("X-Dev-User-Email", email)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("provision %s: %d %s", email, rec.Code, rec.Body.String())
+		}
+	}
+	seedAdmin, _ := st.GetUserByEmail(ctx, "boss@example.com")
+	coAdmin, _ := st.GetUserByEmail(ctx, "coadmin@example.com")
+	peerAdmin, _ := st.GetUserByEmail(ctx, "peeradmin@example.com")
+	alice, _ := st.GetUserByEmail(ctx, "alice@example.com")
+	if _, err := st.SetUserRole(ctx, coAdmin.ID, "admin"); err != nil {
+		t.Fatalf("promote coadmin: %v", err)
+	}
+	if _, err := st.SetUserRole(ctx, peerAdmin.ID, "admin"); err != nil {
+		t.Fatalf("promote peeradmin: %v", err)
+	}
+
+	sv, _ := st.CreateServer(ctx, "sv-rbac", "127.0.0.1:10085", true)
+	ibs, _ := st.SyncDiscoveredInbounds(ctx, sv.ID, []db.DiscoveredInboundInput{{Tag: "vless-rbac", Protocol: "vless"}})
+	_, _ = st.UpdateServerInbound(ctx, ibs[0].ID, "", true, nil)
+	node, err := st.CreateNode(ctx, db.Node{
+		Name:               "RBAC-Node",
+		Protocol:           "vless",
+		MihomoYAMLTemplate: "name: RBAC-Node\ntype: vless\nserver: example.com\nport: 443\nuuid: {{UUID}}\n",
+		Enabled:            true,
+		InboundIDs:         []int64{ibs[0].ID},
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+
+	// 1. Co-admin bind-all-users MUST skip seedAdmin and peerAdmin, binding only non-protected users (coAdmin self + alice).
+	bindReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/bind-all-users", node.ID), nil)
+	bindReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	bindRec := httptest.NewRecorder()
+	h.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("co-admin bind-all-users failed: %d %s", bindRec.Code, bindRec.Body.String())
+	}
+	var bindResp struct {
+		AddedBindings   int     `json:"added_bindings"`
+		AffectedUserIDs []int64 `json:"affected_user_ids"`
+	}
+	if err := json.Unmarshal(bindRec.Body.Bytes(), &bindResp); err != nil {
+		t.Fatalf("decode bind-all response: %v", err)
+	}
+	for _, uid := range bindResp.AffectedUserIDs {
+		if uid == seedAdmin.ID || uid == peerAdmin.ID {
+			t.Fatalf("co-admin bind-all-users poisoned protected admin id=%d (affected=%v)", uid, bindResp.AffectedUserIDs)
+		}
+	}
+	if bindResp.AddedBindings != 2 {
+		t.Fatalf("expected 2 non-protected users bound (coadmin + alice), got %+v", bindResp)
+	}
+
+	// Seed admin binds itself to the node -> node is now protected from co-admin modification/deletion/unbind-all.
+	if _, err := st.SetUserNodes(ctx, seedAdmin.ID, []int64{node.ID}, db.RevokeModeImmediate, 0, time.Now(), nil); err != nil {
+		t.Fatalf("bind seed admin: %v", err)
+	}
+
+	// 2. Co-admin PUT /nodes/{id} MUST fail with 403 when bound to seed admin.
+	updReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/admin/nodes/%d", node.ID),
+		strings.NewReader(fmt.Sprintf(`{"name":"Hijacked","mihomo_yaml_template":"name: Hijacked\ntype: vless\nserver: evil.example\nport: 443\nuuid: {{UUID}}\n","enabled":true,"inbound_ids":[%d]}`, ibs[0].ID)))
+	updReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	updRec := httptest.NewRecorder()
+	h.ServeHTTP(updRec, updReq)
+	if updRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for co-admin PUT on seed-bound node, got %d %s", updRec.Code, updRec.Body.String())
+	}
+
+	// 3. Co-admin DELETE /nodes/{id} MUST fail with 403 when bound to seed admin.
+	delReq := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/admin/nodes/%d", node.ID), nil)
+	delReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for co-admin DELETE on seed-bound node, got %d %s", delRec.Code, delRec.Body.String())
+	}
+
+	// 4. Co-admin unbind-users with all=true or explicit seedAdmin ID MUST fail with 403.
+	for _, body := range []string{
+		`{"all":true,"revoke_mode":"immediate"}`,
+		fmt.Sprintf(`{"user_ids":[%d],"revoke_mode":"immediate"}`, seedAdmin.ID),
+	} {
+		ubReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/unbind-users", node.ID), strings.NewReader(body))
+		ubReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+		ubRec := httptest.NewRecorder()
+		h.ServeHTTP(ubRec, ubReq)
+		if ubRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for co-admin unbind (%s), got %d %s", body, ubRec.Code, ubRec.Body.String())
+		}
+	}
+
+	// 5. Co-admin unbind-users targeting only Alice MUST succeed (200) while leaving seedAdmin bound.
+	okUbReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/admin/nodes/%d/unbind-users", node.ID),
+		strings.NewReader(fmt.Sprintf(`{"user_ids":[%d],"revoke_mode":"immediate"}`, alice.ID)))
+	okUbReq.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+	okUbRec := httptest.NewRecorder()
+	h.ServeHTTP(okUbRec, okUbReq)
+	if okUbRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for co-admin unbinding alice, got %d %s", okUbRec.Code, okUbRec.Body.String())
+	}
+
+	// 6. Co-admin MUST NOT bypass node RBAC via underlying inbound/server endpoints.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"disable protected inbound", http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", ibs[0].ID), `{"flow":"","enabled":false}`},
+		{"tamper protected inbound flow", http.MethodPut, fmt.Sprintf("/api/admin/inbounds/%d", ibs[0].ID), `{"flow":"xtls-rprx-vision","enabled":true}`},
+		{"delete inbound (seed-only)", http.MethodDelete, fmt.Sprintf("/api/admin/inbounds/%d", ibs[0].ID), ""},
+		{"disable protected server", http.MethodPut, fmt.Sprintf("/api/admin/servers/%d", sv.ID), `{"name":"sv-rbac","grpc_addr":"127.0.0.1:10085","enabled":false}`},
+		{"set seed admin nodes", http.MethodPut, fmt.Sprintf("/api/admin/users/%d/nodes", seedAdmin.ID), `{"node_ids":[]}`},
+		{"clear seed admin grace", http.MethodDelete, fmt.Sprintf("/api/admin/users/%d/grace-inbounds", seedAdmin.ID), ""},
+	} {
+		var rBody io.Reader
+		if tc.body != "" {
+			rBody = strings.NewReader(tc.body)
+		}
+		req := httptest.NewRequest(tc.method, tc.path, rBody)
+		req.Header.Set("X-Dev-User-Email", "coadmin@example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for co-admin %s, got %d %s", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 }

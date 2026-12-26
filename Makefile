@@ -1,8 +1,9 @@
-.PHONY: build build-web build-go test clean
+.PHONY: build build-web build-go build-agent test clean
 
 BINARY := bin/subman
+AGENT_BINARY := bin/subman-agent
 
-build: build-web build-go
+build: build-web build-go build-agent
 
 build-web:
 	cd web && npm ci --ignore-scripts --no-audit --no-fund && npm run build
@@ -15,8 +16,11 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.dat
 build-go:
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/subman
 
+build-agent:
+	CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -ldflags="$(LDFLAGS)" -o $(AGENT_BINARY) ./cmd/subman-agent
+
 test:
-	go test -v ./internal/...
+	go test -v ./...
 
 clean:
 	rm -rf bin web/dist

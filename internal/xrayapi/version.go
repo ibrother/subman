@@ -1,4 +1,4 @@
-package xray
+package xrayapi
 
 import (
 	"context"
@@ -95,6 +95,21 @@ func (vt *VersionTracker) InvalidateLocalVersion() {
 	vt.mu.Lock()
 	vt.localVerAt = time.Time{}
 	vt.mu.Unlock()
+}
+
+// SetCachedLocalVersionForTest seeds the local version cache (for unit tests).
+func (vt *VersionTracker) SetCachedLocalVersionForTest(ver string, at time.Time) {
+	vt.mu.Lock()
+	vt.localVer = ver
+	vt.localVerAt = at
+	vt.mu.Unlock()
+}
+
+// HasCachedLocalVersion reports whether a local version cache entry is currently populated.
+func (vt *VersionTracker) HasCachedLocalVersion() bool {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	return !vt.localVerAt.IsZero()
 }
 
 func (vt *VersionTracker) DetectLocalVersion(ctx context.Context) (string, string) {

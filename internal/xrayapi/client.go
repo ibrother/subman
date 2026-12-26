@@ -1,4 +1,4 @@
-package xray
+package xrayapi
 
 import (
 	"context"
@@ -41,7 +41,7 @@ func DialGRPC(addr string) (Client, error) {
 	conn, err := grpc.NewClient(
 		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.ForceCodec(rawProtoCodec{})),
+		grpc.WithDefaultCallOptions(grpc.ForceCodec(RawProtoCodec{})),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff: backoff.Config{
 				BaseDelay:  500 * time.Millisecond,
@@ -60,6 +60,14 @@ func DialGRPC(addr string) (Client, error) {
 
 func (c *GRPCClient) Close() error {
 	return c.conn.Close()
+}
+
+// ConnectivityState returns the underlying gRPC connection state (used by diagnostics/tests).
+func (c *GRPCClient) ConnectivityState() connectivity.State {
+	if c.conn == nil {
+		return connectivity.Shutdown
+	}
+	return c.conn.GetState()
 }
 
 // ResetConnectBackoff wakes up subchannels sleeping in TRANSIENT_FAILURE backoff
@@ -86,8 +94,8 @@ func (c *GRPCClient) AddUser(ctx context.Context, inboundTag, email, protocol, u
 	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	err = c.conn.Invoke(ctx, MethodAlterInbound, &rawMessage{data: payload}, &resp)
+	var resp RawMessage
+	err = c.conn.Invoke(ctx, MethodAlterInbound, &RawMessage{Data: payload}, &resp)
 	if err != nil && isAlreadyExistsErr(err) {
 		return nil
 	}
@@ -99,8 +107,8 @@ func (c *GRPCClient) RemoveUser(ctx context.Context, inboundTag, email string) e
 	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	err := c.conn.Invoke(ctx, MethodAlterInbound, &rawMessage{data: payload}, &resp)
+	var resp RawMessage
+	err := c.conn.Invoke(ctx, MethodAlterInbound, &RawMessage{Data: payload}, &resp)
 	if err != nil && isNotFoundErr(err) {
 		return nil
 	}
@@ -112,11 +120,11 @@ func (c *GRPCClient) GetInboundUsers(ctx context.Context, inboundTag string) ([]
 	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	if err := c.conn.Invoke(ctx, MethodGetInboundUsers, &rawMessage{data: payload}, &resp); err != nil {
+	var resp RawMessage
+	if err := c.conn.Invoke(ctx, MethodGetInboundUsers, &RawMessage{Data: payload}, &resp); err != nil {
 		return nil, err
 	}
-	return decodeGetInboundUserResponse(resp.data)
+	return decodeGetInboundUserResponse(resp.Data)
 }
 
 func (c *GRPCClient) ListInbounds(ctx context.Context) ([]InboundInfo, error) {
@@ -124,11 +132,11 @@ func (c *GRPCClient) ListInbounds(ctx context.Context) ([]InboundInfo, error) {
 	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	if err := c.conn.Invoke(ctx, MethodListInbounds, &rawMessage{data: payload}, &resp); err != nil {
+	var resp RawMessage
+	if err := c.conn.Invoke(ctx, MethodListInbounds, &RawMessage{Data: payload}, &resp); err != nil {
 		return nil, err
 	}
-	return decodeListInboundsResponse(resp.data)
+	return decodeListInboundsResponse(resp.Data)
 }
 
 func (c *GRPCClient) QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error) {
@@ -136,22 +144,22 @@ func (c *GRPCClient) QueryStats(ctx context.Context, pattern string, reset bool)
 	ctx, cancel := withDefaultTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	if err := c.conn.Invoke(ctx, MethodQueryStats, &rawMessage{data: payload}, &resp); err != nil {
+	var resp RawMessage
+	if err := c.conn.Invoke(ctx, MethodQueryStats, &RawMessage{Data: payload}, &resp); err != nil {
 		return nil, err
 	}
-	return decodeQueryStatsResponse(resp.data)
+	return decodeQueryStatsResponse(resp.Data)
 }
 
 func (c *GRPCClient) GetSysStats(ctx context.Context) (SysStats, error) {
 	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	if err := c.conn.Invoke(ctx, MethodGetSysStats, &rawMessage{}, &resp); err != nil {
+	var resp RawMessage
+	if err := c.conn.Invoke(ctx, MethodGetSysStats, &RawMessage{}, &resp); err != nil {
 		return SysStats{}, err
 	}
-	return decodeSysStatsResponse(resp.data)
+	return decodeSysStatsResponse(resp.Data)
 }
 
 func (c *GRPCClient) GetStatsOnline(ctx context.Context, name string) (int64, error) {
@@ -159,15 +167,15 @@ func (c *GRPCClient) GetStatsOnline(ctx context.Context, name string) (int64, er
 	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	err := c.conn.Invoke(ctx, MethodGetStatsOnline, &rawMessage{data: payload}, &resp)
+	var resp RawMessage
+	err := c.conn.Invoke(ctx, MethodGetStatsOnline, &RawMessage{Data: payload}, &resp)
 	if err != nil {
 		if isNotFoundErr(err) {
 			return 0, nil
 		}
 		return 0, err
 	}
-	st, err := decodeGetStatsResponse(resp.data)
+	st, err := decodeGetStatsResponse(resp.Data)
 	if err != nil {
 		return 0, err
 	}
@@ -179,26 +187,26 @@ func (c *GRPCClient) GetStatsOnlineIPList(ctx context.Context, name string) (map
 	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	err := c.conn.Invoke(ctx, MethodGetStatsOnlineIPList, &rawMessage{data: payload}, &resp)
+	var resp RawMessage
+	err := c.conn.Invoke(ctx, MethodGetStatsOnlineIPList, &RawMessage{Data: payload}, &resp)
 	if err != nil {
 		if isNotFoundErr(err) {
 			return map[string]int64{}, nil
 		}
 		return nil, err
 	}
-	return decodeGetStatsOnlineIPListResponse(resp.data)
+	return decodeGetStatsOnlineIPListResponse(resp.Data)
 }
 
 func (c *GRPCClient) GetAllOnlineUsers(ctx context.Context) ([]string, error) {
 	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	if err := c.conn.Invoke(ctx, MethodGetAllOnlineUsers, &rawMessage{}, &resp); err != nil {
+	var resp RawMessage
+	if err := c.conn.Invoke(ctx, MethodGetAllOnlineUsers, &RawMessage{}, &resp); err != nil {
 		return nil, err
 	}
-	return decodeGetAllOnlineUsersResponse(resp.data)
+	return decodeGetAllOnlineUsersResponse(resp.Data)
 }
 
 func (c *GRPCClient) GetUsersStats(ctx context.Context, includeTraffic, reset bool) ([]UserOnlineStat, error) {
@@ -206,14 +214,14 @@ func (c *GRPCClient) GetUsersStats(ctx context.Context, includeTraffic, reset bo
 	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	var resp rawMessage
-	if err := c.conn.Invoke(ctx, MethodGetUsersStats, &rawMessage{data: payload}, &resp); err != nil {
+	var resp RawMessage
+	if err := c.conn.Invoke(ctx, MethodGetUsersStats, &RawMessage{Data: payload}, &resp); err != nil {
 		return nil, err
 	}
-	return decodeGetUsersStatsResponse(resp.data)
+	return decodeGetUsersStatsResponse(resp.Data)
 }
 
-func isUnimplementedErr(err error) bool {
+func IsUnimplementedErr(err error) bool {
 	if err == nil {
 		return false
 	}

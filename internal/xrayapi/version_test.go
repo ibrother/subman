@@ -1,4 +1,4 @@
-package xray
+package xrayapi
 
 import (
 	"context"

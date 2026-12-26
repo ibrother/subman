@@ -86,12 +86,14 @@ gpg --batch --yes --export "${GPG_KEY_ID}" > "${GH_PAGES_DIR}/subman-archive-key
 # 2. Copy tarballs & prune to latest KEEP_VERSIONS
 mkdir -p "${GH_PAGES_DIR}/tar"
 cp -f "${DIST_DIR}"/subman_"${VERSION}"_linux_*.tar.gz "${GH_PAGES_DIR}/tar/"
+cp -f "${DIST_DIR}"/subman-agent_"${VERSION}"_linux_*.tar.gz "${GH_PAGES_DIR}/tar/"
 (
   cd "${GH_PAGES_DIR}/tar"
-  LC_ALL=C sha256sum subman_"${VERSION}"_linux_*.tar.gz | sort -k2 > "SHA256SUMS-${VERSION}.txt"
+  LC_ALL=C sha256sum subman_"${VERSION}"_linux_*.tar.gz subman-agent_"${VERSION}"_linux_*.tar.gz | sort -k2 > "SHA256SUMS-${VERSION}.txt"
 )
 gpg_sign detach "${GH_PAGES_DIR}/tar/SHA256SUMS-${VERSION}.txt" "${GH_PAGES_DIR}/tar/SHA256SUMS-${VERSION}.txt.asc"
 prune_by_version "${GH_PAGES_DIR}/tar" 'subman_*_linux_*.tar.gz' 's/^subman_(.+)_linux_[^_]+\.tar\.gz$/\1/' 'SHA256SUMS-'
+prune_by_version "${GH_PAGES_DIR}/tar" 'subman-agent_*_linux_*.tar.gz' 's/^subman-agent_(.+)_linux_[^_]+\.tar\.gz$/\1/'
 printf '%s\n' "${VERSION}" > "${GH_PAGES_DIR}/tar/latest.txt"
 
 # 3. Copy .deb packages into per-distro APT pools, prune to KEEP_VERSIONS, rebuild signed metadata
@@ -106,8 +108,10 @@ for suite in trixie noble resolute; do
   pool_dir="${GH_PAGES_DIR}/apt/pool/${suite}/main/s/subman"
   mkdir -p "${pool_dir}"
   cp -f "${DIST_DIR}"/subman_"${VERSION}"-1+"${suffix}"_*.deb "${pool_dir}/"
+  cp -f "${DIST_DIR}"/subman-agent_"${VERSION}"-1+"${suffix}"_*.deb "${pool_dir}/"
 
   prune_by_version "${pool_dir}" 'subman_*_*.deb' 's/^subman_(.+)-1\+[^_]+_[^_]+\.deb$/\1/'
+  prune_by_version "${pool_dir}" 'subman-agent_*_*.deb' 's/^subman-agent_(.+)-1\+[^_]+_[^_]+\.deb$/\1/'
 
   for arch in amd64 arm64; do
     bin_dir="${GH_PAGES_DIR}/apt/dists/${suite}/main/binary-${arch}"
@@ -142,8 +146,10 @@ for rpm_arch in x86_64 aarch64; do
   rpm_dir="${GH_PAGES_DIR}/rpm/fedora/${FEDORA_VER}/${rpm_arch}"
   mkdir -p "${rpm_dir}"
   cp -f "${DIST_DIR}"/subman-"${VERSION}"-1.fc"${FEDORA_VER}"."${rpm_arch}".rpm "${rpm_dir}/"
+  cp -f "${DIST_DIR}"/subman-agent-"${VERSION}"-1.fc"${FEDORA_VER}"."${rpm_arch}".rpm "${rpm_dir}/"
 
-  prune_by_version "${rpm_dir}" "subman-*-1.fc${FEDORA_VER}.${rpm_arch}.rpm" "s/^subman-(.+)-1\.fc${FEDORA_VER}\.${rpm_arch}\.rpm$/\1/"
+  prune_by_version "${rpm_dir}" "subman-[0-9]*-1.fc${FEDORA_VER}.${rpm_arch}.rpm" "s/^subman-([0-9].*)-1\.fc${FEDORA_VER}\.${rpm_arch}\.rpm$/\1/"
+  prune_by_version "${rpm_dir}" "subman-agent-[0-9]*-1.fc${FEDORA_VER}.${rpm_arch}.rpm" "s/^subman-agent-([0-9].*)-1\.fc${FEDORA_VER}\.${rpm_arch}\.rpm$/\1/"
 
   rm -rf "${rpm_dir}/repodata"
   createrepo_c --no-database "${rpm_dir}"
@@ -180,7 +186,7 @@ chmod 0755 "${GH_PAGES_DIR}/install.sh"
 gpg_sign detach "${GH_PAGES_DIR}/install.sh" "${GH_PAGES_DIR}/install.sh.asc"
 
 # 6. Generate dual-theme gh-pages landing page (Light: Quartz & Deep Emerald / Dark: Obsidian & Emerald)
-kept_tars="$(find "${GH_PAGES_DIR}/tar" -maxdepth 1 -type f -name 'subman_*_linux_*.tar.gz' -printf '%f\n' | sort -V)"
+kept_tars="$(find "${GH_PAGES_DIR}/tar" -maxdepth 1 -type f \( -name 'subman_*_linux_*.tar.gz' -o -name 'subman-agent_*_linux_*.tar.gz' \) -printf '%f\n' | sort -V)"
 tar_links=""
 while IFS= read -r fname; do
   [[ -z "${fname}" ]] && continue

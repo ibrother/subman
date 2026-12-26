@@ -5,11 +5,30 @@ import (
 	"time"
 )
 
+const (
+	ServerModeDirect = "direct"
+	ServerModeAgent  = "agent"
+
+	AgentStatePending = "pending"
+	AgentStateActive  = "active"
+	AgentStateRevoked = "revoked"
+
+	DefaultAgentEnrollTTL = 10 * time.Minute
+)
+
 type Server struct {
 	ID                     int64              `json:"id"`
 	Name                   string             `json:"name"`
+	Mode                   string             `json:"mode"`
 	GRPCAddr               string             `json:"grpc_addr"`
 	Enabled                bool               `json:"enabled"`
+	AgentID                string             `json:"agent_id,omitempty"`
+	AgentState             string             `json:"agent_state,omitempty"`
+	EnrollExpiresAt        *time.Time         `json:"enroll_expires_at,omitempty"`
+	AgentVersion           string             `json:"agent_version,omitempty"`
+	AgentConnectedAt       *time.Time         `json:"agent_connected_at,omitempty"`
+	AgentOnline            bool               `json:"agent_online,omitempty"`
+	AgentRTTMs             int64              `json:"agent_rtt_ms,omitempty"`
 	LastSeenAt             *time.Time         `json:"last_seen_at"`
 	LastError              string             `json:"last_error"`
 	MonthlyQuotaBytes      int64              `json:"monthly_quota_bytes"`

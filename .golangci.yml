@@ -100,7 +100,7 @@ linters:
           - errcheck
           - gocritic
       # Hand-written protobuf wire codec decodes varints as uint64 and casts to schema uint32/int64 fields per protobuf spec.
-      - path: internal/xray/wire\.go$
+      - path: internal/xrayapi/wire\.go$
         linters:
           - gosec
         text: "G115"

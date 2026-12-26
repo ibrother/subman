@@ -26,6 +26,10 @@ type Config struct {
 	SubCFAccessAudience    string        `yaml:"sub_cf_access_audience"`
 	SubCFClientID          string        `yaml:"sub_cf_client_id"`
 	SubCFClientSecret      string        `yaml:"sub_cf_client_secret"`
+	AgentCFAccessAudience  string        `yaml:"agent_cf_access_audience"`
+	AgentCFClientID        string        `yaml:"agent_cf_client_id"`
+	AgentCFClientSecret    string        `yaml:"agent_cf_client_secret"`
+	AgentPublicURL         string        `yaml:"agent_public_url"`
 	DevAuthEmail           string        `yaml:"dev_auth_email"`
 	AllowInsecureDevListen bool          `yaml:"allow_insecure_dev_listen"`
 	DefaultXrayGRPCAddr    string        `yaml:"default_xray_grpc_addr"`
@@ -73,6 +77,10 @@ func Load() (Config, error) {
 	applyEnvString(&cfg.SubCFAccessAudience, "SUB_CF_ACCESS_AUDIENCE")
 	applyEnvString(&cfg.SubCFClientID, "SUB_CF_CLIENT_ID")
 	applyEnvString(&cfg.SubCFClientSecret, "SUB_CF_CLIENT_SECRET")
+	applyEnvString(&cfg.AgentCFAccessAudience, "AGENT_CF_ACCESS_AUDIENCE")
+	applyEnvString(&cfg.AgentCFClientID, "AGENT_CF_CLIENT_ID")
+	applyEnvString(&cfg.AgentCFClientSecret, "AGENT_CF_CLIENT_SECRET")
+	applyEnvString(&cfg.AgentPublicURL, "AGENT_PUBLIC_URL")
 	applyEnvString(&cfg.DevAuthEmail, "DEV_AUTH_EMAIL")
 	applyEnvString(&cfg.DefaultXrayGRPCAddr, "DEFAULT_XRAY_GRPC_ADDR")
 	applyEnvString(&cfg.XrayBinPath, "XRAY_BIN_PATH")
@@ -106,7 +114,15 @@ func Load() (Config, error) {
 	}
 
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	cfg.AgentPublicURL = strings.TrimRight(strings.TrimSpace(cfg.AgentPublicURL), "/")
 	cfg.CFAccessTeamDomain = normalizeTeamDomain(cfg.CFAccessTeamDomain)
+	cfg.CFAccessAudience = strings.TrimSpace(cfg.CFAccessAudience)
+	cfg.SubCFAccessAudience = strings.TrimSpace(cfg.SubCFAccessAudience)
+	cfg.SubCFClientID = strings.TrimSpace(cfg.SubCFClientID)
+	cfg.SubCFClientSecret = strings.TrimSpace(cfg.SubCFClientSecret)
+	cfg.AgentCFAccessAudience = strings.TrimSpace(cfg.AgentCFAccessAudience)
+	cfg.AgentCFClientID = strings.TrimSpace(cfg.AgentCFClientID)
+	cfg.AgentCFClientSecret = strings.TrimSpace(cfg.AgentCFClientSecret)
 	cfg.DevAuthEmail = strings.ToLower(strings.TrimSpace(cfg.DevAuthEmail))
 
 	if err := cfg.Validate(); err != nil {
@@ -135,17 +151,49 @@ func (c Config) Validate() error {
 		return errors.New("xray_stats_interval must be >= 5s")
 	}
 
-	hasCF := c.CFAccessTeamDomain != "" && c.CFAccessAudience != ""
-	hasDev := c.DevAuthEmail != ""
+	cfDomain := strings.TrimSpace(c.CFAccessTeamDomain)
+	cfAud := strings.TrimSpace(c.CFAccessAudience)
+	subAud := strings.TrimSpace(c.EffectiveSubCFAudience())
+	subID := strings.TrimSpace(c.SubCFClientID)
+	subSecret := strings.TrimSpace(c.SubCFClientSecret)
+	agentAud := strings.TrimSpace(c.AgentCFAccessAudience)
+	agentID := strings.TrimSpace(c.AgentCFClientID)
+	agentSecret := strings.TrimSpace(c.AgentCFClientSecret)
 
-	if (c.CFAccessTeamDomain != "") != (c.CFAccessAudience != "") {
+	hasCF := cfDomain != "" && cfAud != ""
+	hasDev := strings.TrimSpace(c.DevAuthEmail) != ""
+
+	if (cfDomain != "") != (cfAud != "") {
 		return errors.New("cf_access_team_domain and cf_access_audience must both be set together")
 	}
-	if (c.SubCFClientID != "") != (c.SubCFClientSecret != "") {
+	if (subID != "") != (subSecret != "") {
 		return errors.New("sub_cf_client_id and sub_cf_client_secret must both be set together")
 	}
-	if c.SubCFAccessAudience != "" && !c.SubCFServiceTokenEnabled() {
+	if strings.TrimSpace(c.SubCFAccessAudience) != "" && (subID == "" || subSecret == "") {
 		return errors.New("sub_cf_access_audience requires sub_cf_client_id and sub_cf_client_secret to be configured")
+	}
+	if agentSecret != "" && agentID == "" {
+		return errors.New("agent_cf_client_secret requires agent_cf_client_id to be configured")
+	}
+	if (agentAud != "") != (agentID != "") {
+		return errors.New("agent_cf_access_audience and agent_cf_client_id must both be set together")
+	}
+	if agentAud != "" && cfDomain == "" {
+		return errors.New("agent_cf_access_audience requires cf_access_team_domain to be configured")
+	}
+	if agentAud != "" && cfAud != "" && agentAud == cfAud {
+		return errors.New("agent_cf_access_audience must be a dedicated CF Access Application AUD distinct from cf_access_audience")
+	}
+	if cfDomain != "" && agentAud != "" && agentID != "" && subID != "" && subSecret != "" {
+		if agentAud == subAud {
+			return errors.New("agent_cf_access_audience must be distinct from sub_cf_access_audience")
+		}
+		if strings.EqualFold(agentID, subID) {
+			return errors.New("agent_cf_client_id must be distinct from sub_cf_client_id")
+		}
+	}
+	if c.AgentPublicURL != "" && !strings.HasPrefix(c.AgentPublicURL, "wss://") && !strings.HasPrefix(c.AgentPublicURL, "ws://") {
+		return errors.New("agent_public_url must start with wss:// or ws://")
 	}
 	if !hasCF && !hasDev {
 		return errors.New("authentication not configured: set CF_ACCESS_TEAM_DOMAIN & CF_ACCESS_AUDIENCE (or DEV_AUTH_EMAIL for local dev)")
@@ -170,6 +218,39 @@ func (c Config) DevAuthEnabled() bool {
 
 func (c Config) SubCFServiceTokenEnabled() bool {
 	return c.SubCFClientID != "" && c.SubCFClientSecret != ""
+}
+
+// AgentCFAuthEnabled reports whether /agent/ws requires a dedicated Cloudflare Access
+// Service Token JWT verified against agent_cf_access_audience.
+func (c Config) AgentCFAuthEnabled() bool {
+	return c.CFAccessTeamDomain != "" && c.AgentCFAccessAudience != "" && c.AgentCFClientID != ""
+}
+
+// EffectiveAgentWSURL resolves the WebSocket endpoint URL embedded in pairing bundles.
+func (c Config) EffectiveAgentWSURL(fallbackHost string, isHTTPS bool) string {
+	if c.AgentPublicURL != "" {
+		if strings.HasSuffix(c.AgentPublicURL, "/agent/ws") {
+			return c.AgentPublicURL
+		}
+		return c.AgentPublicURL + "/agent/ws"
+	}
+	if c.BaseURL != "" {
+		switch {
+		case strings.HasPrefix(c.BaseURL, "https://"):
+			return "wss://" + strings.TrimPrefix(c.BaseURL, "https://") + "/agent/ws"
+		case strings.HasPrefix(c.BaseURL, "http://"):
+			return "ws://" + strings.TrimPrefix(c.BaseURL, "http://") + "/agent/ws"
+		}
+	}
+	scheme := "ws"
+	if isHTTPS {
+		scheme = "wss"
+	}
+	host := strings.TrimSpace(fallbackHost)
+	if host == "" {
+		host = c.ListenAddr
+	}
+	return scheme + "://" + host + "/agent/ws"
 }
 
 // EffectiveSubCFAudience returns the CF Access Audience tag used to verify

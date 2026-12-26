@@ -20,6 +20,7 @@ import (
 	"subman/internal/config"
 	"subman/internal/crypto"
 	"subman/internal/db"
+	"subman/internal/pqws"
 	"subman/internal/xray"
 )
 
@@ -31,17 +32,19 @@ type BuildInfo struct {
 }
 
 type Server struct {
-	cfg         config.Config
-	store       *db.Store
-	xrayMgr     *xray.Manager
-	verifier    *auth.Verifier
-	subVerifier *auth.Verifier
-	onlineHub   *onlineHub
-	events      *eventBus
-	subETagKey  []byte
-	webFS       fs.FS
-	build       BuildInfo
-	logger      *slog.Logger
+	cfg           config.Config
+	store         *db.Store
+	xrayMgr       *xray.Manager
+	verifier      *auth.Verifier
+	subVerifier   *auth.Verifier
+	agentVerifier *auth.Verifier
+	agentIdentity *pqws.ServerIdentity
+	onlineHub     *onlineHub
+	events        *eventBus
+	subETagKey    []byte
+	webFS         fs.FS
+	build         BuildInfo
+	logger        *slog.Logger
 }
 
 func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS fs.FS, build BuildInfo, logger *slog.Logger) *Server {
@@ -62,6 +65,7 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 	}
 	var verifier *auth.Verifier
 	var subVerifier *auth.Verifier
+	var agentVerifier *auth.Verifier
 	if !cfg.DevAuthEnabled() {
 		verifier = auth.NewCFAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAudience)
 		if cfg.SubCFServiceTokenEnabled() {
@@ -71,6 +75,23 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 			} else {
 				subVerifier = auth.NewCFAccessVerifier(cfg.CFAccessTeamDomain, subAud)
 			}
+		}
+		if cfg.AgentCFAuthEnabled() {
+			// Dedicated verifier strictly bound to agent_cf_access_audience (never shared with panel AUD).
+			agentVerifier = auth.NewCFAccessVerifier(cfg.CFAccessTeamDomain, cfg.AgentCFAccessAudience)
+		}
+	}
+	var agentIdentity *pqws.ServerIdentity
+	if store != nil {
+		if id, err := store.GetOrCreateAgentServerIdentity(context.Background()); err == nil {
+			agentIdentity = id
+		} else {
+			logger.Warn("load persisted agent PQ server identity failed, generating ephemeral identity", "err", err)
+		}
+	}
+	if agentIdentity == nil {
+		if id, err := pqws.GenerateServerIdentity(); err == nil {
+			agentIdentity = id
 		}
 	}
 	fetchOnline := func(ctx context.Context) xray.OnlineSnapshot {
@@ -93,17 +114,19 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		_, _ = rand.Read(subETagKey)
 	}
 	srv := &Server{
-		cfg:         cfg,
-		store:       store,
-		xrayMgr:     xrayMgr,
-		verifier:    verifier,
-		subVerifier: subVerifier,
-		onlineHub:   newOnlineHub(fetchOnline, onlinePollInterval),
-		events:      events,
-		subETagKey:  subETagKey,
-		webFS:       webFS,
-		build:       build,
-		logger:      logger,
+		cfg:           cfg,
+		store:         store,
+		xrayMgr:       xrayMgr,
+		verifier:      verifier,
+		subVerifier:   subVerifier,
+		agentVerifier: agentVerifier,
+		agentIdentity: agentIdentity,
+		onlineHub:     newOnlineHub(fetchOnline, onlinePollInterval),
+		events:        events,
+		subETagKey:    subETagKey,
+		webFS:         webFS,
+		build:         build,
+		logger:        logger,
 	}
 	if xrayMgr != nil {
 		xrayMgr.SetEventCallbacks(
@@ -205,6 +228,10 @@ func (s *Server) Handler() http.Handler {
 	// Registered method-agnostically so non-GET/HEAD probes receive opaque empty 404 (never 405 + Allow).
 	mux.HandleFunc("/sub/{token}", s.handleSubscription)
 
+	// Remote Agent post-quantum E2EE WebSocket endpoint (dedicated CF Access Service Token + ML-KEM-1024).
+	// Registered method-agnostically so unauthorized probes always receive opaque empty 404.
+	mux.HandleFunc("/agent/ws", s.handleAgentWS)
+
 	// Loopback-only internal hook for systemd ExecStartPost zero-delay replay.
 	// Registered method-agnostically so external/proxied probes never receive 405 + Allow.
 	mux.HandleFunc("/internal/resync", s.handleInternalResync)
@@ -237,6 +264,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/admin/servers/{id}", s.requireAdmin(s.handleAdminUpdateServer))
 	mux.Handle("PUT /api/admin/servers/{id}/quota", s.requireAdmin(s.handleAdminUpdateServerQuota))
 	mux.Handle("POST /api/admin/servers/{id}/quota/calibrate", s.requireAdmin(s.handleAdminCalibrateServerQuota))
+	mux.Handle("POST /api/admin/servers/{id}/agent/reset-pairing", s.requireAdmin(s.handleAdminResetAgentPairing))
+	mux.Handle("POST /api/admin/servers/{id}/agent/revoke", s.requireAdmin(s.handleAdminRevokeAgent))
 	mux.Handle("DELETE /api/admin/servers/{id}", s.requireAdmin(s.handleAdminDeleteServer))
 	mux.Handle("PUT /api/admin/inbounds/{id}", s.requireAdmin(s.handleAdminUpdateInbound))
 	mux.Handle("DELETE /api/admin/inbounds/{id}", s.requireAdmin(s.handleAdminDeleteInbound))
@@ -253,9 +282,10 @@ func (s *Server) Handler() http.Handler {
 
 	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cleanPath := path.Clean("/" + r.URL.Path)
-		// Non-cookie subscription endpoint: bypass CSRF so external cross-origin probes
+		// Non-cookie endpoints: bypass CSRF so external cross-origin probes
 		// receive opaque empty 404 instead of revealing a 403 JSON CSRF error.
-		if strings.HasPrefix(cleanPath, "/sub/") || cleanPath == "/sub" {
+		if strings.HasPrefix(cleanPath, "/sub/") || cleanPath == "/sub" ||
+			strings.HasPrefix(cleanPath, "/agent/") || cleanPath == "/agent" {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -398,8 +428,14 @@ func isProxiedRequest(r *http.Request) bool {
 		"CF-Connecting-IP",
 		"Cf-Ray",
 		"Cf-Access-Jwt-Assertion",
+		"CF-Visitor",
+		"CF-IPCountry",
+		"CDN-Loop",
+		"True-Client-IP",
 		"X-Forwarded-For",
 		"X-Forwarded-Proto",
+		"X-Forwarded-Host",
+		"X-Forwarded-Port",
 		"X-Real-IP",
 		"Forwarded",
 		"Via",
@@ -422,6 +458,7 @@ func (s *Server) spaHandler() http.Handler {
 		cleanPath := path.Clean("/" + r.URL.Path)
 		if strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/api" ||
 			strings.HasPrefix(cleanPath, "/sub/") || cleanPath == "/sub" ||
+			strings.HasPrefix(cleanPath, "/agent/") || cleanPath == "/agent" ||
 			strings.HasPrefix(cleanPath, "/internal/") || cleanPath == "/internal" {
 			w.WriteHeader(http.StatusNotFound)
 			return

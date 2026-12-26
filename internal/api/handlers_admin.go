@@ -161,6 +161,9 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	for i := range servers {
 		servers[i].QuotaStatus = quotaByServer[servers[i].ID]
 	}
+	if s.xrayMgr != nil {
+		s.xrayMgr.PopulateAgentStatuses(servers)
+	}
 
 	payload := map[string]any{
 		"servers":               servers,
@@ -168,6 +171,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"discovery_errors":      discoveryErrs,
 		"server_runtime":        serverRuntime,
 		"xray_latest_release":   latestXray,
+		"agent_cf_auth_enabled": s.cfg.AgentCFAuthEnabled() || s.cfg.DevAuthEnabled(),
 		"nodes":                 nodes,
 		"users":                 users,
 		"global_traffic_totals": globalTotals,
@@ -1024,6 +1028,7 @@ func (s *Server) handleAdminDeleteInbound(w http.ResponseWriter, r *http.Request
 
 type serverRequest struct {
 	Name     string `json:"name"`
+	Mode     string `json:"mode"`
 	GRPCAddr string `json:"grpc_addr"`
 	Enabled  bool   `json:"enabled"`
 }
@@ -1055,7 +1060,47 @@ func (s *Server) handleAdminCreateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.GRPCAddr) == "" {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = db.ServerModeDirect
+	}
+	if mode != db.ServerModeDirect && mode != db.ServerModeAgent {
+		writeError(w, http.StatusBadRequest, "服务器接入模式仅支持 direct 或 agent")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "服务器名称不能为空")
+		return
+	}
+	if mode == db.ServerModeAgent {
+		if !s.cfg.DevAuthEnabled() && !s.cfg.AgentCFAuthEnabled() {
+			writeError(w, http.StatusBadRequest, "请先在服务器配置中设置独立的 agent_cf_access_audience 与 agent_cf_client_id 后再新增远程 Agent")
+			return
+		}
+		if s.agentIdentity == nil {
+			writeError(w, http.StatusInternalServerError, "服务端 Agent 身份密钥未就绪")
+			return
+		}
+		sv, rawToken, err := s.store.CreateAgentServer(r.Context(), req.Name, req.Enabled, db.DefaultAgentEnrollTTL)
+		if err != nil {
+			if errors.Is(err, db.ErrDuplicate) {
+				writeError(w, http.StatusConflict, "服务器名称已存在")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "创建远程 Agent 服务器失败")
+			return
+		}
+		resp, err := s.buildAgentPairingResponse(r, sv, rawToken)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "生成 Agent 配对信息失败")
+			return
+		}
+		_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_create", sv.Name, fmt.Sprintf("mode=agent agent_id=%s enabled=%v", sv.AgentID, sv.Enabled))
+		s.events.publishAdmin("server_create", sv.Name)
+		writeJSON(w, http.StatusCreated, resp)
+		return
+	}
+	if strings.TrimSpace(req.GRPCAddr) == "" {
 		writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
 		return
 	}
@@ -1097,12 +1142,8 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.GRPCAddr) == "" {
-		writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
-		return
-	}
-	if err := validateGRPCAddr(req.GRPCAddr); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "服务器名称不能为空")
 		return
 	}
 	existing, err := s.store.GetServer(r.Context(), svID)
@@ -1114,9 +1155,19 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "查询服务器失败")
 		return
 	}
-	if !s.cfg.IsSeedAdmin(actor.Email) && strings.TrimSpace(req.GRPCAddr) != existing.GRPCAddr {
-		writeError(w, http.StatusForbidden, "仅种子超管可修改服务器 gRPC 地址")
-		return
+	if existing.Mode != db.ServerModeAgent {
+		if strings.TrimSpace(req.GRPCAddr) == "" {
+			writeError(w, http.StatusBadRequest, "服务器名称与 gRPC 地址不能为空")
+			return
+		}
+		if err := validateGRPCAddr(req.GRPCAddr); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !s.cfg.IsSeedAdmin(actor.Email) && strings.TrimSpace(req.GRPCAddr) != existing.GRPCAddr {
+			writeError(w, http.StatusForbidden, "仅种子超管可修改服务器 gRPC 地址")
+			return
+		}
 	}
 
 	sv, err := s.store.UpdateServer(r.Context(), svID, req.Name, req.GRPCAddr, req.Enabled, s.coAdminProtectFn(actor))
@@ -1137,7 +1188,7 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if s.xrayMgr != nil {
-		if existing.GRPCAddr != sv.GRPCAddr || !sv.Enabled {
+		if (existing.Mode != db.ServerModeAgent && existing.GRPCAddr != sv.GRPCAddr) || !sv.Enabled {
 			s.xrayMgr.ForgetServer(existing.ID, existing.GRPCAddr)
 		}
 		if existing.Enabled != sv.Enabled {
@@ -1152,7 +1203,7 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("grpc=%s enabled=%v", sv.GRPCAddr, sv.Enabled))
+	_ = s.store.AddAuditLog(r.Context(), &actor.ID, "server_update", sv.Name, fmt.Sprintf("mode=%s grpc=%s enabled=%v", sv.Mode, sv.GRPCAddr, sv.Enabled))
 	if existing.Enabled != sv.Enabled {
 		s.events.publishAdminAndAllUsers("server_update", sv.Name)
 	} else {
@@ -1160,6 +1211,9 @@ func (s *Server) handleAdminUpdateServer(w http.ResponseWriter, r *http.Request)
 	}
 	svList := []db.Server{sv}
 	_ = s.store.PopulateServerQuotaStatuses(r.Context(), svList, time.Now())
+	if s.xrayMgr != nil {
+		s.xrayMgr.PopulateAgentStatuses(svList)
+	}
 	writeJSON(w, http.StatusOK, svList[0])
 }
 
@@ -1222,7 +1276,11 @@ func (s *Server) handleAdminUpdateServerQuota(w http.ResponseWriter, r *http.Req
 	} else {
 		s.events.publishAdmin("server_quota_update", sv.Name)
 	}
-	writeJSON(w, http.StatusOK, sv)
+	svList := []db.Server{sv}
+	if s.xrayMgr != nil {
+		s.xrayMgr.PopulateAgentStatuses(svList)
+	}
+	writeJSON(w, http.StatusOK, svList[0])
 }
 
 func (s *Server) handleAdminCalibrateServerQuota(w http.ResponseWriter, r *http.Request) {
@@ -1298,7 +1356,11 @@ func (s *Server) handleAdminCalibrateServerQuota(w http.ResponseWriter, r *http.
 	} else {
 		s.events.publishAdmin("server_quota_calibrate", sv.Name)
 	}
-	writeJSON(w, http.StatusOK, sv)
+	svList := []db.Server{sv}
+	if s.xrayMgr != nil {
+		s.xrayMgr.PopulateAgentStatuses(svList)
+	}
+	writeJSON(w, http.StatusOK, svList[0])
 }
 
 func (s *Server) handleAdminDeleteServer(w http.ResponseWriter, r *http.Request) {

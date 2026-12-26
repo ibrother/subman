@@ -18,7 +18,8 @@ func serverSelectColumns(alias string) string {
 	if alias != "" {
 		p = alias + "."
 	}
-	return p + `id, ` + p + `name, ` + p + `grpc_addr, ` + p + `enabled, ` +
+	return p + `id, ` + p + `name, ` + p + `mode, ` + p + `grpc_addr, ` + p + `enabled, ` +
+		p + `agent_id, ` + p + `agent_state, ` + p + `enroll_expires_at, ` + p + `agent_version, ` + p + `agent_connected_at, ` +
 		p + `last_seen_at, ` + p + `last_error, ` +
 		p + `monthly_quota_bytes, ` + p + `traffic_multiplier, ` + p + `reset_cycle_type, ` +
 		p + `reset_day, ` + p + `reset_anchor_date, ` + p + `reset_timezone, ` +
@@ -29,10 +30,11 @@ func serverSelectColumns(alias string) string {
 func scanServer(sc rowScanner) (Server, error) {
 	var sv Server
 	var enabled int
-	var lastSeen, calibratedAt sql.NullString
+	var enrollExp, agentConnAt, lastSeen, calibratedAt sql.NullString
 	var createdAt, updatedAt string
 	if err := sc.Scan(
-		&sv.ID, &sv.Name, &sv.GRPCAddr, &enabled,
+		&sv.ID, &sv.Name, &sv.Mode, &sv.GRPCAddr, &enabled,
+		&sv.AgentID, &sv.AgentState, &enrollExp, &sv.AgentVersion, &agentConnAt,
 		&lastSeen, &sv.LastError,
 		&sv.MonthlyQuotaBytes, &sv.TrafficMultiplier, &sv.ResetCycleType,
 		&sv.ResetDay, &sv.ResetAnchorDate, &sv.ResetTimezone,
@@ -41,7 +43,12 @@ func scanServer(sc rowScanner) (Server, error) {
 	); err != nil {
 		return Server{}, err
 	}
+	if sv.Mode == "" {
+		sv.Mode = ServerModeDirect
+	}
 	sv.Enabled = enabled != 0
+	sv.EnrollExpiresAt = parseTimePtr(enrollExp)
+	sv.AgentConnectedAt = parseTimePtr(agentConnAt)
 	sv.LastSeenAt = parseTimePtr(lastSeen)
 	sv.CalibratedAt = parseTimePtr(calibratedAt)
 	sv.CreatedAt = parseTime(createdAt)
@@ -126,16 +133,20 @@ func (s *Store) UpdateServer(ctx context.Context, id int64, name, grpcAddr strin
 	defer func() { _ = tx.Rollback() }()
 
 	var (
+		curMode       string
 		curGRPCAddr   string
 		curEnabledInt int
 	)
-	if err := tx.QueryRowContext(ctx, `SELECT grpc_addr, enabled FROM servers WHERE id = ?`, id).Scan(&curGRPCAddr, &curEnabledInt); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT mode, grpc_addr, enabled FROM servers WHERE id = ?`, id).Scan(&curMode, &curGRPCAddr, &curEnabledInt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Server{}, ErrNotFound
 		}
 		return Server{}, err
 	}
-	if isProtected != nil && curGRPCAddr != trimmedGRPC {
+	if curMode == ServerModeAgent {
+		// Agent servers do not use direct gRPC dialing; keep grpc_addr unchanged.
+		trimmedGRPC = curGRPCAddr
+	} else if isProtected != nil && curGRPCAddr != trimmedGRPC {
 		return Server{}, ErrProtectedTarget
 	}
 	curEnabled := curEnabledInt != 0

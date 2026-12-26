@@ -121,9 +121,13 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" \
             go build -trimpath -buildvcs=false -mod=readonly -ldflags="${LDFLAGS}" \
             -o "dist/bin/linux_${{ matrix.goarch }}/subman" ./cmd/subman
+          CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" \
+            go build -trimpath -buildvcs=false -mod=readonly -ldflags="${LDFLAGS}" \
+            -o "dist/bin/linux_${{ matrix.goarch }}/subman-agent" ./cmd/subman-agent
 
           if [[ "${{ matrix.goarch }}" == "amd64" ]]; then
             "dist/bin/linux_amd64/subman" --version
+            "dist/bin/linux_amd64/subman-agent" --version
           fi
 
       - name: Package tarball, .deb (deb13/ubuntu24.04/ubuntu26.04), and signed .rpm (fc45)
@@ -135,12 +139,13 @@ jobs:
           GOARCH="${{ matrix.goarch }}"
           RPM_ARCH="${{ matrix.rpm_arch }}"
           BIN_PATH="dist/bin/linux_${GOARCH}/subman"
+          AGENT_BIN_PATH="dist/bin/linux_${GOARCH}/subman-agent"
           mkdir -p dist/out
 
           KEY_FILE="${RUNNER_TEMP}/gpg-private.asc"
           ( umask 077 && printf '%s\n' "${GPG_PRIVATE_KEY}" > "${KEY_FILE}" )
 
-          # 1. Reproducible tarball (fixed mtime, sorted entries, numeric root owner, no gzip header mtime)
+          # 1. Reproducible tarballs (subman + subman-agent)
           stage="${RUNNER_TEMP}/tar_${GOARCH}"
           mkdir -p "${stage}"
           install -m 0755 "${BIN_PATH}" "${stage}/subman"
@@ -153,17 +158,33 @@ jobs:
           tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
             -C "${stage}" -cf - . | gzip -n -9 > "dist/out/subman_${VERSION}_linux_${GOARCH}.tar.gz"
 
+          agent_stage="${RUNNER_TEMP}/tar_agent_${GOARCH}"
+          mkdir -p "${agent_stage}"
+          install -m 0755 "${AGENT_BIN_PATH}" "${agent_stage}/subman-agent"
+          install -m 0644 deploy/systemd/subman-agent.service "${agent_stage}/subman-agent.service"
+          install -m 0644 deploy/systemd/xray-agent-resync-dropin.conf "${agent_stage}/xray-agent-resync-dropin.conf"
+          install -m 0644 LICENSE "${agent_stage}/LICENSE"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -C "${agent_stage}" -cf - . | gzip -n -9 > "dist/out/subman-agent_${VERSION}_linux_${GOARCH}.tar.gz"
+
           # Normalize input file mtimes to SOURCE_DATE_EPOCH so .deb (and .rpm payload) builds are bit-for-bit reproducible
           touch -d "@${SOURCE_DATE_EPOCH}" \
             "${BIN_PATH}" \
+            "${AGENT_BIN_PATH}" \
             deploy/config.example.yaml \
             deploy/systemd/subman.service \
+            deploy/systemd/subman-agent.service \
             deploy/systemd/xray-resync-hook.sh \
             deploy/systemd/xray-resync-dropin.conf \
+            deploy/systemd/xray-agent-resync-dropin.conf \
             packaging/scripts/preinstall.sh \
             packaging/scripts/postinstall.sh \
             packaging/scripts/preremove.sh \
-            packaging/scripts/postremove.sh
+            packaging/scripts/postremove.sh \
+            packaging/scripts/agent-preinstall.sh \
+            packaging/scripts/agent-postinstall.sh \
+            packaging/scripts/agent-preremove.sh \
+            packaging/scripts/agent-postremove.sh
 
           # 2. Debian 13 / Ubuntu 24.04 / Ubuntu 26.04 reproducible .deb packages (in parallel)
           pids=()
@@ -177,9 +198,18 @@ jobs:
                 --target "dist/out/subman_${VERSION}-1+${distro}_${GOARCH}.deb"
             ) &
             pids+=($!)
+            (
+              cfg="${RUNNER_TEMP}/nfpm_agent_${distro}_${GOARCH}.yaml"
+              NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1+${distro}" AGENT_BIN_PATH="${AGENT_BIN_PATH}" BUILD_DATE="${BUILD_DATE}" GPG_KEY_FILE="${KEY_FILE}" \
+                envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $AGENT_BIN_PATH $BUILD_DATE $GPG_KEY_FILE' \
+                < packaging/nfpm-agent.yaml.tmpl > "${cfg}"
+              nfpm package --config "${cfg}" --packager deb \
+                --target "dist/out/subman-agent_${VERSION}-1+${distro}_${GOARCH}.deb"
+            ) &
+            pids+=($!)
           done
 
-          # 3. Fedora 45 signed .rpm package (in parallel with .deb builds)
+          # 3. Fedora 45 signed .rpm packages (in parallel with .deb builds)
           (
             cfg="${RUNNER_TEMP}/nfpm_fc${FEDORA_VER}_${GOARCH}.yaml"
             NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1.fc${FEDORA_VER}" BIN_PATH="${BIN_PATH}" BUILD_DATE="${BUILD_DATE}" GPG_KEY_FILE="${KEY_FILE}" \
@@ -187,6 +217,15 @@ jobs:
               < packaging/nfpm.yaml.tmpl > "${cfg}"
             nfpm package --config "${cfg}" --packager rpm \
               --target "dist/out/subman-${VERSION}-1.fc${FEDORA_VER}.${RPM_ARCH}.rpm"
+          ) &
+          pids+=($!)
+          (
+            cfg="${RUNNER_TEMP}/nfpm_agent_fc${FEDORA_VER}_${GOARCH}.yaml"
+            NFPM_ARCH="${GOARCH}" VERSION="${VERSION}" PKG_RELEASE="1.fc${FEDORA_VER}" AGENT_BIN_PATH="${AGENT_BIN_PATH}" BUILD_DATE="${BUILD_DATE}" GPG_KEY_FILE="${KEY_FILE}" \
+              envsubst '$NFPM_ARCH $VERSION $PKG_RELEASE $AGENT_BIN_PATH $BUILD_DATE $GPG_KEY_FILE' \
+              < packaging/nfpm-agent.yaml.tmpl > "${cfg}"
+            nfpm package --config "${cfg}" --packager rpm \
+              --target "dist/out/subman-agent-${VERSION}-1.fc${FEDORA_VER}.${RPM_ARCH}.rpm"
           ) &
           pids+=($!)
 

@@ -24,8 +24,16 @@ export interface ServerQuotaStatus {
 export interface ServerInfo {
   id: number
   name: string
+  mode: 'direct' | 'agent'
   grpc_addr: string
   enabled: boolean
+  agent_id?: string
+  agent_state?: 'pending' | 'active' | 'revoked' | ''
+  enroll_expires_at?: string | null
+  agent_version?: string
+  agent_connected_at?: string | null
+  agent_online?: boolean
+  agent_rtt_ms?: number
   last_seen_at: string | null
   last_error: string
   monthly_quota_bytes: number
@@ -38,6 +46,14 @@ export interface ServerInfo {
   quota_status?: ServerQuotaStatus | null
   created_at: string
   updated_at: string
+}
+
+export interface AgentPairingResponse {
+  server: ServerInfo
+  pairing_bundle: string
+  server_pub_pin: string
+  enroll_expires_at?: string | null
+  cf_token_included: boolean
 }
 
 export interface AdminNode {
@@ -165,6 +181,7 @@ export interface AdminOverviewResponse {
   discovery_errors?: string[]
   server_runtime: Record<string, ServerRuntimeInfo>
   xray_latest_release: LatestReleaseInfo
+  agent_cf_auth_enabled?: boolean
   nodes: AdminNode[]
   users: UserAdminView[]
   global_traffic_totals: TrafficTotals
@@ -316,10 +333,23 @@ export const adminApi = {
     request<{ deleted: boolean }>(`/api/admin/inbounds/${id}`, {
       method: 'DELETE',
     }),
-  createServer: (payload: { name: string; grpc_addr: string; enabled: boolean }) =>
+  createServer: (payload: { name: string; mode?: 'direct'; grpc_addr: string; enabled: boolean }) =>
     request<ServerInfo>('/api/admin/servers', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  createAgentServer: (payload: { name: string; enabled: boolean }) =>
+    request<AgentPairingResponse>('/api/admin/servers', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, mode: 'agent' }),
+    }),
+  resetAgentPairing: (id: number) =>
+    request<AgentPairingResponse>(`/api/admin/servers/${id}/agent/reset-pairing`, {
+      method: 'POST',
+    }),
+  revokeAgent: (id: number) =>
+    request<{ server: ServerInfo }>(`/api/admin/servers/${id}/agent/revoke`, {
+      method: 'POST',
     }),
   updateServer: (id: number, payload: { name: string; grpc_addr: string; enabled: boolean }) =>
     request<ServerInfo>(`/api/admin/servers/${id}`, {

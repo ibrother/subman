@@ -1,4 +1,4 @@
-package xray
+package xrayapi
 
 import (
 	"fmt"
@@ -25,29 +25,30 @@ const (
 	MethodGetUsersStats        = "/xray.app.stats.command.StatsService/GetUsersStats"
 )
 
-// rawMessage carries pre-encoded protobuf wire bytes for the standard "proto" gRPC content subtype.
-type rawMessage struct {
-	data []byte
+// RawMessage carries pre-encoded protobuf wire bytes for the standard "proto" gRPC content subtype.
+type RawMessage struct {
+	Data []byte
 }
 
-type rawProtoCodec struct{}
+// RawProtoCodec is a gRPC codec for RawMessage.
+type RawProtoCodec struct{}
 
-func (rawProtoCodec) Name() string { return "proto" }
+func (RawProtoCodec) Name() string { return "proto" }
 
-func (rawProtoCodec) Marshal(v any) ([]byte, error) {
-	m, ok := v.(*rawMessage)
+func (RawProtoCodec) Marshal(v any) ([]byte, error) {
+	m, ok := v.(*RawMessage)
 	if !ok {
 		return nil, fmt.Errorf("xray rawProtoCodec: unexpected type %T", v)
 	}
-	return m.data, nil
+	return m.Data, nil
 }
 
-func (rawProtoCodec) Unmarshal(data []byte, v any) error {
-	m, ok := v.(*rawMessage)
+func (RawProtoCodec) Unmarshal(data []byte, v any) error {
+	m, ok := v.(*RawMessage)
 	if !ok {
 		return fmt.Errorf("xray rawProtoCodec: unexpected type %T", v)
 	}
-	m.data = append(m.data[:0], data...)
+	m.Data = append(m.Data[:0], data...)
 	return nil
 }
 
@@ -82,6 +83,41 @@ type UserOnlineIPEntry struct {
 type UserOnlineStat struct {
 	Email string
 	IPs   []UserOnlineIPEntry
+}
+
+// AppendStringField encodes a protobuf string field.
+func AppendStringField(b []byte, num protowire.Number, s string) []byte {
+	return appendStringField(b, num, s)
+}
+
+// AppendBytesField encodes a protobuf bytes field.
+func AppendBytesField(b []byte, num protowire.Number, v []byte) []byte {
+	return appendBytesField(b, num, v)
+}
+
+// AppendVarintField encodes a protobuf varint field.
+func AppendVarintField(b []byte, num protowire.Number, v uint64) []byte {
+	return appendVarintField(b, num, v)
+}
+
+// EncodeTypedMessage encodes an Xray TypedMessage.
+func EncodeTypedMessage(typeName string, value []byte) []byte {
+	return encodeTypedMessage(typeName, value)
+}
+
+// DecodeTypedMessage decodes an Xray TypedMessage.
+func DecodeTypedMessage(b []byte) (typeName string, value []byte, err error) {
+	return decodeTypedMessage(b)
+}
+
+// EncodeUser encodes an Xray protocol.User protobuf message.
+func EncodeUser(level uint32, email, protocol, uuid, flow string) ([]byte, error) {
+	return encodeUser(level, email, protocol, uuid, flow)
+}
+
+// DecodeUser decodes an Xray protocol.User protobuf message.
+func DecodeUser(b []byte) (InboundUser, error) {
+	return decodeUser(b)
 }
 
 func appendStringField(b []byte, num protowire.Number, s string) []byte {

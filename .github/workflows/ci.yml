@@ -47,11 +47,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Run go vet and unit tests
+      - name: Run go vet, tests, and dual-binary build check
         run: |
           mkdir -p web/dist && : > web/dist/.keep
           go vet ./...
-          go test -race -v ./internal/...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -o /dev/null ./cmd/subman
+          CGO_ENABLED=0 go build -o /dev/null ./cmd/subman-agent
 
   lint:
     name: Go Lint (golangci-lint)

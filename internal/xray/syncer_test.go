@@ -88,21 +88,21 @@ func (f *fakeXrayServer) handleUnknown(_ any, stream grpc.ServerStream) error {
 
 	switch method {
 	case MethodAlterInbound:
-		return f.handleAlterInbound(stream, req.data)
+		return f.handleAlterInbound(stream, req.Data)
 	case MethodGetInboundUsers:
-		return f.handleGetInboundUsers(stream, req.data)
+		return f.handleGetInboundUsers(stream, req.Data)
 	case MethodListInbounds:
 		return f.handleListInbounds(stream)
 	case MethodQueryStats:
-		return f.handleQueryStats(stream, req.data)
+		return f.handleQueryStats(stream, req.Data)
 	case MethodGetStatsOnline:
-		return f.handleGetStatsOnline(stream, req.data)
+		return f.handleGetStatsOnline(stream, req.Data)
 	case MethodGetStatsOnlineIPList:
-		return f.handleGetStatsOnlineIPList(stream, req.data)
+		return f.handleGetStatsOnlineIPList(stream, req.Data)
 	case MethodGetAllOnlineUsers:
 		return f.handleGetAllOnlineUsers(stream)
 	case MethodGetUsersStats:
-		return f.handleGetUsersStats(stream, req.data)
+		return f.handleGetUsersStats(stream, req.Data)
 	default:
 		return status.Errorf(codes.Unimplemented, "unknown method %s", method)
 	}
@@ -139,7 +139,7 @@ func (f *fakeXrayServer) handleGetStatsOnline(stream grpc.ServerStream, data []b
 	st = appendVarintField(st, 2, uint64(len(ips)))
 	var resp []byte
 	resp = appendBytesField(resp, 1, st)
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleGetStatsOnlineIPList(stream grpc.ServerStream, data []byte) error {
@@ -162,7 +162,7 @@ func (f *fakeXrayServer) handleGetStatsOnlineIPList(stream grpc.ServerStream, da
 		entry = appendVarintField(entry, 2, uint64(ts))
 		resp = appendBytesField(resp, 2, entry)
 	}
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleGetAllOnlineUsers(stream grpc.ServerStream) error {
@@ -178,7 +178,7 @@ func (f *fakeXrayServer) handleGetAllOnlineUsers(stream grpc.ServerStream) error
 			resp = appendStringField(resp, 1, name)
 		}
 	}
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleGetUsersStats(stream grpc.ServerStream, _ []byte) error {
@@ -206,7 +206,7 @@ func (f *fakeXrayServer) handleGetUsersStats(stream grpc.ServerStream, _ []byte)
 		}
 		resp = appendBytesField(resp, 1, u)
 	}
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleAlterInbound(stream grpc.ServerStream, data []byte) error {
@@ -292,7 +292,7 @@ func (f *fakeXrayServer) handleGetInboundUsers(stream grpc.ServerStream, data []
 		ub, _ := encodeUser(u.Level, u.Email, "vless", u.UUID, u.Flow)
 		resp = appendBytesField(resp, 1, ub)
 	}
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleListInbounds(stream grpc.ServerStream) error {
@@ -311,7 +311,7 @@ func (f *fakeXrayServer) handleListInbounds(stream grpc.ServerStream) error {
 		cfg = appendBytesField(cfg, 3, encodeTypedMessage(item.cfgType, nil))
 		resp = appendBytesField(resp, 1, cfg)
 	}
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleQueryStats(stream grpc.ServerStream, data []byte) error {
@@ -341,7 +341,7 @@ func (f *fakeXrayServer) handleQueryStats(stream grpc.ServerStream, data []byte)
 			f.stats[name] = 0
 		}
 	}
-	return stream.SendMsg(&rawMessage{data: resp})
+	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func TestSyncerEndToEndGRPC(t *testing.T) {
@@ -875,13 +875,13 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		_ = mgr.SyncAll(ctx)
-		if gc.conn.GetState() == connectivity.TransientFailure {
+		if gc.ConnectivityState() == connectivity.TransientFailure {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if gc.conn.GetState() != connectivity.TransientFailure {
-		t.Fatalf("expected client to enter TransientFailure, got %v", gc.conn.GetState())
+	if gc.ConnectivityState() != connectivity.TransientFailure {
+		t.Fatalf("expected client to enter TransientFailure, got %v", gc.ConnectivityState())
 	}
 
 	// 3. Restart a clean fake Xray on the exact same address.
@@ -903,10 +903,7 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 		expiresAt: time.Now().Add(time.Minute),
 	}
 	mgr.stateMu.Unlock()
-	mgr.versions.mu.Lock()
-	mgr.versions.localVer = "v26.11.9"
-	mgr.versions.localVerAt = time.Now()
-	mgr.versions.mu.Unlock()
+	mgr.versions.SetCachedLocalVersionForTest("v26.11.9", time.Now())
 
 	// 4. ResetConnections must wake the sleeping subchannel immediately and invalidate caches so SyncAll replays alice.
 	start := time.Now()
@@ -917,10 +914,7 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 	if runtimeStillCached {
 		t.Fatalf("expected ResetConnections to invalidate runtimeState cache")
 	}
-	mgr.versions.mu.Lock()
-	verStillCached := !mgr.versions.localVerAt.IsZero()
-	mgr.versions.mu.Unlock()
-	if verStillCached {
+	if mgr.versions.HasCachedLocalVersion() {
 		t.Fatalf("expected ResetConnections to invalidate local version cache")
 	}
 	rep2 := mgr.SyncAll(ctx)

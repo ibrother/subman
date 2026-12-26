@@ -1,0 +1,56 @@
+name: "subman-agent"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${VERSION}"
+release: "${PKG_RELEASE}"
+section: "net"
+priority: "optional"
+maintainer: "subman maintainers <noreply@github.com>"
+description: |
+  Lightweight post-quantum encrypted remote Xray-core agent for subman.
+  Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+  with zero SQLite or user database persisted on edge VPS disks.
+homepage: "https://github.com/ibrother/subman"
+license: "MIT"
+mtime: "${BUILD_DATE}"
+
+contents:
+  - src: "${AGENT_BIN_PATH}"
+    dst: "/usr/bin/subman-agent"
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+
+  - src: "deploy/systemd/subman-agent.service"
+    dst: "/usr/lib/systemd/system/subman-agent.service"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: "deploy/systemd/xray-agent-resync-dropin.conf"
+    dst: "/usr/share/subman-agent/xray-agent-resync-dropin.conf"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - dst: "/var/lib/subman-agent"
+    type: "dir"
+    file_info:
+      mode: 0700
+      owner: subman-agent
+      group: subman-agent
+
+scripts:
+  preinstall: "packaging/scripts/agent-preinstall.sh"
+  postinstall: "packaging/scripts/agent-postinstall.sh"
+  preremove: "packaging/scripts/agent-preremove.sh"
+  postremove: "packaging/scripts/agent-postremove.sh"
+
+rpm:
+  group: "Applications/Internet"
+  compression: "zstd"
+  signature:
+    key_file: "${GPG_KEY_FILE}"

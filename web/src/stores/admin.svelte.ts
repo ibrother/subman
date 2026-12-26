@@ -28,6 +28,11 @@ const ADMIN_ONLY_REFRESH_REASONS = new Set([
   'server_create',
   'xray_sync',
   'xray_resync',
+  'agent_enroll',
+  'agent_online',
+  'agent_offline',
+  'agent_reset_pairing',
+  'agent_revoke',
 ])
 
 const USER_SCOPED_REFRESH_REASONS = new Set([

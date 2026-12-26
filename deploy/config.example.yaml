@@ -18,6 +18,14 @@ cf_access_audience: "your-cf-access-application-aud-tag"
 # sub_cf_client_secret: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 # sub_cf_access_audience: "your-sub-application-aud-tag"  # 若与面板复用同一个 Application 则可留空
 
+# 可选（多机远程 Agent 模式）：独立的 Cloudflare Access Application（Action = Service Auth）保护 /agent/ws
+# 安全红线：agent_cf_access_audience 必须与面板 cf_access_audience 不同，确保 Service Token 永不能访问人类面板，
+# 人类浏览器 Cookie 也永不能接入 /agent/ws；所有 Agent 共用此边缘门禁，内层由独立 256-bit PSK + ML-KEM-1024 认证：
+# agent_cf_access_audience: "your-agent-application-aud-tag"
+# agent_cf_client_id: "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.access"
+# agent_cf_client_secret: "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"  # 可选：填写后自动内嵌到一次性配对码中
+# agent_public_url: "wss://panel.example.com/agent/ws"  # 可选：留空则自动基于 base_url 推导 wss://<host>/agent/ws
+
 # 本机 Xray-core gRPC API 地址（首次启动初始化默认 local 服务器）
 default_xray_grpc_addr: "127.0.0.1:10085"
 

@@ -1,0 +1,24 @@
+[Unit]
+Description=subman-agent (Post-Quantum E2EE Xray-core Remote Agent)
+After=network-online.target xray.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=subman-agent
+Group=subman-agent
+WorkingDirectory=/var/lib/subman-agent
+ExecStart=/usr/bin/subman-agent run --identity /var/lib/subman-agent/identity.json
+Restart=always
+RestartSec=3
+
+# Least-privilege hardening: zero root, zero disk writes at runtime (enroll runs outside systemd).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

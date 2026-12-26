@@ -1,16 +1,22 @@
 <script lang="ts">
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle'
+  import Check from '@lucide/svelte/icons/check'
+  import Copy from '@lucide/svelte/icons/copy'
   import Edit3 from '@lucide/svelte/icons/edit-3'
   import ExternalLink from '@lucide/svelte/icons/external-link'
   import Gauge from '@lucide/svelte/icons/gauge'
+  import KeyRound from '@lucide/svelte/icons/key-round'
   import Plus from '@lucide/svelte/icons/plus'
+  import ShieldOff from '@lucide/svelte/icons/shield-off'
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
   import Trash2 from '@lucide/svelte/icons/trash-2'
+  import X from '@lucide/svelte/icons/x'
   import { on } from 'svelte/events'
   import { SvelteSet } from 'svelte/reactivity'
   import {
     adminApi,
     type AdminOverviewResponse,
+    type AgentPairingResponse,
     type ServerInbound,
     type ServerInfo,
     type UserAdminView,
@@ -73,9 +79,16 @@
   let showServerForm = $state(false)
   let serverForm = $state({
     name: '',
+    mode: 'direct' as 'direct' | 'agent',
     grpc_addr: '127.0.0.1:10085',
     enabled: false,
   })
+
+  // One-time Agent Pairing Bundle panel (seed admin only, cleared once enrolled or dismissed)
+  let activePairing = $state<AgentPairingResponse | null>(null)
+  let copiedPairingField = $state<string | null>(null)
+  let copiedPairingTimer: number | null = null
+  let pairingNowMs = $state(Date.now())
 
   const editingServerLive = $derived(
     editingServer ? (data.servers.find((s) => s.id === editingServer!.id) ?? null) : null,
@@ -121,11 +134,77 @@
     calibrateServerId = calibrateServerId === sv.id ? null : sv.id
   }
 
+  $effect(() => {
+    if (!activePairing) return
+    const timer = window.setInterval(() => {
+      pairingNowMs = Date.now()
+    }, 1000)
+    return () => window.clearInterval(timer)
+  })
+
+  $effect(() => {
+    if (!activePairing) return
+    const live = data.servers.find((s) => s.id === activePairing!.server.id)
+    const superseded =
+      live?.agent_state === 'pending' &&
+      Boolean(activePairing.enroll_expires_at) &&
+      live.enroll_expires_at !== activePairing.enroll_expires_at
+    if (!live || live.agent_state === 'active' || live.agent_state === 'revoked' || superseded) {
+      if (live?.agent_state === 'active') {
+        toastStore.show(`远程 Agent「${live.name}」已完成抗量子配对`, 'ok')
+      } else if (live?.agent_state === 'revoked') {
+        toastStore.show(`远程 Agent「${live.name}」的凭证已被吊销，当前配对码已失效`, 'warn')
+      } else if (superseded && live) {
+        toastStore.show(`远程 Agent「${live.name}」的配对码已在其他会话重置，当前配对码已失效`, 'warn')
+      }
+      activePairing = null
+    }
+  })
+
+  const pairingRemainingSec = $derived.by(() => {
+    if (!activePairing?.enroll_expires_at) return null
+    const exp = Date.parse(activePairing.enroll_expires_at)
+    if (!Number.isFinite(exp)) return null
+    return Math.max(0, Math.floor((exp - pairingNowMs) / 1000))
+  })
+
+  $effect(() => {
+    void activePairing
+    copiedPairingField = null
+    if (copiedPairingTimer !== null) {
+      window.clearTimeout(copiedPairingTimer)
+      copiedPairingTimer = null
+    }
+    return () => {
+      if (copiedPairingTimer !== null) {
+        window.clearTimeout(copiedPairingTimer)
+        copiedPairingTimer = null
+      }
+    }
+  })
+
+  async function copyPairingText(text: string, field: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      copiedPairingField = field
+      if (copiedPairingTimer !== null) {
+        window.clearTimeout(copiedPairingTimer)
+      }
+      copiedPairingTimer = window.setTimeout(() => {
+        copiedPairingTimer = null
+        if (copiedPairingField === field) copiedPairingField = null
+      }, 1800)
+    } catch {
+      toastStore.show('复制失败，请手动选中复制', 'warn')
+    }
+  }
+
   function openCreateServer() {
     if (!isSeedAdmin) return
     editingServer = null
     serverForm = {
       name: '',
+      mode: 'direct',
       grpc_addr: '127.0.0.1:10085',
       enabled: false,
     }
@@ -136,6 +215,7 @@
     editingServer = sv
     serverForm = {
       name: sv.name,
+      mode: sv.mode === 'agent' ? 'agent' : 'direct',
       grpc_addr: sv.grpc_addr,
       enabled: sv.enabled,
     }
@@ -167,19 +247,45 @@
     if (savingServer) return
     savingServer = true
     try {
-      const payload = {
-        name: serverForm.name,
-        grpc_addr: !isSeedAdmin && editingServerLive ? editingServerLive.grpc_addr : serverForm.grpc_addr,
-        enabled: editingServerProtected && editingServerLive ? editingServerLive.enabled : serverForm.enabled,
-      }
       if (editingServer) {
+        const payload = {
+          name: serverForm.name,
+          grpc_addr:
+            editingServer.mode === 'agent'
+              ? editingServer.grpc_addr
+              : !isSeedAdmin && editingServerLive
+                ? editingServerLive.grpc_addr
+                : serverForm.grpc_addr,
+          enabled:
+            editingServerProtected && editingServerLive
+              ? editingServerLive.enabled
+              : serverForm.enabled,
+        }
         const updated = await adminApi.updateServer(editingServer.id, payload)
         adminStore.upsertServer(updated)
         toastStore.show(
           payload.enabled ? 'Xray 节点已更新并触发探测同步' : 'Xray 节点已更新',
           'ok',
         )
+      } else if (serverForm.mode === 'agent') {
+        const res = await adminApi.createAgentServer({
+          name: serverForm.name,
+          enabled: serverForm.enabled,
+        })
+        adminStore.upsertServer(res.server)
+        activePairing = res
+        pairingNowMs = Date.now()
+        toastStore.show(
+          `远程 Agent 节点「${res.server.name}」已创建，请在 10 分钟内完成配对`,
+          'ok',
+        )
       } else {
+        const payload = {
+          name: serverForm.name,
+          mode: 'direct' as const,
+          grpc_addr: serverForm.grpc_addr,
+          enabled: serverForm.enabled,
+        }
         const created = await adminApi.createServer(payload)
         adminStore.upsertServer(created)
         toastStore.show(
@@ -197,13 +303,71 @@
     }
   }
 
+  async function handleResetAgentPairing(sv: ServerInfo) {
+    if (!isSeedAdmin || busyServerIds.has(sv.id)) return
+    const ok = await confirmStore.ask({
+      title: `重新生成「${sv.name}」的 Agent 配对码？`,
+      description: '旧的 Agent 后量子长期密钥将被立即吊销并断开在线连接，同时生成新的 10 分钟一次性配对码。',
+      details: [
+        '保留该服务器现有的流量配额、历史统计、Inbound 记录与节点模板绑定',
+        '新配对码仅显示一次，用完即焚',
+      ],
+      confirmLabel: '确认重置配对',
+      tone: 'warn',
+    })
+    if (!ok) return
+    busyServerIds.add(sv.id)
+    try {
+      const res = await adminApi.resetAgentPairing(sv.id)
+      adminStore.upsertServer(res.server)
+      activePairing = res
+      pairingNowMs = Date.now()
+      toastStore.show(`已为「${sv.name}」生成新的一次性配对码（10 分钟有效）`, 'ok')
+    } catch (err) {
+      sessionStore.handleMutationError(err, '重置 Agent 配对失败', { checkForbidden: true })
+    } finally {
+      busyServerIds.delete(sv.id)
+    }
+  }
+
+  async function handleRevokeAgent(sv: ServerInfo) {
+    if (!isSeedAdmin || busyServerIds.has(sv.id)) return
+    const ok = await confirmStore.ask({
+      title: `吊销远程 Agent「${sv.name}」？`,
+      description: '将立即断开该 Agent 的加密 WebSocket 连接并清除服务端保存的长期密钥，防止失陷节点继续通信。',
+      details: [
+        '远程 VPS 上现有的 Xray 进程内存状态不会被删除',
+        '后续可通过「重置配对」为该服务器重新配对新 Agent',
+      ],
+      confirmLabel: '确认吊销凭证',
+      tone: 'danger',
+    })
+    if (!ok) return
+    busyServerIds.add(sv.id)
+    try {
+      const res = await adminApi.revokeAgent(sv.id)
+      adminStore.upsertServer(res.server)
+      if (activePairing?.server.id === sv.id) {
+        activePairing = null
+      }
+      toastStore.show(`已吊销远程 Agent「${sv.name}」的凭证并断开连接`, 'ok')
+    } catch (err) {
+      sessionStore.handleMutationError(err, '吊销 Agent 失败', { checkForbidden: true })
+    } finally {
+      busyServerIds.delete(sv.id)
+    }
+  }
+
   async function handleToggleServerEnabled(sv: ServerInfo) {
     if (busyServerIds.has(sv.id) || protectedInfra.serverIds.has(sv.id)) return
     const nextEnabled = !sv.enabled
     if (!nextEnabled) {
+      const isAgent = sv.mode === 'agent'
       const ok = await confirmStore.ask({
         title: `确认停用 Xray 节点「${sv.name}」？`,
-        description: `停用后，面板将彻底停止与 ${sv.grpc_addr} 的一切 gRPC 通信。`,
+        description: isAgent
+          ? `停用后，面板将立即断开远程 Agent（${sv.agent_id || sv.name}）的加密 WebSocket 隧道并停止通信。`
+          : `停用后，面板将彻底停止与 ${sv.grpc_addr} 的一切 gRPC 通信。`,
         details: [
           '停止该节点的 Inbound 自动发现、用户同步、流量采集与在线查询',
           '所有依赖此节点下任意 Inbound 的 Mihomo 模板将从订阅中隐藏',
@@ -241,9 +405,11 @@
 
   async function handleDeleteServer(sv: ServerInfo) {
     if (!isSeedAdmin || busyServerIds.has(sv.id)) return
+    const targetDesc =
+      sv.mode === 'agent' ? `远程 Agent（${sv.agent_id || sv.name}）` : sv.grpc_addr
     const ok = await confirmStore.ask({
       title: `确认删除 Xray 节点「${sv.name}」？`,
-      description: `将删除节点记录 ${sv.grpc_addr} 及其全部关联数据，此操作不可恢复。`,
+      description: `将删除节点记录 ${targetDesc} 及其全部关联数据，此操作不可恢复。`,
       details: [
         '级联删除该节点名下所有持久化 Inbound 记录与待延迟断开队列',
         '自动停用并解绑依赖这些 Inbound 的节点模板关联',
@@ -421,6 +587,86 @@
       </div>
     {/if}
 
+    {#if activePairing && isSeedAdmin}
+      <div
+        class="panel-subtle mb-5 space-y-3 p-4 text-xs"
+        style="border-color: var(--accent-border); background-color: var(--accent-soft)"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h4 class="font-semibold" style="color: var(--accent-text)">
+              一次性抗量子配对引导 — {activePairing.server.name}
+            </h4>
+            <p class="mt-0.5 text-[11px]" style="color: var(--text-muted)">
+              此配对码仅显示一次、用完即焚。{pairingRemainingSec !== null
+                ? pairingRemainingSec > 0
+                  ? `剩余有效时间：${Math.floor(pairingRemainingSec / 60)} 分 ${pairingRemainingSec % 60} 秒`
+                  : '已过期，请点击「重置配对」重新生成'
+                : '有效期 10 分钟'}
+              · 已包含 Server 公钥指纹（ML-KEM-1024 + X25519 防 MITM）{activePairing.cf_token_included
+                ? ' 与 CF Service Token'
+                : !sessionStore.me?.dev_auth_enabled
+                  ? '（未内嵌 CF Secret，配对时将交互隐藏输入）'
+                  : ''}。
+            </p>
+          </div>
+          <button
+            type="button"
+            onclick={() => (activePairing = null)}
+            class="btn-secondary p-1"
+            aria-label="关闭配对面板"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div class="space-y-2 rounded-lg p-3" style="background-color: var(--surface); border: 1px solid var(--border)">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-medium">步骤 1 · 在远程 VPS 安装轻量 Agent 后，以 subman-agent 用户无回显运行配对：</span>
+            <button
+              type="button"
+              onclick={() => void copyPairingText('sudo -u subman-agent subman-agent enroll', 'cmd')}
+              class="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+            >
+              {#if copiedPairingField === 'cmd'}
+                <Check class="h-3 w-3" />已复制命令
+              {:else}
+                <Copy class="h-3 w-3" />复制命令
+              {/if}
+            </button>
+          </div>
+          <code class="block rounded px-2.5 py-1.5 font-mono text-[11px]" style="background-color: var(--surface-subtle)">
+            sudo -u subman-agent subman-agent enroll
+          </code>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span class="font-medium">步骤 2 · 按提示粘贴以下一次性 Pairing Bundle（输入自动隐藏，不留 bash_history / ps）：</span>
+            <button
+              type="button"
+              onclick={() => void copyPairingText(activePairing!.pairing_bundle, 'bundle')}
+              class="btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+            >
+              {#if copiedPairingField === 'bundle'}
+                <Check class="h-3 w-3" />已复制配对码
+              {:else}
+                <Copy class="h-3 w-3" />复制 Pairing Bundle
+              {/if}
+            </button>
+          </div>
+          <textarea
+            readonly
+            rows={2}
+            value={activePairing.pairing_bundle}
+            aria-label="一次性 Pairing Bundle"
+            class="panel-input w-full break-all p-2 font-mono text-[11px]"
+          ></textarea>
+          <p class="text-[10px]" style="color: var(--text-muted)">
+            Server 公钥指纹 Pin：<code>{activePairing.server_pub_pin}</code> · Agent ID：<code>{activePairing.server.agent_id}</code>
+          </p>
+        </div>
+      </div>
+    {/if}
+
     {#if showServerForm}
       <form
         onsubmit={(e) => void handleSaveServer(e)}
@@ -429,10 +675,67 @@
       >
         <h4 class="text-xs font-semibold" style="color: var(--accent-text)">
           {editingServer
-            ? `编辑 Xray 节点：${editingServer.name}`
-            : '新增 Xray Core 节点（默认停用，避免误连）'}
+            ? `编辑 Xray 节点：${editingServer.name}${editingServer.mode === 'agent' ? '（远程 Agent 模式）' : ''}`
+            : '新增 Xray Core 节点'}
         </h4>
-        <div class="grid gap-3 sm:grid-cols-2">
+        {#if !editingServer}
+          <fieldset class="space-y-1.5">
+            <legend class="text-[11px]" style="color: var(--text-muted)">接入方式</legend>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label
+                class="flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs transition"
+                style={serverForm.mode === 'direct'
+                  ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
+                  : 'background-color: var(--surface); border: 1px solid var(--border)'}
+              >
+                <input
+                  type="radio"
+                  name="sv-mode"
+                  value="direct"
+                  bind:group={serverForm.mode}
+                  onchange={() => {
+                    serverForm.enabled = false
+                  }}
+                  class="mt-0.5"
+                />
+                <span>
+                  <strong class="block">直连 Xray gRPC</strong>
+                  <span class="text-[11px]" style="color: var(--text-muted)">适合本机 127.0.0.1 或内网直连</span>
+                </span>
+              </label>
+              <label
+                class="flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs transition"
+                style={serverForm.mode === 'agent'
+                  ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
+                  : 'background-color: var(--surface); border: 1px solid var(--border)'}
+              >
+                <input
+                  type="radio"
+                  name="sv-mode"
+                  value="agent"
+                  bind:group={serverForm.mode}
+                  onchange={() => {
+                    serverForm.enabled = true
+                  }}
+                  class="mt-0.5"
+                />
+                <span>
+                  <strong class="block">远程 Agent（PQ 加密 WS）</strong>
+                  <span class="text-[11px]" style="color: var(--text-muted)">VPS 主动出站连回，无需公网开端口或组网</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          {#if serverForm.mode === 'agent' && !data.agent_cf_auth_enabled}
+            <p
+              class="rounded-lg px-3 py-2 text-[11px]"
+              style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+            >
+              当前生产环境尚未配置 <code>agent_cf_access_audience</code> 与 <code>agent_cf_client_id</code>，请先在服务端配置独立 CF Access Service Auth 应用后再创建远程 Agent（同机节点请直接使用「直连 Xray gRPC」模式）。
+            </p>
+          {/if}
+        {/if}
+        <div class="grid gap-3 {serverForm.mode === 'direct' ? 'sm:grid-cols-2' : ''}">
           <div>
             <label for="sv-name" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
               节点名称
@@ -445,22 +748,24 @@
               class="panel-input w-full px-3 py-2 text-base sm:text-xs"
             />
           </div>
-          <div>
-            <label for="sv-grpc" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
-              Xray gRPC 地址{!isSeedAdmin ? '（仅种子超管可修改）' : ''}
-            </label>
-            <input
-              id="sv-grpc"
-              required
-              disabled={!isSeedAdmin}
-              bind:value={serverForm.grpc_addr}
-              placeholder="127.0.0.1:10085"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck={false}
-              class="panel-input w-full px-3 py-2 font-mono text-base sm:text-xs"
-            />
-          </div>
+          {#if serverForm.mode === 'direct'}
+            <div>
+              <label for="sv-grpc" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
+                Xray gRPC 地址{!isSeedAdmin ? '（仅种子超管可修改）' : ''}
+              </label>
+              <input
+                id="sv-grpc"
+                required
+                disabled={!isSeedAdmin}
+                bind:value={serverForm.grpc_addr}
+                placeholder="127.0.0.1:10085"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck={false}
+                class="panel-input w-full px-3 py-2 font-mono text-base sm:text-xs"
+              />
+            </div>
+          {/if}
         </div>
         <div class="flex flex-wrap items-center gap-5 pt-1 text-xs">
           <label
@@ -488,7 +793,11 @@
           >
             取消
           </button>
-          <button type="submit" disabled={savingServer} class="btn-primary px-4 py-1.5 text-xs">
+          <button
+            type="submit"
+            disabled={savingServer || (!editingServer && serverForm.mode === 'agent' && !data.agent_cf_auth_enabled)}
+            class="btn-primary px-4 py-1.5 text-xs"
+          >
             {savingServer ? '保存中...' : '保存'}
           </button>
         </div>
@@ -525,25 +834,64 @@
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm font-semibold">{sv.name}</span>
-                <code style="color: var(--accent-text)">{sv.grpc_addr}</code>
-                <span
-                  class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                  style={!sv.enabled
-                    ? 'background-color: var(--surface-subtle); color: var(--text-muted)'
-                    : sv.last_error
-                      ? 'background-color: var(--danger-soft); color: var(--danger)'
-                      : sv.last_seen_at
-                        ? 'background-color: var(--ok-soft); color: var(--ok)'
-                        : 'background-color: var(--warn-soft); color: var(--warn)'}
-                >
-                  {!sv.enabled
-                    ? '已停用'
-                    : sv.last_error
-                      ? '异常'
-                      : sv.last_seen_at
-                        ? '正常'
-                        : '待探测'}
-                </span>
+                {#if sv.mode === 'agent'}
+                  <span
+                    class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                    style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
+                  >
+                    Agent WS · PQ
+                  </span>
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style={!sv.enabled
+                      ? 'background-color: var(--surface-subtle); color: var(--text-muted)'
+                      : sv.agent_state === 'revoked'
+                        ? 'background-color: var(--danger-soft); color: var(--danger)'
+                        : sv.agent_state === 'pending'
+                          ? 'background-color: var(--warn-soft); color: var(--warn)'
+                          : sv.agent_online
+                            ? 'background-color: var(--ok-soft); color: var(--ok)'
+                            : 'background-color: var(--danger-soft); color: var(--danger)'}
+                  >
+                    {!sv.enabled
+                      ? '已停用'
+                      : sv.agent_state === 'revoked'
+                        ? '已吊销'
+                        : sv.agent_state === 'pending'
+                          ? '待配对'
+                          : sv.agent_online
+                            ? `在线${sv.agent_rtt_ms ? ` · ${sv.agent_rtt_ms}ms` : ''}`
+                            : 'Agent 离线'}
+                  </span>
+                  {#if sv.agent_version}
+                    <span
+                      class="rounded px-2 py-0.5 font-mono text-[10px]"
+                      style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
+                    >
+                      Agent {sv.agent_version}
+                    </span>
+                  {/if}
+                {:else}
+                  <code style="color: var(--accent-text)">{sv.grpc_addr}</code>
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style={!sv.enabled
+                      ? 'background-color: var(--surface-subtle); color: var(--text-muted)'
+                      : sv.last_error
+                        ? 'background-color: var(--danger-soft); color: var(--danger)'
+                        : sv.last_seen_at
+                          ? 'background-color: var(--ok-soft); color: var(--ok)'
+                          : 'background-color: var(--warn-soft); color: var(--warn)'}
+                  >
+                    {!sv.enabled
+                      ? '已停用'
+                      : sv.last_error
+                        ? '异常'
+                        : sv.last_seen_at
+                          ? '正常'
+                          : '待探测'}
+                  </span>
+                {/if}
 
                 {#if curVer}
                   <span
@@ -599,13 +947,45 @@
                 tip={serverProtected
                   ? '该服务器已关联种子超管或其他管理员，仅种子超管可启停'
                   : sv.enabled
-                    ? '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）'
-                    : '点击启用此节点并立即自动发现 Inbound'}
+                    ? sv.mode === 'agent'
+                      ? '点击停用此节点（断开 Agent 加密隧道并隐藏关联模板）'
+                      : '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）'
+                    : sv.mode === 'agent'
+                      ? '点击启用此节点（允许远程 Agent 接入并自动发现 Inbound）'
+                      : '点击启用此节点并立即自动发现 Inbound'}
                 tipAlign="right"
                 onclick={() => void handleToggleServerEnabled(sv)}
               />
               <div class="inline-flex flex-wrap items-center gap-1.5">
                 {#if isSeedAdmin}
+                  {#if sv.mode === 'agent'}
+                    <button
+                      type="button"
+                      disabled={serverBusy}
+                      onclick={() => void handleResetAgentPairing(sv)}
+                      class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                      data-tip="吊销旧密钥并生成新的 10 分钟一次性配对码（仅种子超管）"
+                      data-tip-align="right"
+                    >
+                      <KeyRound class="h-3 w-3" />
+                      {sv.agent_state === 'pending' ? '重新配对' : '重置配对'}
+                    </button>
+                    {#if sv.agent_state === 'active' || sv.agent_state === 'pending'}
+                      <button
+                        type="button"
+                        disabled={serverBusy}
+                        onclick={() => void handleRevokeAgent(sv)}
+                        class="btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                        data-tip={sv.agent_state === 'pending'
+                          ? '立即作废待使用的一次性配对码（仅种子超管）'
+                          : '立即断开该 Agent 并作废其长期密钥（仅种子超管）'}
+                        data-tip-align="right"
+                      >
+                        <ShieldOff class="h-3 w-3" />
+                        吊销
+                      </button>
+                    {/if}
+                  {/if}
                   <button
                     type="button"
                     disabled={serverBusy}

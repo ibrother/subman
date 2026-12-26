@@ -3,6 +3,7 @@ package xray
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"subman/internal/agentrpc"
 	"subman/internal/db"
 )
 
@@ -83,6 +85,7 @@ type StatsDeltaSummary struct {
 type Manager struct {
 	store         *db.Store
 	dial          func(addr string) (Client, error)
+	agents        *AgentHub
 	syncInterval  time.Duration
 	statsInterval time.Duration
 	versions      *VersionTracker
@@ -103,6 +106,14 @@ type Manager struct {
 	onSync  func(SyncReport)
 	onStats func(StatsDeltaSummary)
 
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+
+	asyncSyncMu      sync.Mutex
+	asyncSyncClosed  bool
+	asyncSyncRunning map[int64]bool
+	asyncSyncPending map[int64]bool
+
 	bgMu     sync.Mutex
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
@@ -112,19 +123,123 @@ func NewManager(store *db.Store, syncInterval, statsInterval time.Duration, logg
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Manager{
-		store:         store,
-		dial:          DialGRPC,
-		syncInterval:  syncInterval,
-		statsInterval: statsInterval,
-		versions:      NewVersionTracker(""),
-		logger:        logger,
-		clients:       make(map[string]Client),
-		healthState:   make(map[int64]serverHealthCache),
-		inboundState:  make(map[int64]serverInboundCache),
-		runtimeState:  make(map[int64]serverRuntimeCache),
-		serverSyncMus: make(map[int64]*sync.Mutex),
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	m := &Manager{
+		store:            store,
+		dial:             DialGRPC,
+		agents:           NewAgentHub(logger),
+		syncInterval:     syncInterval,
+		statsInterval:    statsInterval,
+		versions:         NewVersionTracker(""),
+		logger:           logger,
+		clients:          make(map[string]Client),
+		healthState:      make(map[int64]serverHealthCache),
+		inboundState:     make(map[int64]serverInboundCache),
+		runtimeState:     make(map[int64]serverRuntimeCache),
+		serverSyncMus:    make(map[int64]*sync.Mutex),
+		lifeCtx:          lifeCtx,
+		lifeCancel:       lifeCancel,
+		asyncSyncRunning: make(map[int64]bool),
+		asyncSyncPending: make(map[int64]bool),
 	}
+	m.agents.SetCallbacks(m.handleAgentEvent, m.handleAgentConnState)
+	return m
+}
+
+// AgentHub returns the live remote-agent WebSocket session registry.
+func (m *Manager) AgentHub() *AgentHub {
+	return m.agents
+}
+
+// PopulateAgentStatuses enriches agent-mode servers with live online status and RTT from AgentHub.
+func (m *Manager) PopulateAgentStatuses(servers []db.Server) {
+	for i := range servers {
+		if servers[i].Mode != db.ServerModeAgent {
+			continue
+		}
+		st := m.agents.Status(servers[i].ID)
+		servers[i].AgentOnline = st.Online
+		servers[i].AgentRTTMs = st.RTTMs
+		if st.AgentVersion != "" {
+			servers[i].AgentVersion = st.AgentVersion
+		}
+	}
+}
+
+func (m *Manager) handleAgentEvent(serverID int64, method string, _ jsontext.Value) {
+	if method != agentrpc.EventXrayRestarted {
+		return
+	}
+	m.logger.Info("remote agent reported xray restart, triggering immediate replay", "server_id", serverID)
+	m.stateMu.Lock()
+	delete(m.runtimeState, serverID)
+	m.stateMu.Unlock()
+	m.triggerAsyncServerSync(serverID)
+}
+
+func (m *Manager) handleAgentConnState(serverID int64, online bool) {
+	m.stateMu.Lock()
+	delete(m.runtimeState, serverID)
+	m.stateMu.Unlock()
+	if online {
+		m.triggerAsyncServerSync(serverID)
+	} else {
+		m.cbMu.RLock()
+		onSync := m.onSync
+		m.cbMu.RUnlock()
+		if onSync != nil {
+			onSync(SyncReport{Timestamp: time.Now().UTC()})
+		}
+	}
+}
+
+func (m *Manager) triggerAsyncServerSync(serverID int64) {
+	m.asyncSyncMu.Lock()
+	if m.asyncSyncClosed {
+		m.asyncSyncMu.Unlock()
+		return
+	}
+	if m.asyncSyncRunning[serverID] {
+		// Coalesce bursty restart events into at most 1 pending follow-up run per server.
+		m.asyncSyncPending[serverID] = true
+		m.asyncSyncMu.Unlock()
+		return
+	}
+	m.asyncSyncRunning[serverID] = true
+	m.bgWG.Go(func() {
+		defer func() {
+			m.asyncSyncMu.Lock()
+			delete(m.asyncSyncRunning, serverID)
+			delete(m.asyncSyncPending, serverID)
+			m.asyncSyncMu.Unlock()
+		}()
+		for {
+			if m.lifeCtx.Err() != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(m.lifeCtx, 20*time.Second)
+			res := m.SyncServer(ctx, serverID)
+			cancel()
+			if m.lifeCtx.Err() != nil {
+				return
+			}
+			m.cbMu.RLock()
+			onSync := m.onSync
+			m.cbMu.RUnlock()
+			if onSync != nil {
+				onSync(SyncReport{Timestamp: time.Now().UTC(), Results: []ServerSyncResult{res}})
+			}
+			m.asyncSyncMu.Lock()
+			again := !m.asyncSyncClosed && m.asyncSyncPending[serverID]
+			delete(m.asyncSyncPending, serverID)
+			if !again {
+				m.asyncSyncMu.Unlock()
+				return
+			}
+			m.asyncSyncMu.Unlock()
+		}
+	})
+	m.asyncSyncMu.Unlock()
 }
 
 func (m *Manager) SetXrayBinPath(binPath string) {
@@ -165,23 +280,42 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 
 		wg.Go(func() {
 			info := ServerRuntimeInfo{ServerID: sv.ID}
-			if IsLoopbackAddr(sv.GRPCAddr) {
-				ver, note := m.versions.DetectLocalVersion(ctx)
-				info.XrayVersion = ver
-				info.VersionNote = note
-			} else {
-				info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
-			}
-
 			ttl := runtimeCacheTTL
-			if sv.Enabled {
-				ttl = runtimeErrCacheTTL
-				if client, err := m.getClient(sv.GRPCAddr); err == nil {
-					if sys, err := client.GetSysStats(ctx); err == nil {
-						info.UptimeSec = sys.UptimeSec
-						info.AllocBytes = sys.AllocBytes
-						info.NumGoroutine = sys.NumGoroutine
-						ttl = runtimeCacheTTL
+			if sv.Mode == db.ServerModeAgent {
+				if !sv.Enabled {
+					info.VersionNote = "节点已停用"
+				} else if rt, err := m.agents.GetRuntime(ctx, sv.ID); err == nil {
+					info.XrayVersion = rt.XrayVersion
+					info.VersionNote = rt.VersionNote
+					info.UptimeSec = rt.UptimeSec
+					info.AllocBytes = rt.AllocBytes
+					info.NumGoroutine = rt.NumGoroutine
+				} else {
+					ttl = runtimeErrCacheTTL
+					if errors.Is(err, ErrAgentOffline) {
+						info.VersionNote = "远程 Agent 未在线"
+					} else {
+						info.VersionNote = "获取远程 Agent 运行状态失败"
+					}
+				}
+			} else {
+				if IsLoopbackAddr(sv.GRPCAddr) {
+					ver, note := m.versions.DetectLocalVersion(ctx)
+					info.XrayVersion = ver
+					info.VersionNote = note
+				} else {
+					info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
+				}
+
+				if sv.Enabled {
+					ttl = runtimeErrCacheTTL
+					if client, err := m.getClient(sv.GRPCAddr); err == nil {
+						if sys, err := client.GetSysStats(ctx); err == nil {
+							info.UptimeSec = sys.UptimeSec
+							info.AllocBytes = sys.AllocBytes
+							info.NumGoroutine = sys.NumGoroutine
+							ttl = runtimeCacheTTL
+						}
 					}
 				}
 			}
@@ -202,6 +336,15 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 }
 
 func (m *Manager) Close() {
+	// 1. Prevent new async sync triggers and stop all remote agent sessions first
+	// so no arriving events can spawn work while shutting down.
+	m.asyncSyncMu.Lock()
+	m.asyncSyncClosed = true
+	m.asyncSyncMu.Unlock()
+	m.agents.CloseAll()
+
+	// 2. Cancel manager lifecycle & periodic sync contexts and wait for all workers.
+	m.lifeCancel()
 	m.bgMu.Lock()
 	cancel := m.bgCancel
 	m.bgCancel = nil
@@ -209,8 +352,6 @@ func (m *Manager) Close() {
 	if cancel != nil {
 		cancel()
 	}
-	// Wait for any in-flight periodic sync or detached traffic persistence to finish
-	// before closing gRPC clients (and before caller's deferred store.Close()).
 	m.bgWG.Wait()
 
 	m.mu.Lock()
@@ -235,10 +376,11 @@ func (m *Manager) serverSyncMu(serverID int64) *sync.Mutex {
 	return mu
 }
 
-// ForgetServer closes the gRPC client for grpcAddr and evicts all in-memory
-// health/inbound/runtime caches associated with serverID.
+// ForgetServer closes the gRPC client (or active remote agent session) and evicts
+// all in-memory health/inbound/runtime caches associated with serverID.
 func (m *Manager) ForgetServer(serverID int64, grpcAddr string) {
 	m.closeClient(grpcAddr)
+	m.agents.Disconnect(serverID, "server updated or disabled")
 	m.stateMu.Lock()
 	delete(m.healthState, serverID)
 	delete(m.inboundState, serverID)
@@ -478,6 +620,10 @@ func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, 
 	if err != nil {
 		return nil, err
 	}
+	return m.persistDiscoveredInbounds(ctx, sv, allInbounds, forcePersist)
+}
+
+func (m *Manager) persistDiscoveredInbounds(ctx context.Context, sv db.Server, allInbounds []InboundInfo, forcePersist bool) ([]db.ServerInbound, error) {
 
 	liveInputs := make([]db.DiscoveredInboundInput, 0, len(allInbounds))
 	seenTag := make(map[string]string, len(allInbounds))
@@ -569,6 +715,21 @@ func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Go(func() {
+			if sv.Mode == db.ServerModeAgent {
+				allInbounds, err := m.agents.ListInbounds(ctx, sv.ID)
+				if err != nil {
+					errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
+					return
+				}
+				if _, err := m.persistDiscoveredInbounds(ctx, sv, allInbounds, true); err != nil {
+					errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
+					return
+				}
+				m.recordServerHealth(ctx, sv.ID, true, "", true)
+				return
+			}
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
 				errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
@@ -605,6 +766,57 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server) ServerSyncResult
 	if err != nil {
 		m.logger.Error("list bound users for server sync failed", "server_id", sv.ID, "err", err)
 		res.Error = "读取用户绑定关系失败"
+		return res
+	}
+
+	if sv.Mode == db.ServerModeAgent {
+		allInbounds, err := m.agents.ListInbounds(ctx, sv.ID)
+		if err != nil {
+			res.Error = err.Error()
+			m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
+			return res
+		}
+		inbounds, err := m.persistDiscoveredInbounds(ctx, sv, allInbounds, false)
+		if err != nil {
+			res.Error = err.Error()
+			m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
+			return res
+		}
+		if len(inbounds) == 0 {
+			m.recordServerHealth(ctx, sv.ID, true, "", false)
+			return res
+		}
+		specs := make([]agentrpc.InboundSyncSpec, 0, len(inbounds))
+		for _, ib := range inbounds {
+			spec := agentrpc.InboundSyncSpec{
+				Tag:      ib.InboundTag,
+				Protocol: ib.Protocol,
+				Flow:     effectiveFlow(ib),
+				Enabled:  ib.Enabled,
+			}
+			if ib.Enabled {
+				desired := usersByInbound[ib.ID]
+				spec.Users = make([]agentrpc.DesiredUser, 0, len(desired))
+				for email, u := range desired {
+					spec.Users = append(spec.Users, agentrpc.DesiredUser{
+						Email: email,
+						UUID:  u.XrayUUID,
+					})
+				}
+			}
+			specs = append(specs, spec)
+		}
+		rpcRes, err := m.agents.SyncServer(ctx, sv.ID, agentrpc.SyncServerReq{Inbounds: specs})
+		if err != nil {
+			res.Error = err.Error()
+			m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
+			return res
+		}
+		res.Added = rpcRes.Added
+		res.Removed = rpcRes.Removed
+		res.Updated = rpcRes.Updated
+		res.Error = strings.Join(rpcRes.Errors, "; ")
+		m.recordServerHealth(ctx, sv.ID, true, res.Error, false)
 		return res
 	}
 
@@ -737,6 +949,51 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 				latestBoundSet[id] = true
 			}
 
+			if sv.Mode == db.ServerModeAgent {
+				allInbounds, err := m.agents.ListInbounds(ctx, sv.ID)
+				if err != nil {
+					errsByIdx[i] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+					return
+				}
+				inbounds, err := m.persistDiscoveredInbounds(ctx, sv, allInbounds, false)
+				if err != nil {
+					errsByIdx[i] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+					return
+				}
+				targets := make([]agentrpc.UserInboundTarget, 0, len(inbounds))
+				for _, ib := range inbounds {
+					targets = append(targets, agentrpc.UserInboundTarget{
+						Tag:        ib.InboundTag,
+						Protocol:   ib.Protocol,
+						Flow:       effectiveFlow(ib),
+						ShouldHave: latestUser.Enabled && ib.Enabled && latestBoundSet[ib.ID],
+					})
+				}
+				rpcRes, err := m.agents.SyncUser(ctx, sv.ID, agentrpc.SyncUserReq{
+					Email:       email,
+					UUID:        latestUser.XrayUUID,
+					RemoveFirst: removeFirst,
+					Targets:     targets,
+				})
+				if err != nil {
+					errsByIdx[i] = []string{fmt.Sprintf("sync user %s: %v", sv.Name, err)}
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+					return
+				}
+				if len(rpcRes.Errors) == 0 {
+					m.recordServerHealth(ctx, sv.ID, true, "", false)
+				} else {
+					prefixed := make([]string, 0, len(rpcRes.Errors))
+					for _, e := range rpcRes.Errors {
+						prefixed = append(prefixed, sv.Name+"/"+e)
+					}
+					errsByIdx[i] = prefixed
+				}
+				return
+			}
+
 			client, err := m.getClient(sv.GRPCAddr)
 			if err != nil {
 				errsByIdx[i] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
@@ -816,16 +1073,29 @@ func (m *Manager) collectStatsAll(ctx context.Context) (StatsDeltaSummary, error
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Go(func() {
-			client, err := m.getClient(sv.GRPCAddr)
-			if err != nil {
-				outcomes[i].err = fmt.Sprintf("dial %s: %v", sv.Name, err)
-				return
-			}
-			stats, err := client.QueryStats(ctx, "", true)
-			if err != nil {
-				outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
-				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
-				return
+			var (
+				stats []StatEntry
+				err   error
+			)
+			if sv.Mode == db.ServerModeAgent {
+				stats, err = m.agents.CollectStats(ctx, sv.ID, true)
+				if err != nil {
+					outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+					return
+				}
+			} else {
+				client, dialErr := m.getClient(sv.GRPCAddr)
+				if dialErr != nil {
+					outcomes[i].err = fmt.Sprintf("dial %s: %v", sv.Name, dialErr)
+					return
+				}
+				stats, err = client.QueryStats(ctx, "", true)
+				if err != nil {
+					outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
+					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+					return
+				}
 			}
 			// QueryStats(reset=true) already zeroed Xray counters; detach from caller
 			// cancellation so graceful shutdown/timeouts never drop collected traffic.
@@ -1038,6 +1308,45 @@ func (m *Manager) collectServerOnline(
 	users []db.User,
 	userByXrayEmail map[string]db.User,
 ) (map[int64]*OnlineUser, string) {
+	if sv.Mode == db.ServerModeAgent {
+		emails := make([]string, 0, len(users))
+		for _, u := range users {
+			emails = append(emails, u.XrayEmail())
+		}
+		entries, err := m.agents.GetOnline(ctx, sv.ID, emails)
+		if err != nil {
+			return nil, fmt.Sprintf("%s: %v", sv.Name, err)
+		}
+		local := make(map[int64]*OnlineUser)
+		for _, item := range entries {
+			u, ok := userByXrayEmail[item.Email]
+			if !ok {
+				continue
+			}
+			entry := &OnlineUser{UserID: u.ID, Email: u.Email}
+			for _, ip := range item.IPs {
+				if ip.IP == "" {
+					continue
+				}
+				entry.IPs = append(entry.IPs, OnlineIP{
+					IP:         ip.IP,
+					ServerID:   sv.ID,
+					ServerName: sv.Name,
+					LastSeenAt: ip.LastSeen,
+				})
+			}
+			if len(entry.IPs) > 0 {
+				entry.OnlineCount = len(entry.IPs)
+			} else if item.Count > 0 {
+				entry.OnlineCount = item.Count
+			}
+			if entry.OnlineCount > 0 {
+				local[u.ID] = entry
+			}
+		}
+		return local, ""
+	}
+
 	client, err := m.getClient(sv.GRPCAddr)
 	if err != nil {
 		return nil, fmt.Sprintf("%s: %v", sv.Name, err)

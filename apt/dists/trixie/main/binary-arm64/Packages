@@ -1,0 +1,51 @@
+Package: subman
+Version: 0.5.0-1+deb13
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 18627
+Filename: pool/trixie/main/s/subman/subman_0.5.0-1+deb13_arm64.deb
+Size: 7436508
+MD5sum: f518b4ba3671bb5ca7fc2308178bd8cf
+SHA1: 5eefaa1303ab73ede64adf22de498fbcc6c6504d
+SHA256: adb19f7e4f084b3ad4fbc7ae38e12f89d78025faeded77d1892530e884083518
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman
+Version: 0.6.0-1+deb13
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 18948
+Filename: pool/trixie/main/s/subman/subman_0.6.0-1+deb13_arm64.deb
+Size: 7599336
+MD5sum: 87627238d417d98854934dac386efe08
+SHA1: cfc27f5bac7e671b984db5d1690968dbd5e3aaca
+SHA256: 62c7ad9641f1da0dc80d785dcb09b7839068cc9a9b4ac2bc495184d0e04fc79f
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman-agent
+Version: 0.6.0-1+deb13
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 11777
+Filename: pool/trixie/main/s/subman/subman-agent_0.6.0-1+deb13_arm64.deb
+Size: 4740144
+MD5sum: 6438c2879bf1738c2ce1262d251ed0fb
+SHA1: ffd914cdd069de4d3d907f82f2b652e1d273a842
+SHA256: bae4f94cdf5ebf4335a0463260636351d3367aabb20be4c2a1a090288438a13e
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Lightweight post-quantum encrypted remote Xray-core agent for subman.
+ Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+ with zero SQLite or user database persisted on edge VPS disks.
+

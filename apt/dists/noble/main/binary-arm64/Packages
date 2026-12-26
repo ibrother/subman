@@ -1,0 +1,51 @@
+Package: subman
+Version: 0.5.0-1+ubuntu24.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 18627
+Filename: pool/noble/main/s/subman/subman_0.5.0-1+ubuntu24.04_arm64.deb
+Size: 7436512
+MD5sum: 21cee40aa7c0e860e7b5f7fb0b17bb96
+SHA1: f96c772535e55dc33fcafac7c6e1d644507422fd
+SHA256: 07d030ce40d90fb7160aec0212d484a453a13b1e2fa6893fee2a2e73f34ae8ff
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman
+Version: 0.6.0-1+ubuntu24.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 18948
+Filename: pool/noble/main/s/subman/subman_0.6.0-1+ubuntu24.04_arm64.deb
+Size: 7599342
+MD5sum: fa9e59af56117a957d0c8cf892761cf9
+SHA1: 7d242221efdf254cc565a1b63822728a34a16b9d
+SHA256: bc7ac6ee240ff878191aacd78d2d59e926b4ff0042fda26ceeec31313d4a4b0b
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman-agent
+Version: 0.6.0-1+ubuntu24.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 11777
+Filename: pool/noble/main/s/subman/subman-agent_0.6.0-1+ubuntu24.04_arm64.deb
+Size: 4740148
+MD5sum: 979e1508178f98f2df0ccd6a63c162ce
+SHA1: 8d8fcfa07b8eab0b5e163c4afb573455da087efb
+SHA256: 2d4b8fb3b9ab3200e454c8b9b7f7c4522ea027685425068c1940014b201db0d8
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Lightweight post-quantum encrypted remote Xray-core agent for subman.
+ Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+ with zero SQLite or user database persisted on edge VPS disks.
+

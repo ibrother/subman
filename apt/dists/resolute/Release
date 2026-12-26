@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: resolute
+Components: main
+Date: Sat, 26 Dec 2026 14:11:48 +0000
+Description: subman APT repository (resolute)
+Label: subman
+Origin: subman
+Suite: resolute
+MD5Sum:
+ aa2f4ae7f045c2d9d07d377af63c046f              192 Release
+ 1b6273b08ad6822ce6184acd0a04c35b             2065 main/binary-amd64/Packages
+ c00672710265eac67b153a88b70aa8ad              839 main/binary-amd64/Packages.gz
+ 918698838168ee685ebf41f5c86ca31e             2065 main/binary-arm64/Packages
+ b4ce043b32ff21409c4fc0ebaeb88187              839 main/binary-arm64/Packages.gz
+SHA1:
+ ea110ef57fb3bd9c226c94e6d54d3919c9f41d71              192 Release
+ d1df842833f035bff240a0c50f6ca77777be252d             2065 main/binary-amd64/Packages
+ eaaa18e3f2d5febe82525c9eed4108fa679b5e5f              839 main/binary-amd64/Packages.gz
+ ef0e71fc7f721c2087aea480a9dd23ef743adc50             2065 main/binary-arm64/Packages
+ 1b10c1bcb4f06613b41740f82b9781df91971c7e              839 main/binary-arm64/Packages.gz
+SHA256:
+ 069b2269b69896813a245efd22e71d15b73a067d3348b2f27daf5c662a0b2c37              192 Release
+ 9bc8e065167f3f3a29016fbfab7885f8dacb0335a5a4845963cdc8a4ad60e5b4             2065 main/binary-amd64/Packages
+ b309308f2437f7e07e0040cdcfd7ba6244d48d2b77bca8b2a8f6d8dc5d5f9afe              839 main/binary-amd64/Packages.gz
+ cc759c9bbd696d18ae745155313d2e3efae7909ac6b53e3beabdfdb8d1d43338             2065 main/binary-arm64/Packages
+ aa9ed9e88ae0ffbbe59f81972135925ee49fc78e50ef1ecfd15a916c92f7c3e8              839 main/binary-arm64/Packages.gz
+SHA512:
+ ef4ec4deaa573ca2f8332e5bcc6e565114697be44bce9b19ebcb3c1192570c119f2e18902bb279e9411897d2a76e98a726ff37e68941deaf500456f3602a6bd0              192 Release
+ a5647cf73b0ea0677fd38694f422fa06647736c0f2955ab5d4beac0f63a771583a5a2bdc8230c447bc8bb79c8c854dd76a132e10578af9f0243d3f83e78c40a7             2065 main/binary-amd64/Packages
+ 9a522bd3d5ac5b43c7e8ff237b760af898dbdbeb93b6cab2187cb337c32ee48d9467343d56687ab93e296852c0d54c83e7c94cea3ce1cc88710e476557550c62              839 main/binary-amd64/Packages.gz
+ 8319217c25586f7c96fd8dc4266814c99761edabc92103f20e4db298812fd28cbc497f534c3916dd73290a6c8df7c426ba4c6806ba16d5e6a041f697ada05173             2065 main/binary-arm64/Packages
+ 2ebcda827dbd843c908bff816d2893772088f33cf841b0eb7bcaf1db7e128d2aa2363578c385ea4f829630362bf871244b216e9a97792ef892620b3d9bc76836              839 main/binary-arm64/Packages.gz

@@ -88,11 +88,6 @@ func (c *stubXrayClient) GetSysStats(_ context.Context) (xrayapi.SysStats, error
 	return xrayapi.SysStats{UptimeSec: c.uptime, AllocBytes: 12 << 20, NumGoroutine: 42}, nil
 }
 
-func (c *stubXrayClient) GetStatsOnline(_ context.Context, _ string) (int64, error) { return 0, nil }
-func (c *stubXrayClient) GetStatsOnlineIPList(_ context.Context, _ string) (map[string]int64, error) {
-	return map[string]int64{}, nil
-}
-func (c *stubXrayClient) GetAllOnlineUsers(_ context.Context) ([]string, error) { return nil, nil }
 func (c *stubXrayClient) GetUsersStats(_ context.Context, _, _ bool) ([]xrayapi.UserOnlineStat, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

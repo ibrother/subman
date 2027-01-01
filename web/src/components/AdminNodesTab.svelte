@@ -5,7 +5,8 @@
   import Trash2 from '@lucide/svelte/icons/trash-2'
   import UserMinus from '@lucide/svelte/icons/user-minus'
   import UserPlus from '@lucide/svelte/icons/user-plus'
-  import { SvelteSet } from 'svelte/reactivity'
+  import { on } from 'svelte/events'
+  import { MediaQuery, SvelteSet } from 'svelte/reactivity'
   import {
     adminApi,
     type AdminNode,
@@ -26,11 +27,15 @@
 
   let { data, onNavigateToServers }: Props = $props()
 
+  const isDesktop = new MediaQuery('(min-width: 64rem)')
   let editingNode = $state<AdminNode | null>(null)
-  let showNodeForm = $state(false)
+  let showCreateNodeForm = $state(false)
   let unbindingNodeId = $state<number | null>(null)
   const busyNodeIds = new SvelteSet<number>()
   let savingNode = $state(false)
+  const formLocked = $derived(
+    savingNode || (editingNode !== null && busyNodeIds.has(editingNode.id)),
+  )
 
   let nodeForm = $state({
     name: '',
@@ -82,12 +87,30 @@
   })
 
   $effect(() => {
-    if (savingNode || !showNodeForm || !editingNode) return
+    if (savingNode || !editingNode) return
     const exists = data.nodes.some((n) => n.id === editingNode!.id)
     if (!exists || nodeAccessSummary.protectedIds.has(editingNode.id)) {
       editingNode = null
-      showNodeForm = false
     }
+  })
+
+  $effect(() => {
+    if (!editingNode && !showCreateNodeForm) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'Escape' ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        savingNode ||
+        confirmStore.options ||
+        unbindingNodeId !== null
+      ) {
+        return
+      }
+      editingNode = null
+      showCreateNodeForm = false
+    }
+    return on(window, 'keydown', onKeyDown)
   })
 
   function openCreateNode() {
@@ -104,11 +127,18 @@
       auto_bind_new_users: false,
       inbound_ids: activeInbounds.length === 1 ? [activeInbounds[0].id] : [],
     }
-    showNodeForm = true
+    showCreateNodeForm = true
   }
 
-  function openEditNode(n: AdminNode) {
+  function openEditNode(n: AdminNode, forceOpen = false) {
     if (savingNode || busyNodeIds.has(n.id) || nodeAccessSummary.protectedIds.has(n.id)) return
+    if (editingNode?.id === n.id) {
+      if (!forceOpen) {
+        editingNode = null
+      }
+      return
+    }
+    showCreateNodeForm = false
     editingNode = n
     nodeForm = {
       name: n.name,
@@ -118,10 +148,10 @@
       auto_bind_new_users: n.auto_bind_new_users,
       inbound_ids: [...(n.inbound_ids ?? [])],
     }
-    showNodeForm = true
   }
 
   function toggleNodeInbound(inboundId: number) {
+    if (formLocked) return
     if (nodeForm.inbound_ids.includes(inboundId)) {
       nodeForm.inbound_ids = nodeForm.inbound_ids.filter((id) => id !== inboundId)
     } else {
@@ -163,9 +193,12 @@
         adminStore.upsertNode(created)
         toastStore.show('节点模板已创建', 'ok')
       }
-      if ((editingNode?.id ?? null) === editId) {
-        editingNode = null
-        showNodeForm = false
+      if (editId !== null) {
+        if (editingNode?.id === editId) {
+          editingNode = null
+        }
+      } else {
+        showCreateNodeForm = false
       }
     } catch (err) {
       sessionStore.handleMutationError(err, '保存节点模板失败', { checkForbidden: true })
@@ -199,7 +232,6 @@
       adminStore.removeNode(n.id)
       if (editingNode?.id === n.id) {
         editingNode = null
-        showNodeForm = false
       }
       if (unbindingNodeId === n.id) {
         unbindingNodeId = null
@@ -220,7 +252,7 @@
     const depIds = n.inbound_ids ?? []
     if (depIds.length === 0) {
       toastStore.show(`模板「${n.name}」尚未绑定依赖 Inbound，请先勾选至少 1 个 Inbound 后保存`, 'warn')
-      openEditNode(n)
+      openEditNode(n, true)
       return
     }
     const nextEnabled = field === 'enabled' ? !n.enabled : n.enabled
@@ -244,6 +276,13 @@
         inbound_ids: depIds,
       })
       adminStore.upsertNode(updated)
+      if (editingNode?.id === n.id) {
+        if (field === 'enabled') {
+          nodeForm.enabled = updated.enabled
+        } else {
+          nodeForm.auto_bind_new_users = updated.auto_bind_new_users
+        }
+      }
       if (field === 'enabled') {
         toastStore.show(
           `节点模板「${n.name}」已${nextEnabled ? '启用' : '停用'}${n.bound_user_count > 0 ? '并同步 Xray' : ''}`,
@@ -332,25 +371,33 @@
     </button>
   </div>
 
-  {#if showNodeForm}
+  {#snippet nodeEditorForm(idPrefix: string, inline: boolean)}
     <form
       onsubmit={(e) => void handleSaveNode(e)}
-      class="panel-subtle mb-6 space-y-4 p-4"
-      style="border-color: var(--accent-border)"
+      class={inline ? 'space-y-4 text-xs' : 'panel-subtle mb-6 space-y-4 p-4'}
+      style={inline ? undefined : 'border-color: var(--accent-border)'}
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h4 class="text-xs font-semibold" style="color: var(--accent-text)">
           {editingNode ? `编辑节点模板：${editingNode.name}` : '新增 Mihomo 节点模板'}
         </h4>
+        <span class="text-[11px]" style="color: var(--text-muted)">
+          按 Esc 或点击取消关闭
+        </span>
       </div>
 
       <div class="grid gap-3 sm:grid-cols-3">
         <div class="sm:col-span-2">
-          <label for="node-name" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
+          <label
+            for={`${idPrefix}-name`}
+            class="mb-1 block text-[11px]"
+            style="color: var(--text-muted)"
+          >
             展示名称（选填，留空自动使用 YAML 中的 name）
           </label>
           <input
-            id="node-name"
+            id={`${idPrefix}-name`}
+            disabled={formLocked}
             bind:value={nodeForm.name}
             placeholder="例如：JP-Tokyo-Reality（留空自动读取 YAML name）"
             class="panel-input w-full px-3 py-2 text-base sm:text-xs"
@@ -359,25 +406,30 @@
         <div class="flex flex-wrap items-end gap-3">
           <div class="w-20">
             <label
-              for="node-sort"
+              for={`${idPrefix}-sort`}
               class="mb-1 block text-[11px]"
               style="color: var(--text-muted)"
             >
               排序
             </label>
             <input
-              id="node-sort"
+              id={`${idPrefix}-sort`}
               type="number"
+              disabled={formLocked}
               bind:value={nodeForm.sort_order}
               class="panel-input w-full px-2.5 py-2 text-base sm:text-xs"
             />
           </div>
           <label class="mb-2 inline-flex cursor-pointer items-center gap-1.5 text-xs select-none">
-            <input type="checkbox" bind:checked={nodeForm.enabled} />
+            <input type="checkbox" disabled={formLocked} bind:checked={nodeForm.enabled} />
             启用
           </label>
           <label class="mb-2 inline-flex cursor-pointer items-center gap-1.5 text-xs select-none">
-            <input type="checkbox" bind:checked={nodeForm.auto_bind_new_users} />
+            <input
+              type="checkbox"
+              disabled={formLocked}
+              bind:checked={nodeForm.auto_bind_new_users}
+            />
             新用户自动绑定
           </label>
         </div>
@@ -401,7 +453,8 @@
             <button
               type="button"
               onclick={() => {
-                showNodeForm = false
+                editingNode = null
+                showCreateNodeForm = false
                 onNavigateToServers()
               }}
               class="btn-secondary px-2.5 py-1 text-[11px]"
@@ -420,9 +473,18 @@
                 <div class="space-y-1.5">
                   <div class="flex items-center gap-2 text-[11px] font-semibold">
                     <span>{sv.name}</span>
-                    <code class="font-normal" style="color: var(--text-muted)">
-                      {sv.grpc_addr}
-                    </code>
+                    {#if sv.mode === 'agent'}
+                      <span
+                        class="rounded px-1.5 py-0.5 font-mono text-[10px] font-normal"
+                        style="background-color: var(--accent-soft); color: var(--accent-text)"
+                      >
+                        Agent WS
+                      </span>
+                    {:else}
+                      <code class="font-normal" style="color: var(--text-muted)">
+                        {sv.grpc_addr}
+                      </code>
+                    {/if}
                     {#if !sv.enabled}
                       <span
                         class="rounded px-1.5 py-0.5 text-[10px]"
@@ -443,6 +505,7 @@
                       >
                         <input
                           type="checkbox"
+                          disabled={formLocked}
                           {checked}
                           onchange={() => toggleNodeInbound(ib.id)}
                         />
@@ -475,13 +538,18 @@
       </div>
 
       <div>
-        <label for="node-yaml" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
+        <label
+          for={`${idPrefix}-yaml`}
+          class="mb-1 block text-[11px]"
+          style="color: var(--text-muted)"
+        >
           Mihomo 单节点 YAML 模板（必填 <code>name</code> / <code>type</code> /
           <code>server</code> / <code>port</code>，且包含 <code>{'{{UUID}}'}</code>）
         </label>
         <textarea
-          id="node-yaml"
+          id={`${idPrefix}-yaml`}
           required
+          disabled={formLocked}
           rows={12}
           bind:value={nodeForm.mihomo_yaml_template}
           placeholder={`name: "JP-Reality"\ntype: vless\nserver: jp.example.com\nport: 443\nuuid: {{UUID}}\ntls: true`}
@@ -498,7 +566,7 @@
           disabled={savingNode}
           onclick={() => {
             editingNode = null
-            showNodeForm = false
+            showCreateNodeForm = false
           }}
           class="btn-secondary flex-1 py-2 text-xs sm:flex-none sm:px-3 sm:py-1.5"
         >
@@ -506,13 +574,17 @@
         </button>
         <button
           type="submit"
-          disabled={savingNode}
+          disabled={formLocked}
           class="btn-primary flex-1 py-2 text-xs sm:flex-none sm:px-4 sm:py-1.5"
         >
           {savingNode ? '保存中...' : '保存模板'}
         </button>
       </div>
     </form>
+  {/snippet}
+
+  {#if showCreateNodeForm && !editingNode}
+    {@render nodeEditorForm('node-create', false)}
   {/if}
 
   {#if data.nodes.length === 0}
@@ -522,15 +594,16 @@
     >
       还没有配置节点模板。点击右上角「新增节点模板」创建。
     </p>
-  {:else}
-    <!-- Mobile cards (< lg) -->
-    <div class="space-y-3 lg:hidden">
+  {:else if !isDesktop.current}
+    <!-- Mobile cards (< 64rem) -->
+    <div class="space-y-3">
       {#each data.nodes as n (n.id)}
         {const depIds = $derived(n.inbound_ids ?? [])}
         {const autoBindEffective = $derived(n.enabled && n.auto_bind_new_users)}
         {const nodeBusy = $derived(busyNodeIds.has(n.id))}
         {const nodeProtected = $derived(nodeAccessSummary.protectedIds.has(n.id))}
         {const manageableBoundCount = $derived(nodeAccessSummary.manageableCounts.get(n.id) ?? 0)}
+        {const isEditingNode = $derived(editingNode?.id === n.id)}
         <div class="panel-subtle space-y-2.5 p-3 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-2">
@@ -619,6 +692,7 @@
             <button
               type="button"
               disabled={savingNode || nodeBusy || nodeProtected}
+              aria-expanded={isEditingNode}
               onclick={() => openEditNode(n)}
               class="btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-xs sm:px-2.5"
               data-tip={nodeProtected ? '该模板已绑定种子超管或其他管理员，仅种子超管可编辑' : undefined}
@@ -637,12 +711,18 @@
               删除
             </button>
           </div>
+
+          {#if isEditingNode}
+            <div class="border-t pt-3" style="border-color: var(--border)">
+              {@render nodeEditorForm(`node-m-${n.id}`, true)}
+            </div>
+          {/if}
         </div>
       {/each}
     </div>
-
-    <!-- Desktop table (>= lg) -->
-    <div class="hidden overflow-x-auto lg:block">
+  {:else}
+    <!-- Desktop table (>= 64rem) -->
+    <div class="overflow-x-auto">
       <table class="w-full text-left text-xs">
         <thead>
           <tr class="border-b" style="border-color: var(--border); color: var(--text-muted)">
@@ -663,6 +743,7 @@
             {const nodeBusy = $derived(busyNodeIds.has(n.id))}
             {const nodeProtected = $derived(nodeAccessSummary.protectedIds.has(n.id))}
             {const manageableBoundCount = $derived(nodeAccessSummary.manageableCounts.get(n.id) ?? 0)}
+            {const isEditingNode = $derived(editingNode?.id === n.id)}
             <tr class="border-b last:border-b-0" style="border-color: var(--border)">
               <td class="py-3 pr-4 font-medium">{n.name}</td>
               <td class="py-3 pr-4">
@@ -760,6 +841,7 @@
                   <button
                     type="button"
                     disabled={savingNode || nodeBusy || nodeProtected}
+                    aria-expanded={isEditingNode}
                     onclick={() => openEditNode(n)}
                     class="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                     data-tip={nodeProtected ? '该模板已绑定种子超管或其他管理员，仅种子超管可编辑' : undefined}
@@ -782,6 +864,16 @@
                 </div>
               </td>
             </tr>
+            {#if isEditingNode}
+              <tr
+                class="border-b last:border-b-0"
+                style="border-color: var(--border); background-color: var(--surface-subtle)"
+              >
+                <td colspan="8" class="p-4">
+                  {@render nodeEditorForm(`node-d-${n.id}`, true)}
+                </td>
+              </tr>
+            {/if}
           {/each}
         </tbody>
       </table>

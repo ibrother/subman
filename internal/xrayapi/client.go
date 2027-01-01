@@ -8,10 +8,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
 )
 
 type Client interface {
@@ -21,9 +19,6 @@ type Client interface {
 	ListInbounds(ctx context.Context) ([]InboundInfo, error)
 	QueryStats(ctx context.Context, pattern string, reset bool) ([]StatEntry, error)
 	GetSysStats(ctx context.Context) (SysStats, error)
-	GetStatsOnline(ctx context.Context, name string) (int64, error)
-	GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error)
-	GetAllOnlineUsers(ctx context.Context) ([]string, error)
 	GetUsersStats(ctx context.Context, includeTraffic, reset bool) ([]UserOnlineStat, error)
 	ResetConnectBackoff(ctx context.Context)
 	Close() error
@@ -162,53 +157,6 @@ func (c *GRPCClient) GetSysStats(ctx context.Context) (SysStats, error) {
 	return decodeSysStatsResponse(resp.Data)
 }
 
-func (c *GRPCClient) GetStatsOnline(ctx context.Context, name string) (int64, error) {
-	payload := encodeGetStatsRequest(name, false)
-	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	var resp RawMessage
-	err := c.conn.Invoke(ctx, MethodGetStatsOnline, &RawMessage{Data: payload}, &resp)
-	if err != nil {
-		if isNotFoundErr(err) {
-			return 0, nil
-		}
-		return 0, err
-	}
-	st, err := decodeGetStatsResponse(resp.Data)
-	if err != nil {
-		return 0, err
-	}
-	return st.Value, nil
-}
-
-func (c *GRPCClient) GetStatsOnlineIPList(ctx context.Context, name string) (map[string]int64, error) {
-	payload := encodeGetStatsRequest(name, false)
-	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	var resp RawMessage
-	err := c.conn.Invoke(ctx, MethodGetStatsOnlineIPList, &RawMessage{Data: payload}, &resp)
-	if err != nil {
-		if isNotFoundErr(err) {
-			return map[string]int64{}, nil
-		}
-		return nil, err
-	}
-	return decodeGetStatsOnlineIPListResponse(resp.Data)
-}
-
-func (c *GRPCClient) GetAllOnlineUsers(ctx context.Context) ([]string, error) {
-	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	var resp RawMessage
-	if err := c.conn.Invoke(ctx, MethodGetAllOnlineUsers, &RawMessage{}, &resp); err != nil {
-		return nil, err
-	}
-	return decodeGetAllOnlineUsersResponse(resp.Data)
-}
-
 func (c *GRPCClient) GetUsersStats(ctx context.Context, includeTraffic, reset bool) ([]UserOnlineStat, error) {
 	payload := encodeGetUsersStatsRequest(includeTraffic, reset)
 	ctx, cancel := withDefaultTimeout(ctx, 3*time.Second)
@@ -219,16 +167,6 @@ func (c *GRPCClient) GetUsersStats(ctx context.Context, includeTraffic, reset bo
 		return nil, err
 	}
 	return decodeGetUsersStatsResponse(resp.Data)
-}
-
-func IsUnimplementedErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
-		return true
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "unimplemented")
 }
 
 func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

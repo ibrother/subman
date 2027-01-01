@@ -14,15 +14,12 @@ const (
 	TypeVLESSInboundConfig  = "xray.proxy.vless.inbound.Config"
 	TypeVMessInboundConfig  = "xray.proxy.vmess.inbound.Config"
 
-	MethodAlterInbound         = "/xray.app.proxyman.command.HandlerService/AlterInbound"
-	MethodGetInboundUsers      = "/xray.app.proxyman.command.HandlerService/GetInboundUsers"
-	MethodListInbounds         = "/xray.app.proxyman.command.HandlerService/ListInbounds"
-	MethodQueryStats           = "/xray.app.stats.command.StatsService/QueryStats"
-	MethodGetSysStats          = "/xray.app.stats.command.StatsService/GetSysStats"
-	MethodGetStatsOnline       = "/xray.app.stats.command.StatsService/GetStatsOnline"
-	MethodGetStatsOnlineIPList = "/xray.app.stats.command.StatsService/GetStatsOnlineIpList"
-	MethodGetAllOnlineUsers    = "/xray.app.stats.command.StatsService/GetAllOnlineUsers"
-	MethodGetUsersStats        = "/xray.app.stats.command.StatsService/GetUsersStats"
+	MethodAlterInbound    = "/xray.app.proxyman.command.HandlerService/AlterInbound"
+	MethodGetInboundUsers = "/xray.app.proxyman.command.HandlerService/GetInboundUsers"
+	MethodListInbounds    = "/xray.app.proxyman.command.HandlerService/ListInbounds"
+	MethodQueryStats      = "/xray.app.stats.command.StatsService/QueryStats"
+	MethodGetSysStats     = "/xray.app.stats.command.StatsService/GetSysStats"
+	MethodGetUsersStats   = "/xray.app.stats.command.StatsService/GetUsersStats"
 )
 
 // RawMessage carries pre-encoded protobuf wire bytes for the standard "proto" gRPC content subtype.
@@ -510,112 +507,6 @@ func decodeQueryStatsResponse(b []byte) ([]StatEntry, error) {
 	return stats, nil
 }
 
-func encodeGetStatsRequest(name string, reset bool) []byte {
-	var req []byte
-	req = appendStringField(req, 1, name)
-	if reset {
-		req = appendVarintField(req, 2, 1)
-	}
-	return req
-}
-
-func decodeGetStatsResponse(b []byte) (StatEntry, error) {
-	var st StatEntry
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return st, protowire.ParseError(n)
-		}
-		b = b[n:]
-		if num == 1 && typ == protowire.BytesType {
-			rawS, m := protowire.ConsumeBytes(b)
-			if m < 0 {
-				return st, protowire.ParseError(m)
-			}
-			parsed, err := decodeStat(rawS)
-			if err != nil {
-				return st, err
-			}
-			st = parsed
-			b = b[m:]
-		} else {
-			m := protowire.ConsumeFieldValue(num, typ, b)
-			if m < 0 {
-				return st, protowire.ParseError(m)
-			}
-			b = b[m:]
-		}
-	}
-	return st, nil
-}
-
-func decodeMapStringInt64Entry(b []byte) (string, int64, error) {
-	var k string
-	var v int64
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return "", 0, protowire.ParseError(n)
-		}
-		b = b[n:]
-		switch {
-		case num == 1 && typ == protowire.BytesType:
-			s, m := protowire.ConsumeString(b)
-			if m < 0 {
-				return "", 0, protowire.ParseError(m)
-			}
-			k = s
-			b = b[m:]
-		case num == 2 && typ == protowire.VarintType:
-			uv, m := protowire.ConsumeVarint(b)
-			if m < 0 {
-				return "", 0, protowire.ParseError(m)
-			}
-			v = int64(uv)
-			b = b[m:]
-		default:
-			m := protowire.ConsumeFieldValue(num, typ, b)
-			if m < 0 {
-				return "", 0, protowire.ParseError(m)
-			}
-			b = b[m:]
-		}
-	}
-	return k, v, nil
-}
-
-func decodeGetStatsOnlineIPListResponse(b []byte) (map[string]int64, error) {
-	ips := make(map[string]int64)
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return nil, protowire.ParseError(n)
-		}
-		b = b[n:]
-		if num == 2 && typ == protowire.BytesType {
-			entry, m := protowire.ConsumeBytes(b)
-			if m < 0 {
-				return nil, protowire.ParseError(m)
-			}
-			ip, ts, err := decodeMapStringInt64Entry(entry)
-			if err != nil {
-				return nil, err
-			}
-			if ip != "" {
-				ips[ip] = ts
-			}
-			b = b[m:]
-		} else {
-			m := protowire.ConsumeFieldValue(num, typ, b)
-			if m < 0 {
-				return nil, protowire.ParseError(m)
-			}
-			b = b[m:]
-		}
-	}
-	return ips, nil
-}
-
 func decodeSysStatsResponse(b []byte) (SysStats, error) {
 	var s SysStats
 	for len(b) > 0 {
@@ -647,34 +538,6 @@ func decodeSysStatsResponse(b []byte) (SysStats, error) {
 		}
 	}
 	return s, nil
-}
-
-func decodeGetAllOnlineUsersResponse(b []byte) ([]string, error) {
-	var users []string
-	for len(b) > 0 {
-		num, typ, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return nil, protowire.ParseError(n)
-		}
-		b = b[n:]
-		if num == 1 && typ == protowire.BytesType {
-			s, m := protowire.ConsumeString(b)
-			if m < 0 {
-				return nil, protowire.ParseError(m)
-			}
-			if s != "" {
-				users = append(users, s)
-			}
-			b = b[m:]
-		} else {
-			m := protowire.ConsumeFieldValue(num, typ, b)
-			if m < 0 {
-				return nil, protowire.ParseError(m)
-			}
-			b = b[m:]
-		}
-	}
-	return users, nil
 }
 
 func encodeGetUsersStatsRequest(includeTraffic, reset bool) []byte {

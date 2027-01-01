@@ -74,9 +74,9 @@
     return { inboundIds, serverIds }
   })
 
-  // Server editor state (new servers default to disabled)
+  // Server editor state (new servers open at top; existing servers edit inline on the card)
   let editingServer = $state<ServerInfo | null>(null)
-  let showServerForm = $state(false)
+  let showCreateServerForm = $state(false)
   let serverForm = $state({
     name: '',
     mode: 'direct' as 'direct' | 'agent',
@@ -109,14 +109,25 @@
   let savingServer = $state(false)
 
   $effect(() => {
-    if (editingFlowInboundId === null && quotaServerId === null && calibrateServerId === null) {
+    if (
+      editingFlowInboundId === null &&
+      quotaServerId === null &&
+      calibrateServerId === null &&
+      editingServer === null &&
+      !showCreateServerForm
+    ) {
       return
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !confirmStore.options) {
-        editingFlowInboundId = null
-        quotaServerId = null
-        calibrateServerId = null
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || confirmStore.options) {
+        return
+      }
+      editingFlowInboundId = null
+      quotaServerId = null
+      calibrateServerId = null
+      if (!savingServer) {
+        editingServer = null
+        showCreateServerForm = false
       }
     }
     return on(window, 'keydown', onKeyDown)
@@ -125,12 +136,20 @@
   function openQuotaEditor(sv: ServerInfo) {
     if (!isSeedAdmin) return
     calibrateServerId = null
+    if (!savingServer) {
+      editingServer = null
+      showCreateServerForm = false
+    }
     quotaServerId = quotaServerId === sv.id ? null : sv.id
   }
 
   function openCalibrateEditor(sv: ServerInfo) {
     if (!isSeedAdmin || sv.monthly_quota_bytes <= 0) return
     quotaServerId = null
+    if (!savingServer) {
+      editingServer = null
+      showCreateServerForm = false
+    }
     calibrateServerId = calibrateServerId === sv.id ? null : sv.id
   }
 
@@ -200,18 +219,28 @@
   }
 
   function openCreateServer() {
-    if (!isSeedAdmin) return
+    if (!isSeedAdmin || savingServer) return
     editingServer = null
+    quotaServerId = null
+    calibrateServerId = null
     serverForm = {
       name: '',
       mode: 'direct',
       grpc_addr: '127.0.0.1:10085',
       enabled: false,
     }
-    showServerForm = true
+    showCreateServerForm = true
   }
 
   function openEditServer(sv: ServerInfo) {
+    if (savingServer || busyServerIds.has(sv.id)) return
+    if (editingServer?.id === sv.id) {
+      editingServer = null
+      return
+    }
+    showCreateServerForm = false
+    quotaServerId = null
+    calibrateServerId = null
     editingServer = sv
     serverForm = {
       name: sv.name,
@@ -219,7 +248,6 @@
       grpc_addr: sv.grpc_addr,
       enabled: sv.enabled,
     }
-    showServerForm = true
   }
 
   $effect(() => {
@@ -234,9 +262,8 @@
   })
 
   $effect(() => {
-    if (!savingServer && showServerForm && editingServer && !editingServerLive) {
+    if (!savingServer && editingServer && !editingServerLive) {
       editingServer = null
-      showServerForm = false
     } else if (editingServerProtected && editingServerLive) {
       serverForm.enabled = editingServerLive.enabled
     }
@@ -245,28 +272,35 @@
   async function handleSaveServer(e: SubmitEvent) {
     e.preventDefault()
     if (savingServer) return
+    const editTarget = editingServer
+    if (editTarget && busyServerIds.has(editTarget.id)) return
     savingServer = true
+    if (editTarget) {
+      busyServerIds.add(editTarget.id)
+    }
     try {
-      if (editingServer) {
+      if (editTarget) {
+        const liveTarget = data.servers.find((s) => s.id === editTarget.id) ?? editTarget
+        const isProtected = protectedInfra.serverIds.has(editTarget.id)
         const payload = {
           name: serverForm.name,
           grpc_addr:
-            editingServer.mode === 'agent'
-              ? editingServer.grpc_addr
-              : !isSeedAdmin && editingServerLive
-                ? editingServerLive.grpc_addr
+            editTarget.mode === 'agent'
+              ? editTarget.grpc_addr
+              : !isSeedAdmin
+                ? liveTarget.grpc_addr
                 : serverForm.grpc_addr,
-          enabled:
-            editingServerProtected && editingServerLive
-              ? editingServerLive.enabled
-              : serverForm.enabled,
+          enabled: isProtected ? liveTarget.enabled : serverForm.enabled,
         }
-        const updated = await adminApi.updateServer(editingServer.id, payload)
+        const updated = await adminApi.updateServer(editTarget.id, payload)
         adminStore.upsertServer(updated)
         toastStore.show(
           payload.enabled ? 'Xray 节点已更新并触发探测同步' : 'Xray 节点已更新',
           'ok',
         )
+        if (editingServer?.id === editTarget.id) {
+          editingServer = null
+        }
       } else if (serverForm.mode === 'agent') {
         const res = await adminApi.createAgentServer({
           name: serverForm.name,
@@ -279,6 +313,7 @@
           `远程 Agent 节点「${res.server.name}」已创建，请在 10 分钟内完成配对`,
           'ok',
         )
+        showCreateServerForm = false
       } else {
         const payload = {
           name: serverForm.name,
@@ -294,12 +329,15 @@
             : 'Xray 节点已新增（默认禁用，启用后将自动发现 Inbound）',
           'ok',
         )
+        showCreateServerForm = false
       }
-      showServerForm = false
     } catch (err) {
       sessionStore.handleMutationError(err, '保存 Xray 节点失败', { checkForbidden: true })
     } finally {
       savingServer = false
+      if (editTarget) {
+        busyServerIds.delete(editTarget.id)
+      }
     }
   }
 
@@ -389,6 +427,9 @@
         enabled: nextEnabled,
       })
       adminStore.upsertServer(updated)
+      if (editingServer?.id === sv.id) {
+        serverForm.enabled = updated.enabled
+      }
       toastStore.show(
         nextEnabled
           ? `已启用 Xray 节点「${sv.name}」并完成 Inbound 自动发现`
@@ -430,7 +471,6 @@
       if (calibrateServerId === sv.id) calibrateServerId = null
       if (editingServer?.id === sv.id) {
         editingServer = null
-        showServerForm = false
       }
       if (editingFlowInboundId !== null && childInboundIds.has(editingFlowInboundId)) {
         editingFlowInboundId = null
@@ -569,6 +609,7 @@
       {#if isSeedAdmin}
         <button
           type="button"
+          disabled={savingServer}
           onclick={openCreateServer}
           class="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
         >
@@ -667,82 +708,81 @@
       </div>
     {/if}
 
-    {#if showServerForm}
+    {#if showCreateServerForm && !editingServer}
       <form
         onsubmit={(e) => void handleSaveServer(e)}
         class="panel-subtle mb-5 space-y-3 p-4"
         style="border-color: var(--accent-border)"
       >
         <h4 class="text-xs font-semibold" style="color: var(--accent-text)">
-          {editingServer
-            ? `编辑 Xray 节点：${editingServer.name}${editingServer.mode === 'agent' ? '（远程 Agent 模式）' : ''}`
-            : '新增 Xray Core 节点'}
+          新增 Xray Core 节点
         </h4>
-        {#if !editingServer}
-          <fieldset class="space-y-1.5">
-            <legend class="text-[11px]" style="color: var(--text-muted)">接入方式</legend>
-            <div class="grid gap-2 sm:grid-cols-2">
-              <label
-                class="flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs transition"
-                style={serverForm.mode === 'direct'
-                  ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
-                  : 'background-color: var(--surface); border: 1px solid var(--border)'}
-              >
-                <input
-                  type="radio"
-                  name="sv-mode"
-                  value="direct"
-                  bind:group={serverForm.mode}
-                  onchange={() => {
-                    serverForm.enabled = false
-                  }}
-                  class="mt-0.5"
-                />
-                <span>
-                  <strong class="block">直连 Xray gRPC</strong>
-                  <span class="text-[11px]" style="color: var(--text-muted)">适合本机 127.0.0.1 或内网直连</span>
-                </span>
-              </label>
-              <label
-                class="flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs transition"
-                style={serverForm.mode === 'agent'
-                  ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
-                  : 'background-color: var(--surface); border: 1px solid var(--border)'}
-              >
-                <input
-                  type="radio"
-                  name="sv-mode"
-                  value="agent"
-                  bind:group={serverForm.mode}
-                  onchange={() => {
-                    serverForm.enabled = true
-                  }}
-                  class="mt-0.5"
-                />
-                <span>
-                  <strong class="block">远程 Agent（PQ 加密 WS）</strong>
-                  <span class="text-[11px]" style="color: var(--text-muted)">VPS 主动出站连回，无需公网开端口或组网</span>
-                </span>
-              </label>
-            </div>
-          </fieldset>
-          {#if serverForm.mode === 'agent' && !data.agent_cf_auth_enabled}
-            <p
-              class="rounded-lg px-3 py-2 text-[11px]"
-              style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+        <fieldset class="space-y-1.5">
+          <legend class="text-[11px]" style="color: var(--text-muted)">接入方式</legend>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <label
+              class="flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs transition"
+              style={serverForm.mode === 'direct'
+                ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
+                : 'background-color: var(--surface); border: 1px solid var(--border)'}
             >
-              当前生产环境尚未配置 <code>agent_cf_access_audience</code> 与 <code>agent_cf_client_id</code>，请先在服务端配置独立 CF Access Service Auth 应用后再创建远程 Agent（同机节点请直接使用「直连 Xray gRPC」模式）。
-            </p>
-          {/if}
+              <input
+                type="radio"
+                name="sv-mode"
+                value="direct"
+                disabled={savingServer}
+                bind:group={serverForm.mode}
+                onchange={() => {
+                  serverForm.enabled = false
+                }}
+                class="mt-0.5"
+              />
+              <span>
+                <strong class="block">直连 Xray gRPC</strong>
+                <span class="text-[11px]" style="color: var(--text-muted)">适合本机 127.0.0.1 或内网直连</span>
+              </span>
+            </label>
+            <label
+              class="flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs transition"
+              style={serverForm.mode === 'agent'
+                ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border)'
+                : 'background-color: var(--surface); border: 1px solid var(--border)'}
+            >
+              <input
+                type="radio"
+                name="sv-mode"
+                value="agent"
+                disabled={savingServer}
+                bind:group={serverForm.mode}
+                onchange={() => {
+                  serverForm.enabled = true
+                }}
+                class="mt-0.5"
+              />
+              <span>
+                <strong class="block">远程 Agent（PQ 加密 WS）</strong>
+                <span class="text-[11px]" style="color: var(--text-muted)">VPS 主动出站连回，无需公网开端口或组网</span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+        {#if serverForm.mode === 'agent' && !data.agent_cf_auth_enabled}
+          <p
+            class="rounded-lg px-3 py-2 text-[11px]"
+            style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+          >
+            当前生产环境尚未配置 <code>agent_cf_access_audience</code> 与 <code>agent_cf_client_id</code>，请先在服务端配置独立 CF Access Service Auth 应用后再创建远程 Agent（同机节点请直接使用「直连 Xray gRPC」模式）。
+          </p>
         {/if}
         <div class="grid gap-3 {serverForm.mode === 'direct' ? 'sm:grid-cols-2' : ''}">
           <div>
-            <label for="sv-name" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
+            <label for="sv-create-name" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
               节点名称
             </label>
             <input
-              id="sv-name"
+              id="sv-create-name"
               required
+              disabled={savingServer}
               bind:value={serverForm.name}
               placeholder="例如：local / jp-01"
               class="panel-input w-full px-3 py-2 text-base sm:text-xs"
@@ -750,13 +790,13 @@
           </div>
           {#if serverForm.mode === 'direct'}
             <div>
-              <label for="sv-grpc" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
-                Xray gRPC 地址{!isSeedAdmin ? '（仅种子超管可修改）' : ''}
+              <label for="sv-create-grpc" class="mb-1 block text-[11px]" style="color: var(--text-muted)">
+                Xray gRPC 地址
               </label>
               <input
-                id="sv-grpc"
+                id="sv-create-grpc"
                 required
-                disabled={!isSeedAdmin}
+                disabled={savingServer}
                 bind:value={serverForm.grpc_addr}
                 placeholder="127.0.0.1:10085"
                 autocomplete="off"
@@ -768,34 +808,23 @@
           {/if}
         </div>
         <div class="flex flex-wrap items-center gap-5 pt-1 text-xs">
-          <label
-            class="inline-flex items-center gap-2 {editingServerProtected
-              ? 'cursor-not-allowed opacity-60'
-              : 'cursor-pointer'}"
-          >
-            <input
-              type="checkbox"
-              disabled={editingServerProtected}
-              bind:checked={serverForm.enabled}
-            />
-            <span>
-              启用节点（自动发现 Inbound 并同步用户）{editingServerProtected
-                ? '（已关联受保护管理员，仅种子超管可启停）'
-                : ''}
-            </span>
+          <label class="inline-flex cursor-pointer items-center gap-2">
+            <input type="checkbox" disabled={savingServer} bind:checked={serverForm.enabled} />
+            <span>启用节点（自动发现 Inbound 并同步用户）</span>
           </label>
         </div>
         <div class="flex justify-end gap-2 pt-1">
           <button
             type="button"
-            onclick={() => (showServerForm = false)}
+            disabled={savingServer}
+            onclick={() => (showCreateServerForm = false)}
             class="btn-secondary px-3 py-1.5 text-xs"
           >
             取消
           </button>
           <button
             type="submit"
-            disabled={savingServer || (!editingServer && serverForm.mode === 'agent' && !data.agent_cf_auth_enabled)}
+            disabled={savingServer || (serverForm.mode === 'agent' && !data.agent_cf_auth_enabled)}
             class="btn-primary px-4 py-1.5 text-xs"
           >
             {savingServer ? '保存中...' : '保存'}
@@ -825,6 +854,7 @@
         )}
         {const isEditingQuota = $derived(quotaServerId === sv.id)}
         {const isCalibrating = $derived(calibrateServerId === sv.id)}
+        {const isEditingServer = $derived(editingServer?.id === sv.id)}
         <div class="panel-subtle">
           <!-- Server Header -->
           <div
@@ -1015,7 +1045,8 @@
                 {/if}
                 <button
                   type="button"
-                  disabled={serverBusy}
+                  disabled={serverBusy || savingServer}
+                  aria-expanded={isEditingServer}
                   onclick={() => openEditServer(sv)}
                   class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
                 >
@@ -1121,6 +1152,101 @@
                 }}
               />
             {/key}
+          {/if}
+
+          <!-- Inline Server Editor -->
+          {#if isEditingServer}
+            {const editLocked = $derived(savingServer || serverBusy)}
+            <form
+              onsubmit={(e) => void handleSaveServer(e)}
+              class="space-y-3 border-b p-3.5 text-xs"
+              style="border-color: var(--border); background-color: var(--surface)"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold">
+                  编辑 Xray 节点「{sv.name}」{sv.mode === 'agent' ? '（远程 Agent 模式）' : ''}
+                </span>
+                <span class="text-[11px]" style="color: var(--text-muted)">
+                  按 Esc 或点击取消关闭
+                </span>
+              </div>
+              <div class="grid gap-3 {serverForm.mode === 'direct' ? 'sm:grid-cols-2' : ''}">
+                <div>
+                  <label
+                    for={`sv-name-${sv.id}`}
+                    class="mb-1 block text-[11px]"
+                    style="color: var(--text-muted)"
+                  >
+                    节点名称
+                  </label>
+                  <input
+                    id={`sv-name-${sv.id}`}
+                    required
+                    disabled={editLocked}
+                    bind:value={serverForm.name}
+                    placeholder="例如：local / jp-01"
+                    class="panel-input w-full px-2.5 py-1.5 text-base sm:text-xs"
+                  />
+                </div>
+                {#if serverForm.mode === 'direct'}
+                  <div>
+                    <label
+                      for={`sv-grpc-${sv.id}`}
+                      class="mb-1 block text-[11px]"
+                      style="color: var(--text-muted)"
+                    >
+                      Xray gRPC 地址{!isSeedAdmin ? '（仅种子超管可修改）' : ''}
+                    </label>
+                    <input
+                      id={`sv-grpc-${sv.id}`}
+                      required
+                      disabled={!isSeedAdmin || editLocked}
+                      bind:value={serverForm.grpc_addr}
+                      placeholder="127.0.0.1:10085"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck={false}
+                      class="panel-input w-full px-2.5 py-1.5 font-mono text-base sm:text-xs"
+                    />
+                  </div>
+                {/if}
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                <label
+                  class="inline-flex items-center gap-2 {editingServerProtected || editLocked
+                    ? 'cursor-not-allowed opacity-60'
+                    : 'cursor-pointer'}"
+                >
+                  <input
+                    type="checkbox"
+                    disabled={editingServerProtected || editLocked}
+                    bind:checked={serverForm.enabled}
+                  />
+                  <span>
+                    启用节点（自动发现 Inbound 并同步用户）{editingServerProtected
+                      ? '（已关联受保护管理员，仅种子超管可启停）'
+                      : ''}
+                  </span>
+                </label>
+                <div class="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={editLocked}
+                    class="btn-primary px-3 py-1.5 text-xs"
+                  >
+                    {savingServer ? '保存中…' : '保存节点'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingServer}
+                    onclick={() => (editingServer = null)}
+                    class="btn-secondary px-3 py-1.5 text-xs"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            </form>
           {/if}
 
           <!-- Nested Server Inbounds -->

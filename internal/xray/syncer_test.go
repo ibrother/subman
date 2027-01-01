@@ -20,19 +20,14 @@ import (
 
 // fakeXrayServer speaks real Xray-core gRPC wire protocol over loopback TCP for end-to-end tests.
 type fakeXrayServer struct {
-	mu                    sync.Mutex
-	users                 map[string]map[string]InboundUser // tag -> email -> user
-	stats                 map[string]int64
-	onlineIPs             map[string]map[string]int64 // stat name -> ip -> unix ts
-	disableUsersStats     bool
-	disableAllOnlineUsers bool
-	disableIPList         bool
-	usersStatsCalls       int
-	allOnlineCalls        int
-	ipListCalls           int
-	onlineCalls           int
-	grpcSrv               *grpc.Server
-	addr                  string
+	mu                sync.Mutex
+	users             map[string]map[string]InboundUser // tag -> email -> user
+	stats             map[string]int64
+	onlineIPs         map[string]map[string]int64 // stat name -> ip -> unix ts
+	disableUsersStats bool
+	usersStatsCalls   int
+	grpcSrv           *grpc.Server
+	addr              string
 }
 
 func startFakeXray(t *testing.T) *fakeXrayServer {
@@ -95,90 +90,11 @@ func (f *fakeXrayServer) handleUnknown(_ any, stream grpc.ServerStream) error {
 		return f.handleListInbounds(stream)
 	case MethodQueryStats:
 		return f.handleQueryStats(stream, req.Data)
-	case MethodGetStatsOnline:
-		return f.handleGetStatsOnline(stream, req.Data)
-	case MethodGetStatsOnlineIPList:
-		return f.handleGetStatsOnlineIPList(stream, req.Data)
-	case MethodGetAllOnlineUsers:
-		return f.handleGetAllOnlineUsers(stream)
 	case MethodGetUsersStats:
 		return f.handleGetUsersStats(stream, req.Data)
 	default:
 		return status.Errorf(codes.Unimplemented, "unknown method %s", method)
 	}
-}
-
-func parseGetStatsName(data []byte) string {
-	var name string
-	for len(data) > 0 {
-		num, typ, n := protowire.ConsumeTag(data)
-		data = data[n:]
-		if num == 1 && typ == protowire.BytesType {
-			s, m := protowire.ConsumeString(data)
-			name = s
-			data = data[m:]
-		} else {
-			m := protowire.ConsumeFieldValue(num, typ, data)
-			data = data[m:]
-		}
-	}
-	return name
-}
-
-func (f *fakeXrayServer) handleGetStatsOnline(stream grpc.ServerStream, data []byte) error {
-	name := parseGetStatsName(data)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.onlineCalls++
-	ips, ok := f.onlineIPs[name]
-	if !ok {
-		return status.Errorf(codes.NotFound, "%s not found.", name)
-	}
-	var st []byte
-	st = appendStringField(st, 1, name)
-	st = appendVarintField(st, 2, uint64(len(ips)))
-	var resp []byte
-	resp = appendBytesField(resp, 1, st)
-	return stream.SendMsg(&rawMessage{Data: resp})
-}
-
-func (f *fakeXrayServer) handleGetStatsOnlineIPList(stream grpc.ServerStream, data []byte) error {
-	name := parseGetStatsName(data)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.ipListCalls++
-	if f.disableIPList {
-		return status.Error(codes.Unimplemented, "GetStatsOnlineIpList not implemented")
-	}
-	ips, ok := f.onlineIPs[name]
-	if !ok {
-		return status.Errorf(codes.NotFound, "%s not found.", name)
-	}
-	var resp []byte
-	resp = appendStringField(resp, 1, name)
-	for ip, ts := range ips {
-		var entry []byte
-		entry = appendStringField(entry, 1, ip)
-		entry = appendVarintField(entry, 2, uint64(ts))
-		resp = appendBytesField(resp, 2, entry)
-	}
-	return stream.SendMsg(&rawMessage{Data: resp})
-}
-
-func (f *fakeXrayServer) handleGetAllOnlineUsers(stream grpc.ServerStream) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.allOnlineCalls++
-	if f.disableAllOnlineUsers {
-		return status.Error(codes.Unimplemented, "GetAllOnlineUsers not implemented")
-	}
-	var resp []byte
-	for name, ips := range f.onlineIPs {
-		if len(ips) > 0 {
-			resp = appendStringField(resp, 1, name)
-		}
-	}
-	return stream.SendMsg(&rawMessage{Data: resp})
 }
 
 func (f *fakeXrayServer) handleGetUsersStats(stream grpc.ServerStream, _ []byte) error {
@@ -590,7 +506,7 @@ func TestSyncerEndToEndGRPC(t *testing.T) {
 	}
 }
 
-func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
+func TestGetOnlineSnapshotUsesGetUsersStats(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -625,69 +541,30 @@ func TestGetOnlineSnapshotFallbackChain(t *testing.T) {
 	mgr := NewManager(store, time.Minute, time.Minute, nil)
 	t.Cleanup(mgr.Close)
 
-	// Tier 1: GetUsersStats supported -> 1 RPC total regardless of user count.
+	// Single RPC via GetUsersStats regardless of user count.
 	snap := mgr.GetOnlineSnapshot(ctx)
 	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
-		t.Fatalf("tier1 unexpected snapshot: %+v", snap)
+		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 	if len(snap.Users) != 1 || snap.Users[0].Email != "alice@example.com" || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
-		t.Fatalf("tier1 unexpected users: %+v", snap.Users)
+		t.Fatalf("unexpected users: %+v", snap.Users)
 	}
 	fake.mu.Lock()
-	if fake.usersStatsCalls != 1 || fake.allOnlineCalls != 0 || fake.ipListCalls != 0 || fake.onlineCalls != 0 {
-		t.Fatalf("tier1 expected 1 GetUsersStats RPC only, got usersStats=%d allOnline=%d ipList=%d online=%d",
-			fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls)
+	if fake.usersStatsCalls != 1 {
+		t.Fatalf("expected exactly 1 GetUsersStats RPC, got %d", fake.usersStatsCalls)
 	}
 	fake.disableUsersStats = true
-	fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls = 0, 0, 0, 0
+	fake.usersStatsCalls = 0
 	fake.mu.Unlock()
 
-	// Tier 2: GetUsersStats Unimplemented -> GetAllOnlineUsers filters out offline bob, then queries IP list only for online alice.
+	// No legacy fallback: when GetUsersStats fails, error is surfaced directly.
 	snap = mgr.GetOnlineSnapshot(ctx)
-	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
-		t.Fatalf("tier2 unexpected snapshot: %+v", snap)
-	}
-	if len(snap.Users) != 1 || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
-		t.Fatalf("tier2 unexpected users: %+v", snap.Users)
+	if len(snap.Errors) != 1 || snap.OnlineUsersCount != 0 {
+		t.Fatalf("expected error without fallback when GetUsersStats is unimplemented, got %+v", snap)
 	}
 	fake.mu.Lock()
-	if fake.usersStatsCalls != 1 || fake.allOnlineCalls != 1 || fake.ipListCalls != 1 || fake.onlineCalls != 0 {
-		t.Fatalf("tier2 expected usersStats=1 allOnline=1 ipList=1 online=0, got usersStats=%d allOnline=%d ipList=%d online=%d",
-			fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls)
-	}
-	fake.disableAllOnlineUsers = true
-	fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls = 0, 0, 0, 0
-	fake.mu.Unlock()
-
-	// Tier 3: GetUsersStats & GetAllOnlineUsers Unimplemented -> falls back to per-user GetStatsOnlineIpList for all enabled users.
-	snap = mgr.GetOnlineSnapshot(ctx)
-	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
-		t.Fatalf("tier3 unexpected snapshot: %+v", snap)
-	}
-	if len(snap.Users) != 1 || len(snap.Users[0].IPs) != 2 || snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[1].IP != "2001:db8::42" {
-		t.Fatalf("tier3 unexpected users: %+v", snap.Users)
-	}
-	fake.mu.Lock()
-	if fake.usersStatsCalls != 1 || fake.allOnlineCalls != 1 || fake.ipListCalls != 2 || fake.onlineCalls != 0 {
-		t.Fatalf("tier3 expected usersStats=1 allOnline=1 ipList=2 online=0, got usersStats=%d allOnline=%d ipList=%d online=%d",
-			fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls)
-	}
-	fake.disableIPList = true
-	fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls = 0, 0, 0, 0
-	fake.mu.Unlock()
-
-	// Tier 4: GetUsersStats, GetAllOnlineUsers & GetStatsOnlineIpList Unimplemented -> falls back to GetStatsOnline.
-	snap = mgr.GetOnlineSnapshot(ctx)
-	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
-		t.Fatalf("tier4 unexpected snapshot: %+v", snap)
-	}
-	if len(snap.Users) != 1 || snap.Users[0].OnlineCount != 2 || len(snap.Users[0].IPs) != 0 {
-		t.Fatalf("tier4 unexpected users: %+v", snap.Users)
-	}
-	fake.mu.Lock()
-	if fake.usersStatsCalls != 1 || fake.allOnlineCalls != 1 || fake.ipListCalls != 1 || fake.onlineCalls != 2 {
-		t.Fatalf("tier4 expected usersStats=1 allOnline=1 ipList=1 online=2, got usersStats=%d allOnline=%d ipList=%d online=%d",
-			fake.usersStatsCalls, fake.allOnlineCalls, fake.ipListCalls, fake.onlineCalls)
+	if fake.usersStatsCalls != 1 {
+		t.Fatalf("expected 1 GetUsersStats attempt on error, got %d", fake.usersStatsCalls)
 	}
 	fake.mu.Unlock()
 }
@@ -933,5 +810,111 @@ func TestResetConnectionsWakesTransientFailure(t *testing.T) {
 	fake2.mu.Unlock()
 	if !hasAlice {
 		t.Fatalf("expected %s to exist on restarted server %d", alice.XrayEmail(), sv.ID)
+	}
+}
+
+func TestListServerRuntimeInfoDoesNotCacheDisabledState(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	fake := startFakeXray(t)
+	sv, err := store.CreateServer(ctx, "edge-toggle", fake.addr, false)
+	if err != nil {
+		t.Fatalf("create disabled server: %v", err)
+	}
+
+	mgr := NewManager(store, time.Minute, time.Minute, nil)
+	t.Cleanup(mgr.Close)
+	mgr.versions.SetCachedLocalVersionForTest("v26.12.1", time.Now())
+
+	// Query runtime while server is disabled -> reports disabled note without caching it.
+	rtDisabled := mgr.ListServerRuntimeInfo(ctx, []db.Server{sv}, false)
+	if got := rtDisabled[sv.ID]; got.VersionNote != "节点已停用" || got.XrayVersion != "" {
+		t.Fatalf("disabled runtime = %+v, want VersionNote=节点已停用", got)
+	}
+	mgr.stateMu.Lock()
+	_, cachedWhileDisabled := mgr.runtimeState[sv.ID]
+	mgr.stateMu.Unlock()
+	if cachedWhileDisabled {
+		t.Fatalf("disabled server must not be cached in runtimeState")
+	}
+
+	// Re-enable server and query with forceRefresh=false -> must immediately probe fresh runtime.
+	sv.Enabled = true
+	rtEnabled := mgr.ListServerRuntimeInfo(ctx, []db.Server{sv}, false)
+	if got := rtEnabled[sv.ID]; got.XrayVersion != "v26.12.1" || got.VersionNote == "节点已停用" {
+		t.Fatalf("re-enabled runtime must not serve stale disabled cache, got %+v", got)
+	}
+
+	// Disable again -> must immediately report disabled even though enabled runtime was cached.
+	sv.Enabled = false
+	rtDisabledAgain := mgr.ListServerRuntimeInfo(ctx, []db.Server{sv}, false)
+	if got := rtDisabledAgain[sv.ID]; got.VersionNote != "节点已停用" {
+		t.Fatalf("re-disabled runtime = %+v, want VersionNote=节点已停用", got)
+	}
+}
+
+type dupOnlineClient struct {
+	Client
+	stats []UserOnlineStat
+}
+
+func (c dupOnlineClient) GetUsersStats(_ context.Context, _, _ bool) ([]UserOnlineStat, error) {
+	return c.stats, nil
+}
+func (c dupOnlineClient) Close() error { return nil }
+
+func TestGetOnlineSnapshotDeduplicatesOverlappingIPs(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if _, err := store.CreateServer(ctx, "edge-dup", "127.0.0.1:19999", true); err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	alice, _, err := store.GetOrProvisionUser(ctx, "alice@example.com", false, "11111111-1111-4111-8111-111111111111", "tok1")
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+
+	mgr := NewManager(store, time.Minute, time.Minute, nil)
+	mgr.dial = func(_ string) (Client, error) {
+		return dupOnlineClient{
+			stats: []UserOnlineStat{
+				{
+					Email: alice.XrayEmail(),
+					IPs: []UserOnlineIPEntry{
+						{IP: "198.51.100.10", LastSeen: 100},
+						{IP: "198.51.100.10", LastSeen: 150},
+					},
+				},
+				{
+					Email: alice.XrayEmail(),
+					IPs: []UserOnlineIPEntry{
+						{IP: "198.51.100.10", LastSeen: 250},
+						{IP: "203.0.113.7", LastSeen: 200},
+					},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(mgr.Close)
+
+	snap := mgr.GetOnlineSnapshot(ctx)
+	if len(snap.Errors) != 0 || snap.OnlineUsersCount != 1 || snap.OnlineIPsCount != 2 {
+		t.Fatalf("unexpected deduplicated snapshot: %+v", snap)
+	}
+	if len(snap.Users) != 1 || snap.Users[0].OnlineCount != 2 || len(snap.Users[0].IPs) != 2 {
+		t.Fatalf("unexpected deduplicated user: %+v", snap.Users)
+	}
+	if snap.Users[0].IPs[0].IP != "198.51.100.10" || snap.Users[0].IPs[0].LastSeenAt != 250 || snap.Users[0].IPs[1].IP != "203.0.113.7" {
+		t.Fatalf("expected deduplicated IPs with max LastSeenAt=250, got %+v", snap.Users[0].IPs)
 	}
 }

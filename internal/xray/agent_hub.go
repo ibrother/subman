@@ -247,44 +247,57 @@ func (h *AgentHub) call(ctx context.Context, serverID int64, method string, req,
 	return sess.Call(callCtx, method, req, resp)
 }
 
-func (h *AgentHub) ListInbounds(ctx context.Context, serverID int64) ([]InboundInfo, error) {
+// Executor returns an agentrpc.Executor that dispatches semantic Xray operations
+// over the active PQ-encrypted WebSocket session for serverID.
+func (h *AgentHub) Executor(serverID int64) agentrpc.Executor {
+	return agentServerExecutor{hub: h, serverID: serverID}
+}
+
+type agentServerExecutor struct {
+	hub      *AgentHub
+	serverID int64
+}
+
+var _ agentrpc.Executor = agentServerExecutor{}
+
+func (e agentServerExecutor) ListInbounds(ctx context.Context) ([]InboundInfo, error) {
 	var resp agentrpc.ListInboundsResp
-	if err := h.call(ctx, serverID, agentrpc.MethodListInbounds, nil, &resp); err != nil {
+	if err := e.hub.call(ctx, e.serverID, agentrpc.MethodListInbounds, nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Inbounds, nil
 }
 
-func (h *AgentHub) SyncServer(ctx context.Context, serverID int64, req agentrpc.SyncServerReq) (agentrpc.SyncServerResp, error) {
+func (e agentServerExecutor) SyncServer(ctx context.Context, req agentrpc.SyncServerReq) (agentrpc.SyncServerResp, error) {
 	var resp agentrpc.SyncServerResp
-	err := h.call(ctx, serverID, agentrpc.MethodSyncServer, req, &resp)
+	err := e.hub.call(ctx, e.serverID, agentrpc.MethodSyncServer, req, &resp)
 	return resp, err
 }
 
-func (h *AgentHub) SyncUser(ctx context.Context, serverID int64, req agentrpc.SyncUserReq) (agentrpc.SyncUserResp, error) {
+func (e agentServerExecutor) SyncUser(ctx context.Context, req agentrpc.SyncUserReq) (agentrpc.SyncUserResp, error) {
 	var resp agentrpc.SyncUserResp
-	err := h.call(ctx, serverID, agentrpc.MethodSyncUser, req, &resp)
+	err := e.hub.call(ctx, e.serverID, agentrpc.MethodSyncUser, req, &resp)
 	return resp, err
 }
 
-func (h *AgentHub) CollectStats(ctx context.Context, serverID int64, reset bool) ([]StatEntry, error) {
+func (e agentServerExecutor) CollectStats(ctx context.Context, reset bool) ([]StatEntry, error) {
 	var resp agentrpc.CollectStatsResp
-	if err := h.call(ctx, serverID, agentrpc.MethodCollectStats, agentrpc.CollectStatsReq{Reset: reset}, &resp); err != nil {
+	if err := e.hub.call(ctx, e.serverID, agentrpc.MethodCollectStats, agentrpc.CollectStatsReq{Reset: reset}, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Entries, nil
 }
 
-func (h *AgentHub) GetOnline(ctx context.Context, serverID int64, userEmails []string) ([]agentrpc.OnlineUserEntry, error) {
+func (e agentServerExecutor) GetOnline(ctx context.Context, userEmails []string) ([]agentrpc.OnlineUserEntry, error) {
 	var resp agentrpc.GetOnlineResp
-	if err := h.call(ctx, serverID, agentrpc.MethodGetOnline, agentrpc.GetOnlineReq{UserEmails: userEmails}, &resp); err != nil {
+	if err := e.hub.call(ctx, e.serverID, agentrpc.MethodGetOnline, agentrpc.GetOnlineReq{UserEmails: userEmails}, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Users, nil
 }
 
-func (h *AgentHub) GetRuntime(ctx context.Context, serverID int64) (agentrpc.GetRuntimeResp, error) {
+func (e agentServerExecutor) GetRuntime(ctx context.Context) (agentrpc.GetRuntimeResp, error) {
 	var resp agentrpc.GetRuntimeResp
-	err := h.call(ctx, serverID, agentrpc.MethodGetRuntime, nil, &resp)
+	err := e.hub.call(ctx, e.serverID, agentrpc.MethodGetRuntime, nil, &resp)
 	return resp, err
 }

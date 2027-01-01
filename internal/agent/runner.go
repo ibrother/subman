@@ -100,6 +100,7 @@ type Runner struct {
 	logger     *slog.Logger
 	xrayClient xrayapi.Client
 	versions   *xrayapi.VersionTracker
+	exec       *agentrpc.LocalExecutor
 
 	xrayMu         sync.Mutex
 	sessMu         sync.Mutex
@@ -128,12 +129,14 @@ func NewRunnerWithClient(id IdentityFile, agentVersion string, client xrayapi.Cl
 	if logger == nil {
 		logger = slog.Default()
 	}
+	versions := xrayapi.NewVersionTracker(id.XrayBinPath)
 	return &Runner{
 		id:         id,
 		version:    agentVersion,
 		logger:     logger,
 		xrayClient: client,
-		versions:   xrayapi.NewVersionTracker(id.XrayBinPath),
+		versions:   versions,
+		exec:       agentrpc.NewLocalExecutor(client, versions, ""),
 		restartCh:  make(chan string, 1),
 	}
 }
@@ -354,7 +357,7 @@ func (r *Runner) registerHandlers(sess *pqws.Session) {
 }
 
 func (r *Runner) handleListInbounds(ctx context.Context, _ jsontext.Value) (any, error) {
-	inbounds, err := r.xrayClient.ListInbounds(ctx)
+	inbounds, err := r.exec.ListInbounds(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -368,67 +371,7 @@ func (r *Runner) handleSyncServer(ctx context.Context, payload jsontext.Value) (
 	}
 	r.xrayMu.Lock()
 	defer r.xrayMu.Unlock()
-
-	var resp agentrpc.SyncServerResp
-	for _, ib := range req.Inbounds {
-		currentUsers, err := r.xrayClient.GetInboundUsers(ctx, ib.Tag)
-		if err != nil {
-			resp.Errors = append(resp.Errors, fmt.Sprintf("inbound %s: %v", ib.Tag, err))
-			continue
-		}
-		present := make(map[string]xrayapi.InboundUser, len(currentUsers))
-		for _, cu := range currentUsers {
-			if strings.HasPrefix(cu.Email, "u_") {
-				present[cu.Email] = cu
-			}
-		}
-
-		desired := make(map[string]string, len(ib.Users))
-		if ib.Enabled {
-			for _, u := range ib.Users {
-				desired[u.Email] = u.UUID
-			}
-		}
-
-		for email := range present {
-			if _, ok := desired[email]; !ok {
-				if err := r.xrayClient.RemoveUser(ctx, ib.Tag, email); err != nil {
-					resp.Errors = append(resp.Errors, fmt.Sprintf("remove %s from %s: %v", email, ib.Tag, err))
-				} else {
-					resp.Removed++
-				}
-			}
-		}
-
-		wantFlow := ""
-		if ib.Protocol == "vless" {
-			wantFlow = strings.TrimSpace(ib.Flow)
-		}
-		for email, wantUUID := range desired {
-			cur, exists := present[email]
-			if !exists {
-				if err := r.xrayClient.AddUser(ctx, ib.Tag, email, ib.Protocol, wantUUID, wantFlow); err != nil {
-					resp.Errors = append(resp.Errors, fmt.Sprintf("add %s to %s: %v", email, ib.Tag, err))
-				} else {
-					resp.Added++
-				}
-				continue
-			}
-			flowMismatch := ib.Protocol == "vless" && cur.Flow != wantFlow
-			if cur.UUID != wantUUID || flowMismatch {
-				if err := r.xrayClient.RemoveUser(ctx, ib.Tag, email); err != nil {
-					resp.Errors = append(resp.Errors, fmt.Sprintf("replace-remove %s on %s: %v", email, ib.Tag, err))
-					continue
-				}
-				if err := r.xrayClient.AddUser(ctx, ib.Tag, email, ib.Protocol, wantUUID, wantFlow); err != nil {
-					resp.Errors = append(resp.Errors, fmt.Sprintf("replace-add %s on %s: %v", email, ib.Tag, err))
-					continue
-				}
-				resp.Updated++
-			}
-		}
-	}
-	return resp, nil
+	return r.exec.SyncServer(ctx, req)
 }
 
 func (r *Runner) handleSyncUser(ctx context.Context, payload jsontext.Value) (any, error) {
@@ -438,25 +381,7 @@ func (r *Runner) handleSyncUser(ctx context.Context, payload jsontext.Value) (an
 	}
 	r.xrayMu.Lock()
 	defer r.xrayMu.Unlock()
-
-	var resp agentrpc.SyncUserResp
-	for _, t := range req.Targets {
-		if !t.ShouldHave || req.RemoveFirst {
-			if err := r.xrayClient.RemoveUser(ctx, t.Tag, req.Email); err != nil {
-				resp.Errors = append(resp.Errors, fmt.Sprintf("%s remove: %v", t.Tag, err))
-			}
-		}
-		if t.ShouldHave {
-			flow := ""
-			if t.Protocol == "vless" {
-				flow = strings.TrimSpace(t.Flow)
-			}
-			if err := r.xrayClient.AddUser(ctx, t.Tag, req.Email, t.Protocol, req.UUID, flow); err != nil {
-				resp.Errors = append(resp.Errors, fmt.Sprintf("%s add: %v", t.Tag, err))
-			}
-		}
-	}
-	return resp, nil
+	return r.exec.SyncUser(ctx, req)
 }
 
 func (r *Runner) handleCollectStats(ctx context.Context, payload jsontext.Value) (any, error) {
@@ -466,7 +391,7 @@ func (r *Runner) handleCollectStats(ctx context.Context, payload jsontext.Value)
 			return nil, err
 		}
 	}
-	entries, err := r.xrayClient.QueryStats(ctx, "", req.Reset)
+	entries, err := r.exec.CollectStats(ctx, req.Reset)
 	if err != nil {
 		return nil, err
 	}
@@ -480,111 +405,13 @@ func (r *Runner) handleGetOnline(ctx context.Context, payload jsontext.Value) (a
 			return nil, err
 		}
 	}
-	allowed := make(map[string]struct{}, len(req.UserEmails))
-	for _, e := range req.UserEmails {
-		allowed[e] = struct{}{}
-	}
-	if len(allowed) == 0 {
-		return agentrpc.GetOnlineResp{Users: []agentrpc.OnlineUserEntry{}}, nil
-	}
-
-	// Fast path: 1 local RPC via GetUsersStats.
-	statsUsers, err := r.xrayClient.GetUsersStats(ctx, false, false)
-	if err == nil {
-		out := make([]agentrpc.OnlineUserEntry, 0, len(statsUsers))
-		for _, us := range statsUsers {
-			if _, ok := allowed[us.Email]; !ok || len(us.IPs) == 0 {
-				continue
-			}
-			entry := agentrpc.OnlineUserEntry{Email: us.Email}
-			for _, ip := range us.IPs {
-				if ip.IP != "" {
-					entry.IPs = append(entry.IPs, agentrpc.OnlineUserIP{IP: ip.IP, LastSeen: ip.LastSeen})
-				}
-			}
-			entry.Count = len(entry.IPs)
-			if entry.Count > 0 {
-				out = append(out, entry)
-			}
-		}
-		return agentrpc.GetOnlineResp{Users: out}, nil
-	}
-	if !xrayapi.IsUnimplementedErr(err) {
+	users, err := r.exec.GetOnline(ctx, req.UserEmails)
+	if err != nil {
 		return nil, err
 	}
-
-	// Fallback: GetAllOnlineUsers pre-filter + GetStatsOnlineIPList / GetStatsOnline.
-	targetEmails := req.UserEmails
-	onlineEntries, err := r.xrayClient.GetAllOnlineUsers(ctx)
-	if err == nil {
-		filtered := make([]string, 0, len(onlineEntries))
-		seen := make(map[string]struct{}, len(onlineEntries))
-		for _, raw := range onlineEntries {
-			email := raw
-			if strings.Contains(raw, ">>>") {
-				_, rest, _ := strings.Cut(raw, ">>>")
-				email, _, _ = strings.Cut(rest, ">>>")
-			}
-			if _, ok := allowed[email]; !ok {
-				continue
-			}
-			if _, dup := seen[email]; dup {
-				continue
-			}
-			seen[email] = struct{}{}
-			filtered = append(filtered, email)
-		}
-		if len(filtered) == 0 {
-			return agentrpc.GetOnlineResp{Users: []agentrpc.OnlineUserEntry{}}, nil
-		}
-		targetEmails = filtered
-	} else if !xrayapi.IsUnimplementedErr(err) {
-		return nil, err
-	}
-
-	out := make([]agentrpc.OnlineUserEntry, 0, len(targetEmails))
-	ipListUnsupported := false
-	for _, email := range targetEmails {
-		statName := fmt.Sprintf("user>>>%s>>>online", email)
-		if !ipListUnsupported {
-			ipMap, err := r.xrayClient.GetStatsOnlineIPList(ctx, statName)
-			if err == nil {
-				if len(ipMap) > 0 {
-					entry := agentrpc.OnlineUserEntry{Email: email, Count: len(ipMap)}
-					for ip, ts := range ipMap {
-						entry.IPs = append(entry.IPs, agentrpc.OnlineUserIP{IP: ip, LastSeen: ts})
-					}
-					out = append(out, entry)
-				}
-				continue
-			}
-			if xrayapi.IsUnimplementedErr(err) {
-				ipListUnsupported = true
-			} else {
-				return nil, err
-			}
-		}
-		cnt, err := r.xrayClient.GetStatsOnline(ctx, statName)
-		if err != nil {
-			return nil, err
-		}
-		if cnt > 0 {
-			out = append(out, agentrpc.OnlineUserEntry{Email: email, Count: int(cnt)})
-		}
-	}
-	return agentrpc.GetOnlineResp{Users: out}, nil
+	return agentrpc.GetOnlineResp{Users: users}, nil
 }
 
 func (r *Runner) handleGetRuntime(ctx context.Context, _ jsontext.Value) (any, error) {
-	ver, note := r.versions.DetectLocalVersion(ctx)
-	resp := agentrpc.GetRuntimeResp{
-		XrayVersion: ver,
-		VersionNote: note,
-	}
-	if sys, err := r.xrayClient.GetSysStats(ctx); err == nil {
-		resp.UptimeSec = sys.UptimeSec
-		resp.AllocBytes = sys.AllocBytes
-		resp.NumGoroutine = sys.NumGoroutine
-	}
-	return resp, nil
+	return r.exec.GetRuntime(ctx)
 }

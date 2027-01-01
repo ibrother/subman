@@ -26,18 +26,15 @@ type (
 )
 
 const (
-	MethodAlterInbound         = xrayapi.MethodAlterInbound
-	MethodGetInboundUsers      = xrayapi.MethodGetInboundUsers
-	MethodListInbounds         = xrayapi.MethodListInbounds
-	MethodQueryStats           = xrayapi.MethodQueryStats
-	MethodGetSysStats          = xrayapi.MethodGetSysStats
-	MethodGetStatsOnline       = xrayapi.MethodGetStatsOnline
-	MethodGetStatsOnlineIPList = xrayapi.MethodGetStatsOnlineIPList
-	MethodGetAllOnlineUsers    = xrayapi.MethodGetAllOnlineUsers
-	MethodGetUsersStats        = xrayapi.MethodGetUsersStats
-	TypeAddUserOperation       = xrayapi.TypeAddUserOperation
-	TypeRemoveUserOperation    = xrayapi.TypeRemoveUserOperation
-	TypeVLESSInboundConfig     = xrayapi.TypeVLESSInboundConfig
+	MethodAlterInbound      = xrayapi.MethodAlterInbound
+	MethodGetInboundUsers   = xrayapi.MethodGetInboundUsers
+	MethodListInbounds      = xrayapi.MethodListInbounds
+	MethodQueryStats        = xrayapi.MethodQueryStats
+	MethodGetSysStats       = xrayapi.MethodGetSysStats
+	MethodGetUsersStats     = xrayapi.MethodGetUsersStats
+	TypeAddUserOperation    = xrayapi.TypeAddUserOperation
+	TypeRemoveUserOperation = xrayapi.TypeRemoveUserOperation
+	TypeVLESSInboundConfig  = xrayapi.TypeVLESSInboundConfig
 )
 
 var (
@@ -45,7 +42,6 @@ var (
 	NewVersionTracker      = xrayapi.NewVersionTracker
 	IsLoopbackAddr         = xrayapi.IsLoopbackAddr
 	ParseXrayVersionOutput = xrayapi.ParseXrayVersionOutput
-	isUnimplementedErr     = xrayapi.IsUnimplementedErr
 )
 
 func appendStringField(b []byte, num protowire.Number, s string) []byte {

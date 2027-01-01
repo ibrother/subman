@@ -55,9 +55,10 @@ type SyncReport struct {
 }
 
 const (
-	dbHeartbeatInterval = 5 * time.Minute
-	runtimeCacheTTL     = 15 * time.Second
-	runtimeErrCacheTTL  = 3 * time.Second
+	dbHeartbeatInterval     = 5 * time.Minute
+	runtimeCacheTTL         = 15 * time.Second
+	runtimeErrCacheTTL      = 3 * time.Second
+	remoteDirectVersionNote = "远程节点（Xray gRPC 未暴露版本号）"
 )
 
 type serverHealthCache struct {
@@ -268,6 +269,10 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 
 	var wg sync.WaitGroup
 	for i, sv := range servers {
+		if !sv.Enabled {
+			results[i] = ServerRuntimeInfo{ServerID: sv.ID, VersionNote: "节点已停用"}
+			continue
+		}
 		if !forceRefresh {
 			m.stateMu.Lock()
 			cached, ok := m.runtimeState[sv.ID]
@@ -281,42 +286,27 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 		wg.Go(func() {
 			info := ServerRuntimeInfo{ServerID: sv.ID}
 			ttl := runtimeCacheTTL
-			if sv.Mode == db.ServerModeAgent {
-				if !sv.Enabled {
-					info.VersionNote = "节点已停用"
-				} else if rt, err := m.agents.GetRuntime(ctx, sv.ID); err == nil {
-					info.XrayVersion = rt.XrayVersion
-					info.VersionNote = rt.VersionNote
-					info.UptimeSec = rt.UptimeSec
-					info.AllocBytes = rt.AllocBytes
-					info.NumGoroutine = rt.NumGoroutine
-				} else {
+			if exec, err := m.executorFor(sv); err != nil {
+				ttl = runtimeErrCacheTTL
+				info.VersionNote = "连接节点失败"
+			} else if rt, err := exec.GetRuntime(ctx); err == nil {
+				info.XrayVersion = rt.XrayVersion
+				info.VersionNote = rt.VersionNote
+				info.UptimeSec = rt.UptimeSec
+				info.AllocBytes = rt.AllocBytes
+				info.NumGoroutine = rt.NumGoroutine
+				if rt.UptimeSec == 0 && rt.AllocBytes == 0 && rt.NumGoroutine == 0 {
 					ttl = runtimeErrCacheTTL
-					if errors.Is(err, ErrAgentOffline) {
-						info.VersionNote = "远程 Agent 未在线"
-					} else {
-						info.VersionNote = "获取远程 Agent 运行状态失败"
-					}
 				}
 			} else {
-				if IsLoopbackAddr(sv.GRPCAddr) {
-					ver, note := m.versions.DetectLocalVersion(ctx)
-					info.XrayVersion = ver
-					info.VersionNote = note
-				} else {
-					info.VersionNote = "远程节点（Xray gRPC 未暴露版本号）"
-				}
-
-				if sv.Enabled {
-					ttl = runtimeErrCacheTTL
-					if client, err := m.getClient(sv.GRPCAddr); err == nil {
-						if sys, err := client.GetSysStats(ctx); err == nil {
-							info.UptimeSec = sys.UptimeSec
-							info.AllocBytes = sys.AllocBytes
-							info.NumGoroutine = sys.NumGoroutine
-							ttl = runtimeCacheTTL
-						}
-					}
+				ttl = runtimeErrCacheTTL
+				switch {
+				case errors.Is(err, ErrAgentOffline):
+					info.VersionNote = "远程 Agent 未在线"
+				case sv.Mode == db.ServerModeAgent:
+					info.VersionNote = "获取远程 Agent 运行状态失败"
+				default:
+					info.VersionNote = "获取节点运行状态失败"
 				}
 			}
 			if ctx.Err() == nil {
@@ -414,6 +404,23 @@ func (m *Manager) getClient(addr string) (Client, error) {
 	}
 	m.clients[addr] = c
 	return c, nil
+}
+
+// executorFor returns the unified semantic Xray executor for sv:
+// remote AgentHub RPC for agent-mode servers, or LocalExecutor over direct gRPC.
+func (m *Manager) executorFor(sv db.Server) (agentrpc.Executor, error) {
+	if sv.Mode == db.ServerModeAgent {
+		return m.agents.Executor(sv.ID), nil
+	}
+	client, err := m.getClient(sv.GRPCAddr)
+	if err != nil {
+		return nil, err
+	}
+	var versions *VersionTracker
+	if IsLoopbackAddr(sv.GRPCAddr) {
+		versions = m.versions
+	}
+	return agentrpc.NewLocalExecutor(client, versions, remoteDirectVersionNote), nil
 }
 
 // ResetConnections wakes up all cached gRPC clients that may be sleeping in
@@ -615,15 +622,11 @@ func inboundSignature(inputs []db.DiscoveredInboundInput) string {
 	return strings.Join(parts, ";")
 }
 
-func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, client Client, forcePersist bool) ([]db.ServerInbound, error) {
-	allInbounds, err := client.ListInbounds(ctx)
+func (m *Manager) discoverAndPersistInbounds(ctx context.Context, sv db.Server, exec agentrpc.Executor, forcePersist bool) ([]db.ServerInbound, error) {
+	allInbounds, err := exec.ListInbounds(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return m.persistDiscoveredInbounds(ctx, sv, allInbounds, forcePersist)
-}
-
-func (m *Manager) persistDiscoveredInbounds(ctx context.Context, sv db.Server, allInbounds []InboundInfo, forcePersist bool) ([]db.ServerInbound, error) {
 
 	liveInputs := make([]db.DiscoveredInboundInput, 0, len(allInbounds))
 	seenTag := make(map[string]string, len(allInbounds))
@@ -715,28 +718,13 @@ func (m *Manager) RefreshDiscoveredInbounds(ctx context.Context) []string {
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Go(func() {
-			if sv.Mode == db.ServerModeAgent {
-				allInbounds, err := m.agents.ListInbounds(ctx, sv.ID)
-				if err != nil {
-					errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
-					return
-				}
-				if _, err := m.persistDiscoveredInbounds(ctx, sv, allInbounds, true); err != nil {
-					errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
-					return
-				}
-				m.recordServerHealth(ctx, sv.ID, true, "", true)
-				return
-			}
-			client, err := m.getClient(sv.GRPCAddr)
+			exec, err := m.executorFor(sv)
 			if err != nil {
 				errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
 				return
 			}
-			if _, err := m.discoverAndPersistInbounds(ctx, sv, client, true); err != nil {
+			if _, err := m.discoverAndPersistInbounds(ctx, sv, exec, true); err != nil {
 				errsByIdx[i] = fmt.Sprintf("%s: %v", sv.Name, err)
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), true)
 				return
@@ -769,137 +757,55 @@ func (m *Manager) syncServer(ctx context.Context, sv db.Server) ServerSyncResult
 		return res
 	}
 
-	if sv.Mode == db.ServerModeAgent {
-		allInbounds, err := m.agents.ListInbounds(ctx, sv.ID)
-		if err != nil {
-			res.Error = err.Error()
-			m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
-			return res
-		}
-		inbounds, err := m.persistDiscoveredInbounds(ctx, sv, allInbounds, false)
-		if err != nil {
-			res.Error = err.Error()
-			m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
-			return res
-		}
-		if len(inbounds) == 0 {
-			m.recordServerHealth(ctx, sv.ID, true, "", false)
-			return res
-		}
-		specs := make([]agentrpc.InboundSyncSpec, 0, len(inbounds))
-		for _, ib := range inbounds {
-			spec := agentrpc.InboundSyncSpec{
-				Tag:      ib.InboundTag,
-				Protocol: ib.Protocol,
-				Flow:     effectiveFlow(ib),
-				Enabled:  ib.Enabled,
-			}
-			if ib.Enabled {
-				desired := usersByInbound[ib.ID]
-				spec.Users = make([]agentrpc.DesiredUser, 0, len(desired))
-				for email, u := range desired {
-					spec.Users = append(spec.Users, agentrpc.DesiredUser{
-						Email: email,
-						UUID:  u.XrayUUID,
-					})
-				}
-			}
-			specs = append(specs, spec)
-		}
-		rpcRes, err := m.agents.SyncServer(ctx, sv.ID, agentrpc.SyncServerReq{Inbounds: specs})
-		if err != nil {
-			res.Error = err.Error()
-			m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
-			return res
-		}
-		res.Added = rpcRes.Added
-		res.Removed = rpcRes.Removed
-		res.Updated = rpcRes.Updated
-		res.Error = strings.Join(rpcRes.Errors, "; ")
-		m.recordServerHealth(ctx, sv.ID, true, res.Error, false)
-		return res
-	}
-
-	client, err := m.getClient(sv.GRPCAddr)
+	exec, err := m.executorFor(sv)
 	if err != nil {
 		res.Error = err.Error()
 		m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
 		return res
 	}
 
-	inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client, false)
+	inbounds, err := m.discoverAndPersistInbounds(ctx, sv, exec, false)
 	if err != nil {
 		res.Error = err.Error()
 		m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
 		return res
 	}
-
 	if len(inbounds) == 0 {
 		m.recordServerHealth(ctx, sv.ID, true, "", false)
 		return res
 	}
 
-	var errs []string
-
+	specs := make([]agentrpc.InboundSyncSpec, 0, len(inbounds))
 	for _, ib := range inbounds {
-		currentUsers, err := client.GetInboundUsers(ctx, ib.InboundTag)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("inbound %s: %v", ib.InboundTag, err))
-			continue
+		spec := agentrpc.InboundSyncSpec{
+			Tag:      ib.InboundTag,
+			Protocol: ib.Protocol,
+			Flow:     effectiveFlow(ib),
+			Enabled:  ib.Enabled,
 		}
-
-		present := make(map[string]InboundUser, len(currentUsers))
-		for _, cu := range currentUsers {
-			if strings.HasPrefix(cu.Email, "u_") {
-				present[cu.Email] = cu
-			}
-		}
-
-		// Disabled inbounds actively purge all panel-managed `u_*` users while preserving static Xray users.
-		var desired map[string]db.User
 		if ib.Enabled {
-			desired = usersByInbound[ib.ID]
-		}
-
-		// 1. Remove panel-managed users that are disabled, unbound, or on a disabled inbound.
-		for email := range present {
-			if _, ok := desired[email]; !ok {
-				if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
-					errs = append(errs, fmt.Sprintf("remove %s from %s: %v", email, ib.InboundTag, err))
-				} else {
-					res.Removed++
-				}
+			desired := usersByInbound[ib.ID]
+			spec.Users = make([]agentrpc.DesiredUser, 0, len(desired))
+			for email, u := range desired {
+				spec.Users = append(spec.Users, agentrpc.DesiredUser{
+					Email: email,
+					UUID:  u.XrayUUID,
+				})
 			}
 		}
-
-		// 2. Add missing bound users or replace users whose UUID/flow drifted.
-		wantFlow := effectiveFlow(ib)
-		for email, want := range desired {
-			cur, exists := present[email]
-			if !exists {
-				if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, want.XrayUUID, wantFlow); err != nil {
-					errs = append(errs, fmt.Sprintf("add %s to %s: %v", email, ib.InboundTag, err))
-				} else {
-					res.Added++
-				}
-				continue
-			}
-			flowMismatch := ib.Protocol == "vless" && cur.Flow != wantFlow
-			if cur.UUID != want.XrayUUID || flowMismatch {
-				if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
-					errs = append(errs, fmt.Sprintf("replace-remove %s on %s: %v", email, ib.InboundTag, err))
-					continue
-				}
-				if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, want.XrayUUID, wantFlow); err != nil {
-					errs = append(errs, fmt.Sprintf("replace-add %s on %s: %v", email, ib.InboundTag, err))
-					continue
-				}
-				res.Updated++
-			}
-		}
+		specs = append(specs, spec)
 	}
 
-	res.Error = strings.Join(errs, "; ")
+	rpcRes, err := exec.SyncServer(ctx, agentrpc.SyncServerReq{Inbounds: specs})
+	if err != nil {
+		res.Error = err.Error()
+		m.recordServerHealth(ctx, sv.ID, false, res.Error, false)
+		return res
+	}
+	res.Added = rpcRes.Added
+	res.Removed = rpcRes.Removed
+	res.Updated = rpcRes.Updated
+	res.Error = strings.Join(rpcRes.Errors, "; ")
 	m.recordServerHealth(ctx, sv.ID, true, res.Error, false)
 	return res
 }
@@ -949,83 +855,49 @@ func (m *Manager) SyncUser(ctx context.Context, user db.User, removeFirst bool) 
 				latestBoundSet[id] = true
 			}
 
-			if sv.Mode == db.ServerModeAgent {
-				allInbounds, err := m.agents.ListInbounds(ctx, sv.ID)
-				if err != nil {
-					errsByIdx[i] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
-					return
-				}
-				inbounds, err := m.persistDiscoveredInbounds(ctx, sv, allInbounds, false)
-				if err != nil {
-					errsByIdx[i] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
-					return
-				}
-				targets := make([]agentrpc.UserInboundTarget, 0, len(inbounds))
-				for _, ib := range inbounds {
-					targets = append(targets, agentrpc.UserInboundTarget{
-						Tag:        ib.InboundTag,
-						Protocol:   ib.Protocol,
-						Flow:       effectiveFlow(ib),
-						ShouldHave: latestUser.Enabled && ib.Enabled && latestBoundSet[ib.ID],
-					})
-				}
-				rpcRes, err := m.agents.SyncUser(ctx, sv.ID, agentrpc.SyncUserReq{
-					Email:       email,
-					UUID:        latestUser.XrayUUID,
-					RemoveFirst: removeFirst,
-					Targets:     targets,
-				})
-				if err != nil {
-					errsByIdx[i] = []string{fmt.Sprintf("sync user %s: %v", sv.Name, err)}
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
-					return
-				}
-				if len(rpcRes.Errors) == 0 {
-					m.recordServerHealth(ctx, sv.ID, true, "", false)
-				} else {
-					prefixed := make([]string, 0, len(rpcRes.Errors))
-					for _, e := range rpcRes.Errors {
-						prefixed = append(prefixed, sv.Name+"/"+e)
-					}
-					errsByIdx[i] = prefixed
-				}
-				return
-			}
-
-			client, err := m.getClient(sv.GRPCAddr)
+			exec, err := m.executorFor(sv)
 			if err != nil {
 				errsByIdx[i] = []string{fmt.Sprintf("dial %s: %v", sv.Name, err)}
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
 
-			inbounds, err := m.discoverAndPersistInbounds(ctx, sv, client, false)
+			inbounds, err := m.discoverAndPersistInbounds(ctx, sv, exec, false)
 			if err != nil {
 				errsByIdx[i] = []string{fmt.Sprintf("list inbounds %s: %v", sv.Name, err)}
 				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
 				return
 			}
 
-			var localErrs []string
+			targets := make([]agentrpc.UserInboundTarget, 0, len(inbounds))
 			for _, ib := range inbounds {
-				shouldHave := latestUser.Enabled && ib.Enabled && latestBoundSet[ib.ID]
-				if !shouldHave || removeFirst {
-					if err := client.RemoveUser(ctx, ib.InboundTag, email); err != nil {
-						localErrs = append(localErrs, fmt.Sprintf("%s/%s remove: %v", sv.Name, ib.InboundTag, err))
-					}
-				}
-				if shouldHave {
-					if err := client.AddUser(ctx, ib.InboundTag, email, ib.Protocol, latestUser.XrayUUID, effectiveFlow(ib)); err != nil {
-						localErrs = append(localErrs, fmt.Sprintf("%s/%s add: %v", sv.Name, ib.InboundTag, err))
-					}
-				}
+				targets = append(targets, agentrpc.UserInboundTarget{
+					Tag:        ib.InboundTag,
+					Protocol:   ib.Protocol,
+					Flow:       effectiveFlow(ib),
+					ShouldHave: latestUser.Enabled && ib.Enabled && latestBoundSet[ib.ID],
+				})
 			}
-			if len(localErrs) == 0 {
+			rpcRes, err := exec.SyncUser(ctx, agentrpc.SyncUserReq{
+				Email:       email,
+				UUID:        latestUser.XrayUUID,
+				RemoveFirst: removeFirst,
+				Targets:     targets,
+			})
+			if err != nil {
+				errsByIdx[i] = []string{fmt.Sprintf("sync user %s: %v", sv.Name, err)}
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+				return
+			}
+			if len(rpcRes.Errors) == 0 {
 				m.recordServerHealth(ctx, sv.ID, true, "", false)
+				return
 			}
-			errsByIdx[i] = localErrs
+			prefixed := make([]string, 0, len(rpcRes.Errors))
+			for _, e := range rpcRes.Errors {
+				prefixed = append(prefixed, sv.Name+"/"+e)
+			}
+			errsByIdx[i] = prefixed
 		})
 	}
 	wg.Wait()
@@ -1073,29 +945,17 @@ func (m *Manager) collectStatsAll(ctx context.Context) (StatsDeltaSummary, error
 	var wg sync.WaitGroup
 	for i, sv := range enabled {
 		wg.Go(func() {
-			var (
-				stats []StatEntry
-				err   error
-			)
-			if sv.Mode == db.ServerModeAgent {
-				stats, err = m.agents.CollectStats(ctx, sv.ID, true)
-				if err != nil {
-					outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
-					return
-				}
-			} else {
-				client, dialErr := m.getClient(sv.GRPCAddr)
-				if dialErr != nil {
-					outcomes[i].err = fmt.Sprintf("dial %s: %v", sv.Name, dialErr)
-					return
-				}
-				stats, err = client.QueryStats(ctx, "", true)
-				if err != nil {
-					outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
-					m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
-					return
-				}
+			exec, err := m.executorFor(sv)
+			if err != nil {
+				outcomes[i].err = fmt.Sprintf("dial %s: %v", sv.Name, err)
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+				return
+			}
+			stats, err := exec.CollectStats(ctx, true)
+			if err != nil {
+				outcomes[i].err = fmt.Sprintf("query stats %s: %v", sv.Name, err)
+				m.recordServerHealth(ctx, sv.ID, false, err.Error(), false)
+				return
 			}
 			// QueryStats(reset=true) already zeroed Xray counters; detach from caller
 			// cancellation so graceful shutdown/timeouts never drop collected traffic.
@@ -1198,19 +1058,8 @@ func (m *Manager) collectStatsAll(ctx context.Context) (StatsDeltaSummary, error
 	return summary, nil
 }
 
-func extractOnlineUserEmail(entry string) string {
-	if strings.Contains(entry, ">>>") {
-		_, rest, _ := strings.Cut(entry, ">>>")
-		email, _, _ := strings.Cut(rest, ">>>")
-		return email
-	}
-	return entry
-}
-
-// GetOnlineSnapshot queries Xray StatsService concurrently across all enabled servers and returns
-// currently active panel users and IPs. It prefers the single-RPC GetUsersStats (Xray-core >= 2026-04),
-// then falls back to GetAllOnlineUsers pre-filtering + GetStatsOnlineIpList / GetStatsOnline
-// on older Xray-core versions.
+// GetOnlineSnapshot queries Xray StatsService concurrently across all enabled servers
+// via the single-RPC GetUsersStats API and returns currently active panel users and IPs.
 func (m *Manager) GetOnlineSnapshot(ctx context.Context) OnlineSnapshot {
 	snap := OnlineSnapshot{
 		Timestamp: time.Now().UTC(),
@@ -1308,158 +1157,66 @@ func (m *Manager) collectServerOnline(
 	users []db.User,
 	userByXrayEmail map[string]db.User,
 ) (map[int64]*OnlineUser, string) {
-	if sv.Mode == db.ServerModeAgent {
-		emails := make([]string, 0, len(users))
-		for _, u := range users {
-			emails = append(emails, u.XrayEmail())
-		}
-		entries, err := m.agents.GetOnline(ctx, sv.ID, emails)
-		if err != nil {
-			return nil, fmt.Sprintf("%s: %v", sv.Name, err)
-		}
-		local := make(map[int64]*OnlineUser)
-		for _, item := range entries {
-			u, ok := userByXrayEmail[item.Email]
-			if !ok {
-				continue
-			}
-			entry := &OnlineUser{UserID: u.ID, Email: u.Email}
-			for _, ip := range item.IPs {
-				if ip.IP == "" {
-					continue
-				}
-				entry.IPs = append(entry.IPs, OnlineIP{
-					IP:         ip.IP,
-					ServerID:   sv.ID,
-					ServerName: sv.Name,
-					LastSeenAt: ip.LastSeen,
-				})
-			}
-			if len(entry.IPs) > 0 {
-				entry.OnlineCount = len(entry.IPs)
-			} else if item.Count > 0 {
-				entry.OnlineCount = item.Count
-			}
-			if entry.OnlineCount > 0 {
-				local[u.ID] = entry
-			}
-		}
-		return local, ""
+	exec, err := m.executorFor(sv)
+	if err != nil {
+		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
 	}
-
-	client, err := m.getClient(sv.GRPCAddr)
+	emails := make([]string, 0, len(users))
+	for _, u := range users {
+		emails = append(emails, u.XrayEmail())
+	}
+	entries, err := exec.GetOnline(ctx, emails)
 	if err != nil {
 		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
 	}
 
-	local := make(map[int64]*OnlineUser)
-
-	// Fast path: 1 RPC per server via GetUsersStats (include_traffic=false, reset=false).
-	statsUsers, err := client.GetUsersStats(ctx, false, false)
-	if err == nil {
-		for _, us := range statsUsers {
-			u, ok := userByXrayEmail[us.Email]
-			if !ok || len(us.IPs) == 0 {
+	local := make(map[int64]*OnlineUser, len(entries))
+	seenIP := make(map[int64]map[string]int, len(entries))
+	for _, item := range entries {
+		u, ok := userByXrayEmail[item.Email]
+		if !ok {
+			continue
+		}
+		hasValidIP := false
+		for _, ip := range item.IPs {
+			if ip.IP == "" {
 				continue
 			}
-			var entry *OnlineUser
-			for _, ip := range us.IPs {
-				if ip.IP == "" {
-					continue
-				}
-				if entry == nil {
-					entry = local[u.ID]
-					if entry == nil {
-						entry = &OnlineUser{UserID: u.ID, Email: u.Email}
-						local[u.ID] = entry
-					}
-				}
-				entry.IPs = append(entry.IPs, OnlineIP{
-					IP:         ip.IP,
-					ServerID:   sv.ID,
-					ServerName: sv.Name,
-					LastSeenAt: ip.LastSeen,
-				})
-				entry.OnlineCount++
-			}
-		}
-		return local, ""
-	}
-	if !isUnimplementedErr(err) {
-		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
-	}
-
-	// Fallback for older Xray-core versions without GetUsersStats:
-	// try GetAllOnlineUsers first (Xray-core >= 2025-12) to skip offline users before per-user IP queries.
-	targetUsers := users
-	onlineEntries, err := client.GetAllOnlineUsers(ctx)
-	if err == nil {
-		filtered := make([]db.User, 0, len(onlineEntries))
-		seen := make(map[int64]struct{}, len(onlineEntries))
-		for _, raw := range onlineEntries {
-			email := extractOnlineUserEmail(raw)
-			u, ok := userByXrayEmail[email]
-			if !ok {
-				continue
-			}
-			if _, dup := seen[u.ID]; dup {
-				continue
-			}
-			seen[u.ID] = struct{}{}
-			filtered = append(filtered, u)
-		}
-		if len(filtered) == 0 {
-			return local, ""
-		}
-		targetUsers = filtered
-	} else if !isUnimplementedErr(err) {
-		return nil, fmt.Sprintf("%s: %v", sv.Name, err)
-	}
-
-	ipListUnsupported := false
-	for _, u := range targetUsers {
-		statName := fmt.Sprintf("user>>>%s>>>online", u.XrayEmail())
-
-		if !ipListUnsupported {
-			ipMap, err := client.GetStatsOnlineIPList(ctx, statName)
-			if err == nil {
-				if len(ipMap) > 0 {
-					entry := local[u.ID]
-					if entry == nil {
-						entry = &OnlineUser{UserID: u.ID, Email: u.Email}
-						local[u.ID] = entry
-					}
-					for ip, ts := range ipMap {
-						entry.IPs = append(entry.IPs, OnlineIP{
-							IP:         ip,
-							ServerID:   sv.ID,
-							ServerName: sv.Name,
-							LastSeenAt: ts,
-						})
-					}
-					entry.OnlineCount += len(ipMap)
-				}
-				continue
-			}
-			if isUnimplementedErr(err) {
-				ipListUnsupported = true
-			} else {
-				return local, fmt.Sprintf("%s: %v", sv.Name, err)
-			}
-		}
-
-		// Final fallback for legacy Xray-core versions without GetStatsOnlineIpList.
-		cnt, err := client.GetStatsOnline(ctx, statName)
-		if err != nil {
-			return local, fmt.Sprintf("%s: %v", sv.Name, err)
-		}
-		if cnt > 0 {
+			hasValidIP = true
 			entry := local[u.ID]
 			if entry == nil {
 				entry = &OnlineUser{UserID: u.ID, Email: u.Email}
 				local[u.ID] = entry
 			}
-			entry.OnlineCount += int(cnt)
+			ipMap := seenIP[u.ID]
+			if ipMap == nil {
+				ipMap = make(map[string]int, len(item.IPs))
+				seenIP[u.ID] = ipMap
+			}
+			if pos, dup := ipMap[ip.IP]; dup {
+				if ip.LastSeen > entry.IPs[pos].LastSeenAt {
+					entry.IPs[pos].LastSeenAt = ip.LastSeen
+				}
+				continue
+			}
+			ipMap[ip.IP] = len(entry.IPs)
+			entry.IPs = append(entry.IPs, OnlineIP{
+				IP:         ip.IP,
+				ServerID:   sv.ID,
+				ServerName: sv.Name,
+				LastSeenAt: ip.LastSeen,
+			})
+			entry.OnlineCount = len(entry.IPs)
+		}
+		if !hasValidIP && item.Count > 0 {
+			entry := local[u.ID]
+			if entry == nil {
+				entry = &OnlineUser{UserID: u.ID, Email: u.Email}
+				local[u.ID] = entry
+			}
+			if len(entry.IPs) == 0 {
+				entry.OnlineCount += item.Count
+			}
 		}
 	}
 	return local, ""

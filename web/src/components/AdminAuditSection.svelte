@@ -18,12 +18,12 @@
   {:else}
     <div class="space-y-2.5 md:hidden">
       {#each inboundTraffic as item (`${item.server_id}-${item.inbound_tag}`)}
-        <div class="panel-subtle space-y-2 p-3 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="font-mono font-semibold" style="color: var(--accent-text)">
+        <div class="panel-subtle space-y-2 p-3 text-xs tabular-nums">
+          <div class="flex items-center justify-between gap-2">
+            <span class="min-w-0 truncate font-mono font-semibold" style="color: var(--accent-text)">
               {item.inbound_tag}
             </span>
-            <span class="text-[11px]" style="color: var(--text-muted)">
+            <span class="min-w-0 truncate text-[11px]" style="color: var(--text-muted)">
               {item.server_name}
             </span>
           </div>
@@ -51,7 +51,7 @@
       {/each}
     </div>
     <div class="hidden overflow-x-auto md:block">
-      <table class="w-full text-left text-xs">
+      <table class="w-full text-left text-xs tabular-nums">
         <thead>
           <tr class="border-b" style="border-color: var(--border); color: var(--text-muted)">
             <th class="py-2 pr-4 font-medium">服务器</th>
@@ -92,7 +92,7 @@
           <span class="font-mono font-semibold" style="color: var(--accent-text)">
             {l.action}
           </span>
-          <span class="text-[11px]" style="color: var(--text-muted)">
+          <span class="text-[11px] tabular-nums" style="color: var(--text-muted)">
             {formatDateTime(l.created_at)}
           </span>
         </div>
@@ -116,17 +116,17 @@
         </tr>
       </thead>
       <tbody>
-        {#each auditLogs as l (l.id)}
-          <tr class="border-b last:border-b-0" style="border-color: var(--border)">
-            <td class="py-2 pr-4 whitespace-nowrap" style="color: var(--text-muted)">
-              {formatDateTime(l.created_at)}
-            </td>
-            <td class="py-2 pr-4">{l.actor_email}</td>
-            <td class="py-2 pr-4 font-mono" style="color: var(--accent-text)">{l.action}</td>
-            <td class="py-2 pr-4">{l.target}</td>
-            <td class="py-2" style="color: var(--text-muted)">{l.detail}</td>
-          </tr>
-        {/each}
+          {#each auditLogs as l (l.id)}
+            <tr class="border-b last:border-b-0" style="border-color: var(--border)">
+              <td class="py-2 pr-4 whitespace-nowrap tabular-nums" style="color: var(--text-muted)">
+                {formatDateTime(l.created_at)}
+              </td>
+              <td class="py-2 pr-4">{l.actor_email}</td>
+              <td class="py-2 pr-4 font-mono" style="color: var(--accent-text)">{l.action}</td>
+              <td class="py-2 pr-4">{l.target}</td>
+              <td class="max-w-md break-words py-2" style="color: var(--text-muted)">{l.detail}</td>
+            </tr>
+          {/each}
       </tbody>
     </table>
   </div>

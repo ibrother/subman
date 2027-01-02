@@ -238,7 +238,7 @@ export const api = {
 
 // Decimal SI network traffic units (1000-based: B, KB, MB, GB, TB) aligned with VPS & telecom billing.
 export function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B'
+  if (!bytes || bytes <= 0) return '0\u00a0B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let idx = Math.max(0, Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1))
   let val = bytes / Math.pow(1000, idx)
@@ -246,21 +246,21 @@ export function formatBytes(bytes: number): string {
     idx += 1
     val = bytes / Math.pow(1000, idx)
   }
-  if (idx === 0) return `${Math.round(val)} B`
+  if (idx === 0) return `${Math.round(val)}\u00a0B`
   const formatted =
     val >= 100
       ? val.toFixed(1).replace(/\.0$/, '')
       : val.toFixed(2).replace(/\.?0+$/, '')
-  return `${formatted} ${units[idx]}`
+  return `${formatted}\u00a0${units[idx]}`
 }
 
 // Binary IEC memory units (1024-based: B, KiB, MiB, GiB, TiB) for process RAM stats.
 export function formatMemoryBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B'
+  if (!bytes || bytes <= 0) return '0\u00a0B'
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   const idx = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1))
   const val = bytes / Math.pow(1024, idx)
-  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)}\u00a0${units[idx]}`
 }
 
 const zhDateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
@@ -326,8 +326,8 @@ export function formatUptime(seconds: number): string {
   const d = Math.floor(seconds / 86400)
   const h = Math.floor((seconds % 86400) / 3600)
   const m = Math.floor((seconds % 3600) / 60)
-  if (d > 0) return `${d}d ${h}h ${m}m`
-  if (h > 0) return `${h}h ${m}m`
+  if (d > 0) return `${d}d\u00a0${h}h\u00a0${m}m`
+  if (h > 0) return `${h}h\u00a0${m}m`
   if (m > 0) return `${m}m`
   return `${seconds}s`
 }

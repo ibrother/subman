@@ -85,7 +85,7 @@
         </span>
         <h3 class="text-sm font-semibold">实时在线用户与活跃 IP</h3>
         <span
-          class="rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap"
+          class="inline-flex items-center whitespace-nowrap rounded-full px-2 py-1 text-[10px] font-medium leading-[1.15]"
           data-tip="通过单条 SSE 实时推送在线状态、节点对账、流量采集与审计动态，切至后台自动暂停"
           data-tip-align="left"
           style:background-color={badgeBg}
@@ -123,7 +123,7 @@
         onclick={onRefresh}
         class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
       >
-        <RefreshCw class="h-3 w-3 {loadingOnline ? 'animate-spin' : ''}" />
+        <RefreshCw class="h-3 w-3 {loadingOnline ? 'motion-safe:animate-spin' : ''}" />
         刷新在线
       </button>
     </div>
@@ -154,7 +154,7 @@
               {ou.email}
             </span>
             <span
-              class="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+              class="inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium leading-[1.15] tabular-nums"
               style="background-color: var(--ok-soft); color: var(--ok)"
             >
               {ou.online_count} 个活跃 IP

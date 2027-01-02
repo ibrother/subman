@@ -130,31 +130,33 @@
         {@attach toastTimer(item)}
         role={item.tone === 'err' ? 'alert' : 'status'}
         aria-live={item.tone === 'err' ? 'assertive' : 'polite'}
-        class="{item.leaving ? 'toast-exit' : 'toast-enter'} pointer-events-auto flex w-full max-w-sm items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs backdrop-blur-md"
+        class="{item.leaving ? 'toast-exit' : 'toast-enter'} pointer-events-auto flex w-full max-w-sm items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs leading-relaxed backdrop-blur-md"
         style:background-color="color-mix(in srgb, var(--surface) 94%, transparent)"
         style:border-color={toneBorder}
         style:box-shadow="var(--shadow-toast)"
         style:color="var(--text)"
       >
-        <span
-          class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
-          style:background-color={toneBg}
-          style:color={toneColor}
-        >
-          {#if item.tone === 'err'}
-            <XCircle class="h-3.5 w-3.5" />
-          {:else if item.tone === 'warn'}
-            <AlertTriangle class="h-3.5 w-3.5" />
-          {:else}
-            <CheckCircle2 class="h-3.5 w-3.5" />
-          {/if}
+        <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+          <span
+            class="flex h-5 w-5 items-center justify-center rounded-full"
+            style:background-color={toneBg}
+            style:color={toneColor}
+          >
+            {#if item.tone === 'err'}
+              <XCircle class="h-3.5 w-3.5" />
+            {:else if item.tone === 'warn'}
+              <AlertTriangle class="h-3.5 w-3.5" />
+            {:else}
+              <CheckCircle2 class="h-3.5 w-3.5" />
+            {/if}
+          </span>
         </span>
-        <p class="min-w-0 flex-1 leading-relaxed font-medium">{item.msg}</p>
+        <p class="min-w-0 flex-1 break-words font-medium">{item.msg}</p>
         <button
           type="button"
           onclick={() => toastStore.dismiss(item.id)}
           aria-label="关闭提示"
-          class="shrink-0 rounded-md p-0.5 transition-opacity hover:opacity-100"
+          class="inline-flex h-[1lh] shrink-0 items-center rounded-md px-0.5 transition-opacity hover:opacity-100"
           style="color: var(--text-muted); opacity: 0.7"
         >
           <X class="h-3.5 w-3.5" />

@@ -35,7 +35,9 @@
   const confirmBg = $derived(
     tone === 'danger' ? 'var(--danger)' : tone === 'warn' ? 'var(--warn)' : 'var(--accent)',
   )
-  const confirmFg = $derived(tone === 'accent' ? 'var(--accent-fg)' : '#ffffff')
+  const confirmFg = $derived(
+    tone === 'danger' ? 'var(--danger-fg)' : tone === 'warn' ? 'var(--warn-fg)' : 'var(--accent-fg)',
+  )
 </script>
 
 {#if options}
@@ -71,7 +73,7 @@
 
           <div class="min-w-0 flex-1">
             <div class="flex items-start justify-between gap-2">
-              <h3 id="subman-confirm-title" class="text-sm font-semibold leading-snug">
+              <h3 id="subman-confirm-title" class="min-w-0 break-words text-sm font-semibold leading-snug">
                 {options.title}
               </h3>
               <button
@@ -89,7 +91,7 @@
             {#if options.description}
               <p
                 id="subman-confirm-desc"
-                class="mt-1.5 text-xs leading-relaxed"
+                class="mt-1.5 min-w-0 break-words text-xs leading-relaxed"
                 style="color: var(--text-secondary)"
               >
                 {options.description}
@@ -105,11 +107,10 @@
               >
                 {#each options.details as line}
                   <li class="flex items-start gap-2">
-                    <span
-                      class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                      style:background-color={iconColor}
-                    ></span>
-                    <span>{line}</span>
+                    <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+                      <span class="h-1.5 w-1.5 rounded-full" style:background-color={iconColor}></span>
+                    </span>
+                    <span class="min-w-0 break-words">{line}</span>
                   </li>
                 {/each}
               </ul>

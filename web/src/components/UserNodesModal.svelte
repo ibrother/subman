@@ -435,11 +435,13 @@
       <div
         role="alert"
         aria-live="assertive"
-        class="flex items-start gap-2 border-b px-4 py-2.5 text-xs sm:px-5"
+        class="flex items-start gap-2 border-b px-4 py-2.5 text-xs leading-relaxed sm:px-5"
         style="border-color: var(--danger-border); background-color: var(--danger-soft); color: var(--danger)"
       >
-        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span class="min-w-0 flex-1 leading-relaxed">{saveError}</span>
+        <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+          <AlertTriangle class="h-3.5 w-3.5" />
+        </span>
+        <span class="min-w-0 flex-1 break-words">{saveError}</span>
       </div>
     {/if}
 
@@ -474,11 +476,11 @@
                 class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
                 style="background-color: var(--surface); border: 1px solid var(--border)"
               >
-                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span class="font-mono font-semibold" style="color: var(--accent-text)">
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  <span class="break-all font-semibold" style="color: var(--accent-text)">
                     {g.server_name}/{g.inbound_tag}
                   </span>
-                  <span class="uppercase" style="color: var(--text-muted)">{g.protocol}</span>
+                  <span class="uppercase tracking-wide" style="color: var(--text-muted)">{g.protocol}</span>
                   <span style="color: var(--warn)">
                     剩余 {formatRemainingTime(g.expires_at, nowMs)}
                   </span>
@@ -487,8 +489,7 @@
                   type="button"
                   disabled={busy}
                   onclick={() => void handleClearGrace(g.inbound_id)}
-                  class="btn-secondary px-2 py-0.5 text-[11px]"
-                  style="color: var(--danger); border-color: var(--danger-border)"
+                  class="btn-danger px-2 py-0.5 text-[11px]"
                 >
                   {busyGraceIds.has(g.inbound_id) ? '处理中...' : '立即断开'}
                 </button>
@@ -526,21 +527,21 @@
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="truncate font-semibold">{n.name}</span>
                   <span
-                    class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                    class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold uppercase leading-[1.15] tracking-wide"
                     style="background-color: var(--surface); border: 1px solid var(--border); color: var(--accent-text)"
                   >
                     {n.protocol || 'proxy'}
                   </span>
                   {#if !n.enabled}
                     <span
-                      class="rounded px-1 text-[10px]"
+                      class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] leading-[1.15]"
                       style="background-color: var(--surface); color: var(--text-muted)"
                     >
                       已停用
                     </span>
                   {:else if !usable}
                     <span
-                      class="rounded px-1 text-[10px]"
+                      class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] leading-[1.15]"
                       style="background-color: var(--warn-soft); color: var(--warn)"
                     >
                       依赖未就绪
@@ -552,7 +553,7 @@
                     {const ib = $derived(adminStore.inboundById.get(ibId))}
                     {const ibOk = $derived(Boolean(ib && ib.server_enabled && ib.enabled))}
                     <span
-                      class="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                      class="inline-flex max-w-full items-center break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
                       style={ibOk
                         ? 'background-color: var(--surface); border: 1px solid var(--border); color: var(--text-secondary)'
                         : 'background-color: var(--surface); border: 1px dashed var(--border); color: var(--text-muted)'}
@@ -591,7 +592,7 @@
               <div class="flex flex-wrap gap-1 pt-0.5">
                 {#each impactPreview.keptSharedInboundIds as ibId (ibId)}
                   <span
-                    class="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    class="inline-flex max-w-full items-center break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
                     style="background-color: var(--surface); border: 1px solid var(--ok-border); color: var(--ok)"
                   >
                     {inboundLabel(ibId)}
@@ -613,7 +614,7 @@
               <div class="flex flex-wrap gap-1">
                 {#each impactPreview.lostInboundIds as ibId (ibId)}
                   <span
-                    class="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    class="inline-flex max-w-full items-center break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
                     style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
                   >
                     {inboundLabel(ibId)}
@@ -640,7 +641,6 @@
                       value="delayed"
                       disabled={busy}
                       bind:group={revokeMode}
-                      class="mt-0.5"
                     />
                     <span>
                       <strong class="block" style="color: var(--text)">延迟断开 Inbound（推荐）</strong>
@@ -661,7 +661,7 @@
                       value="immediate"
                       disabled={busy}
                       bind:group={revokeMode}
-                      class="mt-0.5"
+                      class="panel-radio-danger"
                     />
                     <span>
                       <strong class="block" style="color: var(--danger)">立即断开 Inbound</strong>
@@ -711,7 +711,7 @@
                           handleDelayUnitChange(
                             (e.currentTarget as HTMLSelectElement).value as 'minutes' | 'hours',
                           )}
-                        class="panel-input px-2 py-1 text-base sm:text-xs"
+                        class="panel-input py-1 pl-2 pr-7 text-base sm:text-xs"
                       >
                         <option value="minutes">分钟</option>
                         <option value="hours">小时</option>

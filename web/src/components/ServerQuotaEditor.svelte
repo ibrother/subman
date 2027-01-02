@@ -184,7 +184,7 @@
         <select
           id={`quota-mult-${server.id}`}
           bind:value={quotaForm.trafficMultiplier}
-          class="panel-input w-full px-2.5 py-1.5 text-base sm:text-xs"
+          class="panel-input w-full py-1.5 pl-2.5 pr-7 text-base sm:text-xs"
         >
           <option value={2}>双向计费（默认，用户可用 ÷2）</option>
           <option value={1}>单向计费（用户可用 ÷1）</option>
@@ -197,7 +197,7 @@
         <select
           id={`quota-cycle-${server.id}`}
           bind:value={quotaForm.resetCycleType}
-          class="panel-input w-full px-2.5 py-1.5 text-base sm:text-xs"
+          class="panel-input w-full py-1.5 pl-2.5 pr-7 text-base sm:text-xs"
         >
           <option value="monthly_day">按月账单日（DMIT，月末自动截断）</option>
           <option value="rolling_30d">固定 30 天滚动</option>
@@ -239,7 +239,7 @@
         <select
           id={`quota-tz-${server.id}`}
           bind:value={quotaForm.resetTimezone}
-          class="panel-input w-full px-2.5 py-1.5 text-base sm:text-xs"
+          class="panel-input w-full py-1.5 pl-2.5 pr-7 text-base sm:text-xs"
         >
           {#each QUOTA_TIMEZONE_OPTIONS as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
@@ -289,7 +289,7 @@
               true,
             )
           }}
-          class="panel-input px-2.5 py-1.5 text-base sm:text-xs"
+          class="panel-input py-1.5 pl-2.5 pr-7 text-base sm:text-xs"
         >
           <option value="remaining">DMIT 当前剩余流量</option>
           <option value="used">DMIT 当前已用流量</option>

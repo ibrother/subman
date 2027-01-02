@@ -290,7 +290,7 @@
                   本机私钥（仅此一次显示，切勿泄露，服务端不保存）
                 </span>
                 <span
-                  class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  class="inline-flex items-center rounded-full px-2 py-1 text-[10px] font-semibold leading-[1.15]"
                   style={secretSaved
                     ? 'background-color: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border)'
                     : 'background-color: var(--surface); color: var(--warn); border: 1px solid var(--warn-border)'}
@@ -423,7 +423,7 @@
           </h2>
         </div>
         <span
-          class="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+          class="inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium leading-[1.15]"
           style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
         >
           强制 mlkem768-x25519
@@ -475,11 +475,13 @@
 
           {#if looksLikeSecret}
             <div
-              class="mt-2 flex items-start gap-2 rounded-lg p-3 text-xs"
+              class="mt-2 flex items-start gap-2 rounded-lg p-3 text-xs leading-relaxed"
               style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
             >
-              <AlertOctagon class="mt-0.5 h-4 w-4 shrink-0" />
-              <div>
+              <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+                <AlertOctagon class="h-4 w-4" />
+              </span>
+              <div class="min-w-0">
                 <p class="font-semibold">
                   已拦截：检测到你粘贴的是私钥（AGE-SECRET-KEY-...）！
                 </p>
@@ -493,11 +495,13 @@
 
           {#if looksLikeClassical}
             <div
-              class="mt-2 flex items-start gap-2 rounded-lg p-3 text-xs"
+              class="mt-2 flex items-start gap-2 rounded-lg p-3 text-xs leading-relaxed"
               style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
             >
-              <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
+              <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+                <ShieldAlert class="h-4 w-4" />
+              </span>
+              <span class="min-w-0">
                 这是经典 X25519 公钥（<code>age1...</code>）。本面板强制要求后量子混合公钥（<code
                   >age1pq1...</code
                 >），请使用上方一键生成或 <code>mihomo age keygen-pq</code>。
@@ -548,8 +552,8 @@
             >
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span class="text-sm font-medium">{k.label}</span>
-                  <span class="text-[11px]" style="color: var(--text-muted)">
+                  <span class="min-w-0 break-all text-sm font-medium">{k.label}</span>
+                  <span class="text-[11px] tabular-nums" style="color: var(--text-muted)">
                     绑定于 {formatDateTime(k.created_at)}
                   </span>
                 </div>
@@ -641,7 +645,7 @@
           <h3 class="text-sm font-semibold">Passkey 无密码快捷登录</h3>
         </div>
         <span
-          class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+          class="inline-flex shrink-0 items-center rounded-full px-2 py-1 text-[10px] font-medium leading-[1.15]"
           style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
         >
           Cloudflare 边缘托管

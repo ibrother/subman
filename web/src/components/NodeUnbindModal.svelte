@@ -303,11 +303,13 @@
       <div
         role="alert"
         aria-live="assertive"
-        class="flex items-start gap-2 border-b px-4 py-2.5 text-xs sm:px-5"
+        class="flex items-start gap-2 border-b px-4 py-2.5 text-xs leading-relaxed sm:px-5"
         style="border-color: var(--danger-border); background-color: var(--danger-soft); color: var(--danger)"
       >
-        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span class="min-w-0 flex-1 leading-relaxed">{saveError}</span>
+        <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+          <AlertTriangle class="h-3.5 w-3.5" />
+        </span>
+        <span class="min-w-0 flex-1 break-words">{saveError}</span>
       </div>
     {/if}
 
@@ -337,7 +339,6 @@
                 value="all"
                 disabled={busy || hasProtectedBoundUsers}
                 bind:group={scopeMode}
-                class="mt-0.5"
               />
               <span>
                 <strong class="block">解绑全部用户（{boundUsers.length} 人）</strong>
@@ -360,7 +361,6 @@
                 value="selected"
                 disabled={busy}
                 bind:group={scopeMode}
-                class="mt-0.5"
               />
               <span>
                 <strong class="block">勾选指定用户解绑</strong>
@@ -486,7 +486,6 @@
                       value="delayed"
                       disabled={busy}
                       bind:group={revokeMode}
-                      class="mt-0.5"
                     />
                     <span>
                       <strong class="block" style="color: var(--text)">延迟断开 Inbound（推荐）</strong>
@@ -505,7 +504,7 @@
                       value="immediate"
                       disabled={busy}
                       bind:group={revokeMode}
-                      class="mt-0.5"
+                      class="panel-radio-danger"
                     />
                     <span>
                       <strong class="block" style="color: var(--danger)">立即断开 Inbound</strong>
@@ -553,7 +552,7 @@
                           handleDelayUnitChange(
                             (e.currentTarget as HTMLSelectElement).value as 'minutes' | 'hours',
                           )}
-                        class="panel-input px-2 py-1 text-base sm:text-xs"
+                        class="panel-input py-1 pl-2 pr-7 text-base sm:text-xs"
                       >
                         <option value="minutes">分钟</option>
                         <option value="hours">小时</option>

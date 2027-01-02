@@ -345,7 +345,7 @@
                     .filter(Boolean)
                     .join(' · ') || undefined}
                   data-tip-pos="bottom"
-                  class="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                  class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-medium leading-[1.15] tabular-nums"
                   style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
                 >
                   {me.app_version && me.app_version !== 'dev' && !me.app_version.startsWith('v')
@@ -353,15 +353,15 @@
                     : me.app_version || 'dev'}
                 </span>
                 <span
-                  class="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold sm:inline-block"
-                  style="background-color: var(--accent-soft); color: var(--accent-text)"
+                  class="hidden items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15] tracking-wide sm:inline-flex"
+                  style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
                 >
                   PQ age1pq1
                 </span>
                 {#if me.dev_auth_enabled}
                   <span
-                    class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                    style="background-color: var(--warn-soft); color: var(--warn)"
+                    class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15] tracking-wide"
+                    style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
                   >
                     DEV
                   </span>
@@ -513,9 +513,11 @@
           class="flex flex-col gap-3 rounded-xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
           style="background-color: var(--warn-soft); border: 1px solid var(--warn-border)"
         >
-          <div class="flex items-start gap-2.5">
-            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" style="color: var(--warn)" />
-            <div class="text-xs">
+          <div class="flex items-start gap-2.5 text-xs">
+            <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+              <AlertTriangle class="h-4 w-4" style="color: var(--warn)" />
+            </span>
+            <div class="min-w-0">
               <p class="font-semibold" style="color: var(--warn)">
                 Cloudflare Access 登录会话已过期
               </p>
@@ -616,7 +618,7 @@
               <Compass class="h-6 w-6" />
             </div>
             <p
-              class="mt-4 inline-block rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold"
+              class="mt-4 inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold leading-[1.15] tabular-nums"
               style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
             >
               404 · Not Found

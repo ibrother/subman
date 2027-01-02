@@ -103,7 +103,7 @@
     <div
       class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3"
     >
-      <div class="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+      <div class="grid grid-cols-3 gap-1.5 tabular-nums sm:flex sm:flex-wrap sm:items-center sm:gap-2">
         <button
           type="button"
           aria-current={subTab === 'users' ? 'page' : undefined}
@@ -144,13 +144,13 @@
         onclick={() => void adminStore.syncNow()}
         class="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs sm:w-auto sm:py-2"
       >
-        <RefreshCw class="h-3.5 w-3.5 {adminStore.syncing ? 'animate-spin' : ''}" />
+        <RefreshCw class="h-3.5 w-3.5 {adminStore.syncing ? 'motion-safe:animate-spin' : ''}" />
         立即同步 Xray & 采集流量
       </button>
     </div>
 
     <!-- Global Metrics Bar -->
-    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
+    <div class="grid grid-cols-2 gap-3 tabular-nums sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
       <div
         class="panel-card col-span-2 p-3.5 sm:col-span-1 sm:p-4"
         style="border-color: var(--ok-border); background-color: var(--ok-soft)"
@@ -159,7 +159,7 @@
           <p class="text-xs font-medium" style="color: var(--ok)">当前实时在线</p>
           <Radio class="h-3.5 w-3.5" style="color: var(--ok)" />
         </div>
-        <p class="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl" style="color: var(--ok)">
+        <p class="mt-1 text-lg font-bold tracking-tight sm:mt-1.5 sm:text-xl" style="color: var(--ok)">
           {online ? `${online.online_users_count} 人` : '—'}
         </p>
         <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
@@ -169,7 +169,7 @@
 
       <div class="panel-card p-3.5 sm:p-4">
         <p class="text-xs" style="color: var(--text-muted)">全站今日流量</p>
-        <p class="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl">
+        <p class="mt-1 text-lg font-bold tracking-tight sm:mt-1.5 sm:text-xl">
           {formatBytes(gt.today_uplink_bytes + gt.today_downlink_bytes)}
         </p>
         <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
@@ -180,7 +180,7 @@
       <div class="panel-card p-3.5 sm:p-4">
         <p class="text-xs" style="color: var(--text-muted)">全站本月流量</p>
         <p
-          class="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl"
+          class="mt-1 text-lg font-bold tracking-tight sm:mt-1.5 sm:text-xl"
           style="color: var(--accent-text)"
         >
           {formatBytes(gt.month_uplink_bytes + gt.month_downlink_bytes)}
@@ -192,7 +192,7 @@
 
       <div class="panel-card p-3.5 sm:p-4">
         <p class="text-xs" style="color: var(--text-muted)">全站历史总流量</p>
-        <p class="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl">
+        <p class="mt-1 text-lg font-bold tracking-tight sm:mt-1.5 sm:text-xl">
           {formatBytes(gt.total_uplink_bytes + gt.total_downlink_bytes)}
         </p>
         <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
@@ -202,7 +202,7 @@
 
       <div class="panel-card p-3.5 sm:p-4">
         <p class="text-xs" style="color: var(--text-muted)">已启用 Xray 入站</p>
-        <p class="mt-1 text-lg font-bold sm:mt-1.5 sm:text-xl" style="color: var(--ok)">
+        <p class="mt-1 text-lg font-bold tracking-tight sm:mt-1.5 sm:text-xl" style="color: var(--ok)">
           {adminStore.enabledInboundsCount} / {data.server_inbounds.length} 个
         </p>
         <p class="mt-1 text-[11px]" style="color: var(--text-muted)">

@@ -250,28 +250,28 @@
 )}
   {#if !u.enabled}
     <span
-      class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+      class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium leading-[1.15]"
       style="background-color: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border)"
     >
-      <span class="h-1.5 w-1.5 rounded-full" style="background-color: var(--danger)"></span>
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: var(--danger)"></span>
       已禁用
     </span>
   {:else if ou && ou.online_count > 0}
     <span
       data-tip={withTip ? ou.ips.map((i) => `${i.ip} (${i.server_name})`).join('\n') : undefined}
       data-tip-pos={withTip ? tipPos : undefined}
-      class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+      class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium leading-[1.15] tabular-nums"
       style="background-color: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border)"
     >
-      <span class="h-1.5 w-1.5 rounded-full" style="background-color: var(--ok)"></span>
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: var(--ok)"></span>
       {ou.online_count} IP 在线
     </span>
   {:else}
     <span
-      class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+      class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium leading-[1.15]"
       style="background-color: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border)"
     >
-      <span class="h-1.5 w-1.5 rounded-full" style="background-color: var(--warn)"></span>
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: var(--warn)"></span>
       离线
     </span>
   {/if}
@@ -304,7 +304,7 @@
         <h3 class="text-sm font-semibold">全部用户管理</h3>
         {#if userSearch.trim() !== '' || userStatusFilter !== 'all'}
           <span
-            class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+            class="inline-flex items-center rounded-full px-2 py-1 text-[11px] font-medium leading-[1.15] tabular-nums"
             style="background-color: var(--accent-soft); color: var(--accent-text)"
           >
             已筛选 {filteredUsers.length} / {data.users.length}
@@ -345,7 +345,7 @@
               type="button"
               aria-pressed={active}
               onclick={() => (userStatusFilter = item.id)}
-              class="rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+              class="inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium leading-[1.15] tabular-nums transition"
               style={active
                 ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)'
                 : 'background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)'}
@@ -387,14 +387,14 @@
                     <span class="truncate font-semibold">{u.email}</span>
                     {#if u.is_seed_admin}
                       <span
-                        class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                        class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15]"
                         style="background-color: var(--accent-soft); color: var(--accent-text)"
                       >
                         种子超管
                       </span>
                     {:else if u.role === 'admin'}
                       <span
-                        class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                        class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15]"
                         style="background-color: var(--ok-soft); color: var(--ok)"
                       >
                         管理员
@@ -410,7 +410,7 @@
                 </div>
               </div>
 
-              <div class="panel-subtle grid grid-cols-2 gap-2 p-2.5 text-[11px] sm:grid-cols-4">
+              <div class="panel-subtle grid grid-cols-2 gap-2 p-2.5 text-[11px] tabular-nums sm:grid-cols-4">
                 <button
                   type="button"
                   disabled={cannotManageAdminTarget}
@@ -458,7 +458,7 @@
                 </div>
               </div>
 
-              <p class="text-[11px]" style="color: var(--text-muted)">
+              <p class="text-[11px] tabular-nums" style="color: var(--text-muted)">
                 最近登录：{formatDateTime(u.last_login_at)}
               </p>
 
@@ -493,8 +493,7 @@
                   type="button"
                   disabled={busyUserIds.has(u.id) || cannotManageAdminTarget}
                   onclick={() => void handleAdminResetUserUUID(u)}
-                  class="btn-secondary py-1.5 text-center text-xs sm:px-3"
-                  style="color: var(--warn); border-color: var(--warn-border); background-color: var(--warn-soft)"
+                  class="btn-warn py-1.5 text-center text-xs sm:px-3"
                 >
                   重置 UUID
                 </button>
@@ -513,7 +512,7 @@
       </div>
     {:else}
       <div class="overflow-x-auto {filteredUsers.length === 1 ? 'pb-8' : ''}">
-        <table class="w-full text-left text-xs">
+        <table class="w-full text-left text-xs tabular-nums">
           <thead style="background-color: var(--surface-subtle); color: var(--text-muted)">
             <tr class="border-b" style="border-color: var(--border)">
               <th class="px-4 py-3 font-medium">邮箱 / 角色</th>
@@ -556,14 +555,14 @@
                       <span class="font-medium">{u.email}</span>
                       {#if u.is_seed_admin}
                         <span
-                          class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                          class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15]"
                           style="background-color: var(--accent-soft); color: var(--accent-text)"
                         >
                           种子超管
                         </span>
                       {:else if u.role === 'admin'}
                         <span
-                          class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                          class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15]"
                           style="background-color: var(--ok-soft); color: var(--ok)"
                         >
                           管理员
@@ -604,7 +603,7 @@
                           type="button"
                           disabled={cannotManageAdminTarget}
                           onclick={() => openUserNodesModal(u)}
-                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:opacity-85 disabled:cursor-not-allowed"
+                          class="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium leading-[1.15] tabular-nums transition hover:opacity-85 disabled:cursor-not-allowed"
                           style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
                           data-tip={u.pending_grace_inbounds
                             .map(
@@ -693,8 +692,7 @@
                         data-tip-pos={rowTipPos}
                         data-tip-align="right"
                         onclick={() => void handleAdminResetUserUUID(u)}
-                        class="btn-secondary px-2 py-1 text-[11px]"
-                        style="color: var(--warn); border-color: var(--warn-border); background-color: var(--warn-soft)"
+                        class="btn-warn px-2 py-1 text-[11px]"
                       >
                         重置 UUID
                       </button>

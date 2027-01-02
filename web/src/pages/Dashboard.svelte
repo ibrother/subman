@@ -132,9 +132,11 @@
       class="flex flex-col gap-3 rounded-xl p-4 sm:flex-row sm:items-center sm:justify-between"
       style="background-color: var(--warn-soft); border: 1px solid var(--warn-border)"
     >
-      <div class="flex items-start gap-3">
-        <AlertTriangle class="mt-0.5 h-5 w-5 shrink-0" style="color: var(--warn)" />
-        <div class="text-sm">
+      <div class="flex items-start gap-3 text-sm">
+        <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
+          <AlertTriangle class="h-5 w-5" style="color: var(--warn)" />
+        </span>
+        <div class="min-w-0">
           <p class="font-semibold" style="color: var(--warn)">
             尚未绑定后量子 age 公钥，加密订阅暂未启用
           </p>
@@ -160,12 +162,12 @@
   {/if}
 
   <!-- Traffic summary cards -->
-  <div class="grid grid-cols-2 gap-3 {avail ? 'lg:grid-cols-4' : 'sm:grid-cols-3'} sm:gap-4">
+  <div class="grid grid-cols-2 gap-3 tabular-nums {avail ? 'lg:grid-cols-4' : 'sm:grid-cols-3'} sm:gap-4">
     <div class="panel-card p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">
         今日流量（{tz.offsetLabel}）
       </p>
-      <p class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">
+      <p class="mt-1.5 text-lg font-bold tracking-tight sm:mt-2 sm:text-2xl">
         {formatBytes(t.today_uplink_bytes + t.today_downlink_bytes)}
       </p>
       <p class="mt-1 text-[11px] sm:text-xs" style="color: var(--text-muted)">
@@ -174,7 +176,7 @@
     </div>
     <div class="panel-card p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">本月已用</p>
-      <p class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl" style="color: var(--accent-text)">
+      <p class="mt-1.5 text-lg font-bold tracking-tight sm:mt-2 sm:text-2xl" style="color: var(--accent-text)">
         {formatBytes(t.month_uplink_bytes + t.month_downlink_bytes)}
       </p>
       <p class="mt-1 text-[11px] sm:text-xs" style="color: var(--text-muted)">
@@ -185,7 +187,7 @@
       <div class="panel-card p-3.5 sm:p-4">
         <p class="text-xs font-medium" style="color: var(--text-muted)">剩余可用</p>
         <p
-          class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl"
+          class="mt-1.5 text-lg font-bold tracking-tight sm:mt-2 sm:text-2xl"
           style="color: {avail.remaining_bytes <= 0 ? 'var(--danger)' : 'var(--ok)'}"
         >
           {formatBytes(avail.remaining_bytes)}
@@ -197,7 +199,7 @@
     {/if}
     <div class="panel-card {avail ? '' : 'col-span-2 sm:col-span-1'} p-3.5 sm:p-4">
       <p class="text-xs font-medium" style="color: var(--text-muted)">历史总计</p>
-      <p class="mt-1.5 text-lg font-bold sm:mt-2 sm:text-2xl">
+      <p class="mt-1.5 text-lg font-bold tracking-tight sm:mt-2 sm:text-2xl">
         {formatBytes(t.total_uplink_bytes + t.total_downlink_bytes)}
       </p>
       <p class="mt-1 text-[11px] sm:text-xs" style="color: var(--text-muted)">
@@ -217,10 +219,10 @@
           </p>
         </div>
         <span
-          class="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium leading-[1.15]"
           style="background-color: var(--ok-soft); border: 1px solid var(--ok-border); color: var(--ok)"
         >
-          <ShieldCheck class="h-3.5 w-3.5" />
+          <ShieldCheck class="h-3.5 w-3.5 shrink-0" />
           运行中
         </span>
       </div>
@@ -242,7 +244,7 @@
           onclick={() => void handleResetUUID()}
           class="btn-danger inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
         >
-          <RefreshCw class="h-3.5 w-3.5 {resettingUUID ? 'animate-spin' : ''}" />
+          <RefreshCw class="h-3.5 w-3.5 {resettingUUID ? 'motion-safe:animate-spin' : ''}" />
           重置 UUID
         </button>
       </div>
@@ -257,7 +259,7 @@
           </p>
         </div>
         <span
-          class="shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium"
+          class="inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs font-medium leading-[1.15] tabular-nums"
           style={hasKeys
             ? 'background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)'
             : 'background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)'}
@@ -283,7 +285,7 @@
           onclick={() => void handleResetSubToken()}
           class="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
         >
-          <RefreshCw class="h-3.5 w-3.5 {resettingToken ? 'animate-spin' : ''}" />
+          <RefreshCw class="h-3.5 w-3.5 {resettingToken ? 'motion-safe:animate-spin' : ''}" />
           重置链接 Token
         </button>
       </div>
@@ -331,11 +333,11 @@
       {:else}
         <ul class="space-y-2">
           {#each me.enabled_nodes as n (n.id)}
-            <li class="panel-subtle flex items-center justify-between px-3 py-2 text-xs">
-              <span class="font-medium">{n.name}</span>
+            <li class="panel-subtle flex items-center justify-between gap-2 px-3 py-2 text-xs">
+              <span class="min-w-0 truncate font-medium">{n.name}</span>
               {#if n.protocol}
                 <span
-                  class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                  class="inline-flex shrink-0 items-center rounded px-1.5 py-1 text-[10px] font-semibold uppercase leading-[1.15] tracking-wide"
                   style="background-color: var(--accent-soft); color: var(--accent-text)"
                 >
                   {n.protocol}

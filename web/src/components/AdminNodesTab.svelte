@@ -471,23 +471,23 @@
               {const list = $derived(adminStore.inboundsByServer.get(sv.id) ?? [])}
               {#if list.length > 0}
                 <div class="space-y-1.5">
-                  <div class="flex items-center gap-2 text-[11px] font-semibold">
-                    <span>{sv.name}</span>
+                  <div class="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                    <span class="min-w-0 break-all">{sv.name}</span>
                     {#if sv.mode === 'agent'}
                       <span
-                        class="rounded px-1.5 py-0.5 font-mono text-[10px] font-normal"
+                        class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-medium leading-[1.15]"
                         style="background-color: var(--accent-soft); color: var(--accent-text)"
                       >
                         Agent WS
                       </span>
                     {:else}
-                      <code class="font-normal" style="color: var(--text-muted)">
+                      <code class="break-all font-normal" style="color: var(--text-muted)">
                         {sv.grpc_addr}
                       </code>
                     {/if}
                     {#if !sv.enabled}
                       <span
-                        class="rounded px-1.5 py-0.5 text-[10px]"
+                        class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-normal leading-[1.15]"
                         style="background-color: var(--surface-subtle); color: var(--text-muted)"
                       >
                         节点已禁用
@@ -509,11 +509,11 @@
                           {checked}
                           onchange={() => toggleNodeInbound(ib.id)}
                         />
-                        <span class="font-mono font-medium">{ib.inbound_tag}</span>
-                        <span class="text-[10px] uppercase opacity-75">{ib.protocol}</span>
+                        <span class="break-all font-mono font-medium">{ib.inbound_tag}</span>
+                        <span class="text-[10px] uppercase tracking-wide opacity-75">{ib.protocol}</span>
                         {#if !ib.enabled}
                           <span
-                            class="rounded px-1 text-[10px]"
+                            class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] leading-[1.15]"
                             style="background-color: var(--surface); color: var(--text-muted)"
                           >
                             停用
@@ -521,7 +521,7 @@
                         {/if}
                         {#if !ib.present_in_xray}
                           <span
-                            class="rounded px-1 text-[10px]"
+                            class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] leading-[1.15]"
                             style="background-color: var(--warn-soft); color: var(--warn)"
                           >
                             未发现
@@ -609,12 +609,12 @@
             <div class="flex min-w-0 items-center gap-2">
               <span class="truncate font-semibold">{n.name}</span>
               <span
-                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                class="inline-flex shrink-0 items-center rounded px-1.5 py-1 text-[10px] font-semibold uppercase leading-[1.15] tracking-wide"
                 style="background-color: var(--accent-soft); color: var(--accent-text)"
               >
                 {n.protocol || 'proxy'}
               </span>
-              <span class="shrink-0 text-[10px]" style="color: var(--text-muted)">
+              <span class="shrink-0 text-[10px] tabular-nums" style="color: var(--text-muted)">
                 #{n.sort_order} · 已绑 {n.bound_user_count} 人
               </span>
             </div>
@@ -644,10 +644,10 @@
           <div class="flex flex-wrap gap-1">
             {#if depIds.length === 0}
               <span
-                class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium"
+                class="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium leading-[1.15]"
                 style="background-color: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border)"
               >
-                <AlertTriangle class="h-3 w-3" />
+                <AlertTriangle class="h-3 w-3 shrink-0" />
                 待绑定 Inbound 依赖（暂不下发）
               </span>
             {:else}
@@ -655,13 +655,15 @@
                 {const ib = $derived(adminStore.inboundById.get(id))}
                 {const active = $derived(Boolean(ib && ib.server_enabled && ib.enabled))}
                 <span
-                  class="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                  class="inline-flex max-w-full items-center gap-1 break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
                   style={active
                     ? 'background-color: var(--surface); border: 1px solid var(--border); color: var(--accent-text)'
                     : 'background-color: var(--surface); border: 1px dashed var(--border); color: var(--text-muted)'}
                 >
-                  {ib ? `${ib.server_name}/${ib.inbound_tag}` : `#${id}`}
-                  {ib && (!ib.server_enabled || !ib.enabled) ? ' (停用)' : ''}
+                  <span>{ib ? `${ib.server_name}/${ib.inbound_tag}` : `#${id}`}</span>
+                  {#if ib && (!ib.server_enabled || !ib.enabled)}
+                    <span class="shrink-0">(停用)</span>
+                  {/if}
                 </span>
               {/each}
             {/if}
@@ -748,7 +750,7 @@
               <td class="py-3 pr-4 font-medium">{n.name}</td>
               <td class="py-3 pr-4">
                 <span
-                  class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                  class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold uppercase leading-[1.15] tracking-wide"
                   style="background-color: var(--accent-soft); color: var(--accent-text)"
                 >
                   {n.protocol || 'proxy'}
@@ -757,10 +759,10 @@
               <td class="py-3 pr-4">
                 {#if depIds.length === 0}
                   <span
-                    class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium"
+                    class="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium leading-[1.15]"
                     style="background-color: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border)"
                   >
-                    <AlertTriangle class="h-3 w-3" />
+                    <AlertTriangle class="h-3 w-3 shrink-0" />
                     待绑定依赖
                   </span>
                 {:else}
@@ -769,19 +771,21 @@
                       {const ib = $derived(adminStore.inboundById.get(id))}
                       {const active = $derived(Boolean(ib && ib.server_enabled && ib.enabled))}
                       <span
-                        class="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                        class="inline-flex max-w-full items-center gap-1 break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
                         style={active
                           ? 'background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--accent-text)'
                           : 'background-color: var(--surface-subtle); border: 1px dashed var(--border); color: var(--text-muted)'}
                       >
-                        {ib ? `${ib.server_name}/${ib.inbound_tag}` : `#${id}`}
-                        {ib && (!ib.server_enabled || !ib.enabled) ? ' (停用)' : ''}
+                        <span>{ib ? `${ib.server_name}/${ib.inbound_tag}` : `#${id}`}</span>
+                        {#if ib && (!ib.server_enabled || !ib.enabled)}
+                          <span class="shrink-0">(停用)</span>
+                        {/if}
                       </span>
                     {/each}
                   </div>
                 {/if}
               </td>
-              <td class="py-3 pr-4 whitespace-nowrap font-medium">
+              <td class="py-3 pr-4 whitespace-nowrap font-medium tabular-nums">
                 <span style="color: {n.bound_user_count > 0 ? 'var(--accent-text)' : 'var(--text-muted)'}">
                   {n.bound_user_count} 人
                 </span>
@@ -800,7 +804,7 @@
                   onclick={() => void handleQuickToggleNode(n, 'auto_bind_new_users')}
                 />
               </td>
-              <td class="py-3 pr-4" style="color: var(--text-muted)">{n.sort_order}</td>
+              <td class="py-3 pr-4 tabular-nums" style="color: var(--text-muted)">{n.sort_order}</td>
               <td class="py-3 pr-4">
                 <AdminStatusPill
                   checked={n.enabled}

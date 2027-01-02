@@ -617,7 +617,7 @@
                 'https://github.com/XTLS/Xray-core/releases/latest'}
               target="_blank"
               rel="noreferrer"
-              class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium leading-none tabular-nums transition hover:opacity-85"
+              class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium leading-[1.15] tabular-nums transition hover:opacity-85"
               style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
             >
               <span>Xray-core GitHub 最新：{data.xray_latest_release.version}</span>
@@ -627,7 +627,7 @@
             <button
               type="button"
               onclick={() => toastStore.show(data.xray_latest_release.error!, 'warn')}
-              class="inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-medium leading-none transition hover:opacity-85"
+              class="inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-medium leading-[1.15] transition hover:opacity-85"
               style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
               data-tip={data.xray_latest_release.error}
               data-tip-align="left"
@@ -657,7 +657,7 @@
 
     {#if data.discovery_errors && data.discovery_errors.length > 0}
       <div
-        class="mb-4 rounded-lg px-3 py-2 text-xs"
+        class="mb-4 break-words rounded-lg px-3 py-2 text-xs"
         style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
       >
         探测部分节点 Inbound 时存在异常：{data.discovery_errors.join('；')}
@@ -675,7 +675,7 @@
             <h4 class="font-semibold" style="color: var(--accent-text)">
               一次性抗量子配对引导 — {pairing.server.name}
             </h4>
-            <p class="mt-0.5 text-[11px]" style="color: var(--text-muted)">
+            <p class="mt-0.5 text-[11px] tabular-nums" style="color: var(--text-muted)">
               此配对码仅显示一次、用完即焚。{pairingRemainingSec !== null
                 ? pairingRemainingSec > 0
                   ? `剩余有效时间：${Math.floor(pairingRemainingSec / 60)} 分 ${pairingRemainingSec % 60} 秒`
@@ -713,7 +713,7 @@
               {/if}
             </button>
           </div>
-          <code class="block rounded px-2.5 py-1.5 font-mono text-[11px]" style="background-color: var(--surface-subtle)">
+          <code class="block overflow-x-auto break-all rounded px-2.5 py-1.5 font-mono text-[11px]" style="background-color: var(--surface-subtle)">
             sudo -u subman-agent subman-agent enroll
           </code>
 
@@ -738,7 +738,7 @@
             aria-label="一次性 Pairing Bundle"
             class="panel-input w-full break-all p-2 font-mono text-[11px]"
           ></textarea>
-          <p class="text-[10px]" style="color: var(--text-muted)">
+          <p class="break-all text-[10px]" style="color: var(--text-muted)">
             Server 公钥指纹 Pin：<code>{pairing.server_pub_pin}</code> · Agent ID：<code>{pairing.server.agent_id}</code>
           </p>
         </div>
@@ -772,7 +772,6 @@
                 onchange={() => {
                   serverForm.enabled = false
                 }}
-                class="mt-0.5"
               />
               <span>
                 <strong class="block">直连 Xray gRPC</strong>
@@ -794,7 +793,6 @@
                 onchange={() => {
                   serverForm.enabled = true
                 }}
-                class="mt-0.5"
               />
               <span>
                 <strong class="block">远程 Agent（PQ 加密 WS）</strong>
@@ -914,7 +912,7 @@
                   <span class="min-w-0 break-all text-sm font-semibold">{sv.name}</span>
                   {#if sv.mode === 'agent'}
                     <span
-                      class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-none tabular-nums"
+                      class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15] tabular-nums"
                       style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
                     >
                       Agent WS · PQ{sv.enabled &&
@@ -926,7 +924,7 @@
                     </span>
                     {#if sv.agent_version}
                       <span
-                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums"
+                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-[1.15] tabular-nums"
                         style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
                       >
                         Agent {sv.agent_version}
@@ -939,14 +937,14 @@
                   {#if sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending')}
                     {#if sv.mode === 'agent' && sv.agent_state === 'revoked'}
                       <span
-                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none"
+                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-[1.15]"
                         style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
                       >
                         凭证已吊销
                       </span>
                     {:else if rt?.runtime_error}
                       <span
-                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none"
+                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-[1.15]"
                         style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
                       >
                         {rt.version_note || '获取版本失败'}
@@ -954,7 +952,7 @@
                     {:else if curVer}
                       {#if isUpToDate}
                         <span
-                          class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums"
+                          class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-[1.15] tabular-nums"
                           style="background-color: var(--ok-soft); border: 1px solid var(--ok-border); color: var(--ok)"
                           data-tip="已是最新版本"
                         >
@@ -966,7 +964,7 @@
                             'https://github.com/XTLS/Xray-core/releases/latest'}
                           target="_blank"
                           rel="noreferrer"
-                          class="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums transition hover:opacity-85"
+                          class="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium leading-[1.15] tabular-nums transition hover:opacity-85"
                           style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
                           data-tip={`可升级至 ${latestVer}`}
                           aria-label={`Xray ${curVer}，可升级至 ${latestVer}`}
@@ -976,7 +974,7 @@
                         </a>
                       {:else}
                         <span
-                          class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums"
+                          class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-[1.15] tabular-nums"
                           style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
                         >
                           Xray {curVer}
@@ -985,7 +983,7 @@
                     {/if}
                   {/if}
                 </div>
-                <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
+                <p class="mt-1 text-[11px] tabular-nums" style="color: var(--text-muted)">
                   {#if sv.mode === 'agent' && sv.agent_state === 'pending' && !sv.last_seen_at}
                     等待远程 Agent 完成首次配对{sv.enroll_expires_at
                       ? ` · 配对码截止：${formatDateTime(sv.enroll_expires_at)}`
@@ -1110,7 +1108,7 @@
           <!-- Quota Status Strip (visible to all admins; edit/calibrate restricted to seed admins) -->
           {#if qs}
             <div
-              class="border-b px-3.5 py-2.5 text-xs"
+              class="border-b px-3.5 py-2.5 text-xs tabular-nums"
               style="border-color: var(--border); background-color: var(--surface-subtle)"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1129,7 +1127,7 @@
                   </span>
                   {#if qs.exhausted}
                     <span
-                      class="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                      class="inline-flex items-center rounded-full px-2 py-1 text-[10px] font-medium leading-[1.15]"
                       style="background-color: var(--danger-soft); color: var(--danger)"
                     >
                       配额已耗尽
@@ -1137,7 +1135,7 @@
                   {/if}
                   {#if qs.calibrated}
                     <span
-                      class="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                      class="inline-flex items-center rounded-full px-2 py-1 text-[10px] font-medium leading-[1.15]"
                       style="background-color: var(--accent-soft); color: var(--accent-text)"
                       data-tip={qs.calibrated_at
                         ? `本周期已于 ${formatDateTime(qs.calibrated_at)} 手动校准，跨入下个重置周期自动归零`
@@ -1315,27 +1313,27 @@
                     <div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
                       <div class="min-w-0 space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
-                          <span class="font-mono font-semibold" style="color: var(--accent-text)">
+                          <span class="break-all font-mono font-semibold" style="color: var(--accent-text)">
                             {ib.inbound_tag}
                           </span>
                           <span
-                            class="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                            class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold uppercase leading-[1.15] tracking-wide"
                             style="background-color: var(--ok-soft); color: var(--ok)"
                           >
                             {ib.protocol}
                           </span>
                           {#if !ib.present_in_xray}
                             <span
-                              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                              class="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium leading-[1.15]"
                               style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
                               data-tip="最近一次探测未在 Xray 中发现该 tag；已保留模板依赖关系，如需彻底清理可点击删除残留"
                               data-tip-align="left"
                             >
-                              <AlertTriangle class="h-3 w-3" />
+                              <AlertTriangle class="h-3 w-3 shrink-0" />
                               未在 Xray 中发现
                             </span>
                           {/if}
-                          <span class="text-[11px]" style="color: var(--text-muted)">
+                          <span class="text-[11px] tabular-nums" style="color: var(--text-muted)">
                             关联 {ib.dependent_node_count} 模板
                           </span>
                         </div>

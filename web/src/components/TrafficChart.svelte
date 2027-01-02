@@ -239,7 +239,7 @@
       <h3 class="text-sm font-semibold">{baseTitle}</h3>
       {#if tzLabel}
         <span
-          class="rounded px-1.5 py-0.5 text-[10px] font-medium"
+          class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-medium leading-[1.15] tabular-nums"
           style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
         >
           {tzLabel}
@@ -260,10 +260,10 @@
             type="button"
             aria-pressed={active}
             onclick={() => (windowDays = opt.days)}
-            class="rounded-md px-2 py-0.5 font-medium transition-colors"
+            class="rounded-md px-2 py-0.5 font-medium tabular-nums transition-colors"
             style:background-color={active ? 'var(--surface)' : undefined}
             style:color={active ? 'var(--accent-text)' : 'var(--text-muted)'}
-            style:box-shadow={active ? '0 1px 2px rgba(15, 23, 42, 0.08)' : undefined}
+            style:box-shadow={active ? 'var(--shadow-card)' : undefined}
           >
             {opt.label}
           </button>
@@ -298,7 +298,7 @@
       <div class="space-y-1 sm:hidden">
         <div class="flex h-6 items-center justify-between gap-2">
           <span
-            class="truncate font-mono font-semibold"
+            class="truncate font-semibold {activePoint ? 'font-mono' : ''}"
             style:color={activePoint ? 'var(--text)' : 'var(--text-secondary)'}
           >
             {activePoint ? activePoint.date : `近 ${series.length} 天累计`}
@@ -335,7 +335,7 @@
 
       <div class="hidden items-center justify-between gap-3 leading-5 sm:flex">
         <span
-          class="truncate font-mono font-semibold"
+          class="truncate font-semibold {activePoint ? 'font-mono' : ''}"
           style:color={activePoint ? 'var(--text)' : 'var(--text-muted)'}
         >
           {activePoint ? activePoint.date : `近 ${series.length} 天累计（悬停查看每日明细）`}

@@ -35,6 +35,7 @@
   import { toastStore } from '../stores/toast.svelte'
   import AdminAuditSection from './AdminAuditSection.svelte'
   import AdminStatusPill from './AdminStatusPill.svelte'
+  import ServerErrorBanner from './ServerErrorBanner.svelte'
   import ServerQuotaEditor from './ServerQuotaEditor.svelte'
   import ServerStatusDot from './ServerStatusDot.svelte'
 
@@ -891,101 +892,104 @@
           sv.enabled &&
             (sv.mode !== 'agent' || (sv.agent_state === 'active' && Boolean(sv.agent_online))),
         )}
+        {const trimmedLastError = $derived((sv.last_error ?? '').trim())}
+        {const showServerError = $derived(
+          sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending') && trimmedLastError !== '',
+        )}
         <div class="panel-subtle">
           <!-- Server Header -->
           <div
-            class="flex flex-col gap-3 rounded-t-lg border-b p-3.5 text-xs sm:flex-row sm:items-start sm:justify-between"
+            class="rounded-t-lg border-b p-3.5 text-xs"
             style="border-color: var(--border); background-color: var(--surface)"
           >
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <ServerStatusDot server={sv} runtime={rt} />
-                <span class="text-sm font-semibold">{sv.name}</span>
-                {#if sv.mode === 'agent'}
-                  <span
-                    class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-                    style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
-                  >
-                    Agent WS · PQ{sv.enabled &&
-                    sv.agent_state === 'active' &&
-                    sv.agent_online &&
-                    sv.agent_rtt_ms
-                      ? ` · ${sv.agent_rtt_ms}ms`
-                      : ''}
-                  </span>
-                  {#if sv.agent_version}
+            <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <ServerStatusDot server={sv} runtime={rt} />
+                  <span class="text-sm font-semibold">{sv.name}</span>
+                  {#if sv.mode === 'agent'}
                     <span
-                      class="rounded px-2 py-0.5 font-mono text-[10px]"
-                      style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
+                      class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                      style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
                     >
-                      Agent {sv.agent_version}
+                      Agent WS · PQ{sv.enabled &&
+                      sv.agent_state === 'active' &&
+                      sv.agent_online &&
+                      sv.agent_rtt_ms
+                        ? ` · ${sv.agent_rtt_ms}ms`
+                        : ''}
                     </span>
-                  {/if}
-                {:else}
-                  <code style="color: var(--accent-text)">{sv.grpc_addr}</code>
-                {/if}
-
-                {#if sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending')}
-                  {#if sv.mode === 'agent' && sv.agent_state === 'revoked'}
-                    <span class="text-[10px]" style="color: var(--danger)">
-                      凭证已吊销
-                    </span>
-                  {:else if curVer}
-                    <span
-                      class="rounded px-2 py-0.5 font-mono text-[10px] font-medium"
-                      style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
-                    >
-                      Xray {curVer}
-                    </span>
-                  {:else if rt?.version_note}
-                    <span class="text-[10px]" style="color: var(--text-muted)">
-                      {rt.version_note}
-                    </span>
-                  {/if}
-
-                  {#if !(sv.mode === 'agent' && sv.agent_state === 'revoked')}
-                    {#if isUpToDate}
+                    {#if sv.agent_version}
                       <span
-                        class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                        style="background-color: var(--ok-soft); color: var(--ok)"
+                        class="rounded px-2 py-0.5 font-mono text-[10px]"
+                        style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
                       >
-                        已是最新
+                        Agent {sv.agent_version}
                       </span>
                     {/if}
-                    {#if hasUpdate}
-                      <a
-                        href={data.xray_latest_release.url ||
-                          'https://github.com/XTLS/Xray-core/releases/latest'}
-                        target="_blank"
-                        rel="noreferrer"
-                        class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-85"
-                        style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+                  {:else}
+                    <code style="color: var(--accent-text)">{sv.grpc_addr}</code>
+                  {/if}
+
+                  {#if sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending')}
+                    {#if sv.mode === 'agent' && sv.agent_state === 'revoked'}
+                      <span class="text-[10px]" style="color: var(--danger)">
+                        凭证已吊销
+                      </span>
+                    {:else if curVer}
+                      <span
+                        class="rounded px-2 py-0.5 font-mono text-[10px] font-medium"
+                        style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
                       >
-                        可更新至 {latestVer}
-                        <ExternalLink class="h-2.5 w-2.5" />
-                      </a>
+                        Xray {curVer}
+                      </span>
+                    {:else if rt?.version_note}
+                      <span class="text-[10px]" style="color: var(--text-muted)">
+                        {rt.version_note}
+                      </span>
+                    {/if}
+
+                    {#if !(sv.mode === 'agent' && sv.agent_state === 'revoked')}
+                      {#if isUpToDate}
+                        <span
+                          class="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style="background-color: var(--ok-soft); color: var(--ok)"
+                        >
+                          已是最新
+                        </span>
+                      {/if}
+                      {#if hasUpdate}
+                        <a
+                          href={data.xray_latest_release.url ||
+                            'https://github.com/XTLS/Xray-core/releases/latest'}
+                          target="_blank"
+                          rel="noreferrer"
+                          class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-85"
+                          style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+                        >
+                          可更新至 {latestVer}
+                          <ExternalLink class="h-2.5 w-2.5" />
+                        </a>
+                      {/if}
                     {/if}
                   {/if}
-                {/if}
+                </div>
+                <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
+                  {#if sv.mode === 'agent' && sv.agent_state === 'pending' && !sv.last_seen_at}
+                    等待远程 Agent 完成首次配对{sv.enroll_expires_at
+                      ? ` · 配对码截止：${formatDateTime(sv.enroll_expires_at)}`
+                      : ''}
+                  {:else}
+                    最近健康时间：{formatDateTime(sv.last_seen_at)}{showLiveRuntime && rt && rt.uptime_sec > 0
+                      ? ` · 运行时长：${formatUptime(rt.uptime_sec)}`
+                      : ''}{showLiveRuntime && rt && rt.alloc_bytes > 0
+                      ? ` · 内存：${formatMemoryBytes(rt.alloc_bytes)}`
+                      : ''}
+                  {/if}
+                </p>
               </div>
-              <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
-                {#if sv.mode === 'agent' && sv.agent_state === 'pending' && !sv.last_seen_at}
-                  等待远程 Agent 完成首次配对{sv.enroll_expires_at
-                    ? ` · 配对码截止：${formatDateTime(sv.enroll_expires_at)}`
-                    : ''}
-                {:else}
-                  最近健康时间：{formatDateTime(sv.last_seen_at)}{showLiveRuntime && rt && rt.uptime_sec > 0
-                    ? ` · 运行时长：${formatUptime(rt.uptime_sec)}`
-                    : ''}{showLiveRuntime && rt && rt.alloc_bytes > 0
-                    ? ` · 内存：${formatMemoryBytes(rt.alloc_bytes)}`
-                    : ''}{sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending') && sv.last_error
-                    ? ` · 错误：${sv.last_error}`
-                    : ''}
-                {/if}
-              </p>
-            </div>
 
-            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
               {const serverProtected = $derived(protectedInfra.serverIds.has(sv.id))}
               <AdminStatusPill
                 checked={sv.enabled}
@@ -1088,6 +1092,10 @@
                 {/if}
               </div>
             </div>
+            </div>
+            {#if showServerError}
+              <ServerErrorBanner serverId={sv.id} message={trimmedLastError} />
+            {/if}
           </div>
 
           <!-- Quota Status Strip (visible to all admins; edit/calibrate restricted to seed admins) -->

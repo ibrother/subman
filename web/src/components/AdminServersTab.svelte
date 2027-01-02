@@ -607,8 +607,8 @@
 <div class="space-y-6">
   <!-- Xray Servers + Nested Persisted Inbounds -->
   <div class="panel-card p-4 sm:p-5">
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <div>
+    <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-sm font-semibold">Xray Core 节点与 Inbound 管理</h3>
           {#if data.xray_latest_release?.version}
@@ -637,7 +637,7 @@
             </button>
           {/if}
         </div>
-        <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
+        <p class="mt-0.5 text-xs leading-relaxed" style="color: var(--text-muted)">
           仅对已启用节点执行 <code>ListInbounds</code> 自动发现（新发现 Inbound 默认停用，便于先配
           Flow 再启用）。用户权限与自动绑定已统一在「模板」页按节点模板管理。
         </p>
@@ -647,7 +647,7 @@
           type="button"
           disabled={savingServer}
           onclick={openCreateServer}
-          class="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          class="btn-primary inline-flex shrink-0 items-center gap-1.5 self-start px-3 py-1.5 text-xs sm:self-auto"
         >
           <Plus class="h-3.5 w-3.5" />
           新增 Xray 节点
@@ -657,7 +657,7 @@
 
     {#if data.discovery_errors && data.discovery_errors.length > 0}
       <div
-        class="mb-4 break-words rounded-lg px-3 py-2 text-xs"
+        class="mb-4 wrap-anywhere rounded-lg px-3 py-2 text-xs"
         style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
       >
         探测部分节点 Inbound 时存在异常：{data.discovery_errors.join('；')}
@@ -670,12 +670,12 @@
         class="space-y-3 border-b p-3.5 text-xs"
         style="border-color: var(--border); background-color: var(--accent-soft)"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h4 class="font-semibold" style="color: var(--accent-text)">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <h4 class="wrap-anywhere font-semibold" style="color: var(--accent-text)">
               一次性抗量子配对引导 — {pairing.server.name}
             </h4>
-            <p class="mt-0.5 text-[11px] tabular-nums" style="color: var(--text-muted)">
+            <p class="mt-0.5 text-[11px] leading-relaxed tabular-nums" style="color: var(--text-muted)">
               此配对码仅显示一次、用完即焚。{pairingRemainingSec !== null
                 ? pairingRemainingSec > 0
                   ? `剩余有效时间：${Math.floor(pairingRemainingSec / 60)} 分 ${pairingRemainingSec % 60} 秒`
@@ -691,7 +691,7 @@
           <button
             type="button"
             onclick={() => (activePairing = null)}
-            class="btn-secondary p-1"
+            class="btn-secondary shrink-0 p-1"
             aria-label="关闭配对面板"
           >
             <X class="h-3.5 w-3.5" />
@@ -699,12 +699,12 @@
         </div>
 
         <div class="space-y-2 rounded-lg p-3" style="background-color: var(--surface); border: 1px solid var(--border)">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-medium">步骤 1 · 在远程 VPS 安装轻量 Agent 后，以 subman-agent 用户无回显运行配对：</span>
+          <div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+            <span class="min-w-0 flex-1 font-medium leading-relaxed">步骤 1 · 在远程 VPS 安装轻量 Agent 后，以 subman-agent 用户无回显运行配对：</span>
             <button
               type="button"
               onclick={() => void copyPairingText('sudo -u subman-agent subman-agent enroll', 'cmd')}
-              class="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+              class="btn-secondary inline-flex shrink-0 items-center gap-1 self-start px-2 py-1 text-[11px] sm:self-auto"
             >
               {#if copiedPairingField === 'cmd'}
                 <Check class="h-3 w-3" />已复制命令
@@ -713,16 +713,16 @@
               {/if}
             </button>
           </div>
-          <code class="block overflow-x-auto break-all rounded px-2.5 py-1.5 font-mono text-[11px]" style="background-color: var(--surface-subtle)">
+          <code class="block wrap-anywhere rounded px-2.5 py-1.5 font-mono text-[11px]" style="background-color: var(--surface-subtle)">
             sudo -u subman-agent subman-agent enroll
           </code>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span class="font-medium">步骤 2 · 按提示粘贴以下一次性 Pairing Bundle（输入自动隐藏，不留 bash_history / ps）：</span>
+          <div class="flex flex-col gap-1.5 pt-1 sm:flex-row sm:items-center sm:justify-between">
+            <span class="min-w-0 flex-1 font-medium leading-relaxed">步骤 2 · 按提示粘贴以下一次性 Pairing Bundle（输入自动隐藏，不留 bash_history / ps）：</span>
             <button
               type="button"
               onclick={() => void copyPairingText(pairing.pairing_bundle, 'bundle')}
-              class="btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              class="btn-primary inline-flex shrink-0 items-center gap-1 self-start px-2.5 py-1 text-[11px] sm:self-auto"
             >
               {#if copiedPairingField === 'bundle'}
                 <Check class="h-3 w-3" />已复制配对码
@@ -738,7 +738,7 @@
             aria-label="一次性 Pairing Bundle"
             class="panel-input w-full break-all p-2 font-mono text-[11px]"
           ></textarea>
-          <p class="break-all text-[10px]" style="color: var(--text-muted)">
+          <p class="wrap-anywhere text-[11px]" style="color: var(--text-muted)">
             Server 公钥指纹 Pin：<code>{pairing.server_pub_pin}</code> · Agent ID：<code>{pairing.server.agent_id}</code>
           </p>
         </div>
@@ -909,7 +909,7 @@
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <ServerStatusDot server={sv} runtime={rt} />
-                  <span class="min-w-0 break-all text-sm font-semibold">{sv.name}</span>
+                  <span class="min-w-0 wrap-anywhere text-sm font-semibold">{sv.name}</span>
                   {#if sv.mode === 'agent'}
                     <span
                       class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-[1.15] tabular-nums"
@@ -1311,7 +1311,7 @@
                       : 0.72}"
                   >
                     <div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-                      <div class="min-w-0 space-y-1">
+                      <div class="min-w-0 flex-1 space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
                           <span class="break-all font-mono font-semibold" style="color: var(--accent-text)">
                             {ib.inbound_tag}
@@ -1372,7 +1372,7 @@
                         {/if}
                       </div>
 
-                      <div class="flex flex-wrap items-center gap-2">
+                      <div class="flex flex-wrap items-center gap-2 lg:shrink-0">
                         {const inboundProtectedBtn = $derived(protectedInfra.inboundIds.has(ib.id))}
                         <AdminStatusPill
                           checked={ib.enabled}
@@ -1384,7 +1384,7 @@
                             : ib.enabled
                               ? '点击停用此 Inbound（主动清理 Xray 中的面板用户 u_*）'
                               : '点击启用此 Inbound 并同步关联模板用户'}
-                          tipAlign="right"
+                          tipAlign="lg-right"
                           onclick={() => void handleToggleInboundEnabled(ib)}
                         />
 

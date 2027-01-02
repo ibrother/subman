@@ -124,7 +124,7 @@
               <td class="py-2 pr-4">{l.actor_email}</td>
               <td class="py-2 pr-4 font-mono" style="color: var(--accent-text)">{l.action}</td>
               <td class="py-2 pr-4">{l.target}</td>
-              <td class="max-w-md break-words py-2" style="color: var(--text-muted)">{l.detail}</td>
+              <td class="max-w-md wrap-anywhere py-2" style="color: var(--text-muted)">{l.detail}</td>
             </tr>
           {/each}
       </tbody>

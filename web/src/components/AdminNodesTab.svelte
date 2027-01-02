@@ -353,10 +353,10 @@
 </script>
 
 <div class="panel-card p-4 sm:p-5">
-  <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-    <div>
+  <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="min-w-0 flex-1">
       <h3 class="text-sm font-semibold">Mihomo 节点配置模板</h3>
-      <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
+      <p class="mt-0.5 text-xs leading-relaxed" style="color: var(--text-muted)">
         用户直接绑定节点模板；系统按模板依赖的 Xray Inbound 自动合并去重并执行 JIT 注册。支持「自动绑定新用户」与「全员绑定 / 批量解绑（立即或延迟断开 Inbound）」。
       </p>
     </div>
@@ -364,7 +364,7 @@
       type="button"
       disabled={savingNode}
       onclick={openCreateNode}
-      class="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+      class="btn-primary inline-flex shrink-0 items-center gap-1.5 self-start px-3 py-1.5 text-xs sm:self-auto"
     >
       <Plus class="h-3.5 w-3.5" />
       新增节点模板
@@ -472,7 +472,7 @@
               {#if list.length > 0}
                 <div class="space-y-1.5">
                   <div class="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-                    <span class="min-w-0 break-all">{sv.name}</span>
+                    <span class="min-w-0 wrap-anywhere">{sv.name}</span>
                     {#if sv.mode === 'agent'}
                       <span
                         class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-medium leading-[1.15]"
@@ -655,7 +655,7 @@
                 {const ib = $derived(adminStore.inboundById.get(id))}
                 {const active = $derived(Boolean(ib && ib.server_enabled && ib.enabled))}
                 <span
-                  class="inline-flex max-w-full items-center gap-1 break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
+                  class="inline-flex max-w-full items-center gap-1 wrap-anywhere rounded px-1.5 py-1 text-[10px] leading-snug tabular-nums"
                   style={active
                     ? 'background-color: var(--surface); border: 1px solid var(--border); color: var(--accent-text)'
                     : 'background-color: var(--surface); border: 1px dashed var(--border); color: var(--text-muted)'}
@@ -724,7 +724,7 @@
     </div>
   {:else}
     <!-- Desktop table (>= 64rem) -->
-    <div class="overflow-x-auto">
+    <div class="overflow-x-auto {data.nodes.length === 1 && !editingNode ? 'pb-20' : ''}">
       <table class="w-full text-left text-xs">
         <thead>
           <tr class="border-b" style="border-color: var(--border); color: var(--text-muted)">
@@ -739,13 +739,14 @@
           </tr>
         </thead>
         <tbody>
-          {#each data.nodes as n (n.id)}
+          {#each data.nodes as n, idx (n.id)}
             {const depIds = $derived(n.inbound_ids ?? [])}
             {const autoBindEffective = $derived(n.enabled && n.auto_bind_new_users)}
             {const nodeBusy = $derived(busyNodeIds.has(n.id))}
             {const nodeProtected = $derived(nodeAccessSummary.protectedIds.has(n.id))}
             {const manageableBoundCount = $derived(nodeAccessSummary.manageableCounts.get(n.id) ?? 0)}
             {const isEditingNode = $derived(editingNode?.id === n.id)}
+            {const rowTipPos = $derived(idx === 0 ? ('bottom' as const) : undefined)}
             <tr class="border-b last:border-b-0" style="border-color: var(--border)">
               <td class="py-3 pr-4 font-medium">{n.name}</td>
               <td class="py-3 pr-4">
@@ -771,7 +772,7 @@
                       {const ib = $derived(adminStore.inboundById.get(id))}
                       {const active = $derived(Boolean(ib && ib.server_enabled && ib.enabled))}
                       <span
-                        class="inline-flex max-w-full items-center gap-1 break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
+                        class="inline-flex max-w-full items-center gap-1 wrap-anywhere rounded px-1.5 py-1 text-[10px] leading-snug tabular-nums"
                         style={active
                           ? 'background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--accent-text)'
                           : 'background-color: var(--surface-subtle); border: 1px dashed var(--border); color: var(--text-muted)'}
@@ -801,6 +802,7 @@
                   tip={nodeProtected
                     ? '该模板已绑定种子超管或其他管理员，仅种子超管可修改'
                     : '开启后，新首次登录注册的用户会自动绑定此节点模板（仅对未来新用户生效）'}
+                  tipPos={rowTipPos}
                   onclick={() => void handleQuickToggleNode(n, 'auto_bind_new_users')}
                 />
               </td>
@@ -813,6 +815,7 @@
                   dashedInactive={depIds.length === 0}
                   disabled={nodeBusy || nodeProtected}
                   tip={nodeProtected ? '该模板已绑定种子超管或其他管理员，仅种子超管可修改' : undefined}
+                  tipPos={rowTipPos}
                   onclick={() => void handleQuickToggleNode(n, 'enabled')}
                 />
               </td>
@@ -824,6 +827,7 @@
                     onclick={() => void handleBindAllUsersToNode(n)}
                     class="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                     data-tip="将当前所有已启用用户一键绑定到此节点模板"
+                    data-tip-pos={rowTipPos}
                     data-tip-align="right"
                   >
                     <UserPlus class="h-3 w-3" />
@@ -837,6 +841,7 @@
                     data-tip={n.bound_user_count > 0 && manageableBoundCount === 0
                       ? '已绑定用户均为受保护管理员，仅种子超管可解绑'
                       : '批量解绑该模板的已绑定用户（支持全员或勾选指定用户，可选立即或延迟断开 Inbound）'}
+                    data-tip-pos={rowTipPos}
                     data-tip-align="right"
                   >
                     <UserMinus class="h-3 w-3" />
@@ -849,6 +854,7 @@
                     onclick={() => openEditNode(n)}
                     class="btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                     data-tip={nodeProtected ? '该模板已绑定种子超管或其他管理员，仅种子超管可编辑' : undefined}
+                    data-tip-pos={rowTipPos}
                     data-tip-align="right"
                   >
                     <Edit3 class="h-3 w-3" />
@@ -860,6 +866,7 @@
                     onclick={() => void handleDeleteNode(n)}
                     class="btn-danger inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                     data-tip={nodeProtected ? '该模板已绑定种子超管或其他管理员，仅种子超管可删除' : undefined}
+                    data-tip-pos={rowTipPos}
                     data-tip-align="right"
                   >
                     <Trash2 class="h-3 w-3" />

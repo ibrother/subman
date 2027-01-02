@@ -441,7 +441,7 @@
         <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
           <AlertTriangle class="h-3.5 w-3.5" />
         </span>
-        <span class="min-w-0 flex-1 break-words">{saveError}</span>
+        <span class="min-w-0 flex-1 wrap-anywhere">{saveError}</span>
       </div>
     {/if}
 
@@ -473,11 +473,11 @@
           <div class="space-y-1.5">
             {#each pendingGrace as g (g.inbound_id)}
               <div
-                class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
+                class="flex flex-col gap-2 rounded-lg px-2.5 py-1.5 sm:flex-row sm:items-center sm:justify-between"
                 style="background-color: var(--surface); border: 1px solid var(--border)"
               >
-                <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                  <span class="break-all font-semibold" style="color: var(--accent-text)">
+                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  <span class="wrap-anywhere font-semibold" style="color: var(--accent-text)">
                     {g.server_name}/{g.inbound_tag}
                   </span>
                   <span class="uppercase tracking-wide" style="color: var(--text-muted)">{g.protocol}</span>
@@ -489,7 +489,7 @@
                   type="button"
                   disabled={busy}
                   onclick={() => void handleClearGrace(g.inbound_id)}
-                  class="btn-danger px-2 py-0.5 text-[11px]"
+                  class="btn-danger shrink-0 self-start px-2 py-0.5 text-[11px] sm:self-auto"
                 >
                   {busyGraceIds.has(g.inbound_id) ? '处理中...' : '立即断开'}
                 </button>
@@ -553,7 +553,7 @@
                     {const ib = $derived(adminStore.inboundById.get(ibId))}
                     {const ibOk = $derived(Boolean(ib && ib.server_enabled && ib.enabled))}
                     <span
-                      class="inline-flex max-w-full items-center break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
+                      class="inline-flex max-w-full items-center wrap-anywhere rounded px-1.5 py-1 text-[10px] leading-snug tabular-nums"
                       style={ibOk
                         ? 'background-color: var(--surface); border: 1px solid var(--border); color: var(--text-secondary)'
                         : 'background-color: var(--surface); border: 1px dashed var(--border); color: var(--text-muted)'}
@@ -592,7 +592,7 @@
               <div class="flex flex-wrap gap-1 pt-0.5">
                 {#each impactPreview.keptSharedInboundIds as ibId (ibId)}
                   <span
-                    class="inline-flex max-w-full items-center break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
+                    class="inline-flex max-w-full items-center wrap-anywhere rounded px-1.5 py-1 text-[10px] leading-snug tabular-nums"
                     style="background-color: var(--surface); border: 1px solid var(--ok-border); color: var(--ok)"
                   >
                     {inboundLabel(ibId)}
@@ -614,7 +614,7 @@
               <div class="flex flex-wrap gap-1">
                 {#each impactPreview.lostInboundIds as ibId (ibId)}
                   <span
-                    class="inline-flex max-w-full items-center break-all rounded px-1.5 py-1 text-[10px] leading-[1.15] tabular-nums"
+                    class="inline-flex max-w-full items-center wrap-anywhere rounded px-1.5 py-1 text-[10px] leading-snug tabular-nums"
                     style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
                   >
                     {inboundLabel(ibId)}

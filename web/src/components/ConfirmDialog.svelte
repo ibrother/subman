@@ -73,7 +73,7 @@
 
           <div class="min-w-0 flex-1">
             <div class="flex items-start justify-between gap-2">
-              <h3 id="subman-confirm-title" class="min-w-0 break-words text-sm font-semibold leading-snug">
+              <h3 id="subman-confirm-title" class="min-w-0 wrap-anywhere text-sm font-semibold leading-snug">
                 {options.title}
               </h3>
               <button
@@ -91,7 +91,7 @@
             {#if options.description}
               <p
                 id="subman-confirm-desc"
-                class="mt-1.5 min-w-0 break-words text-xs leading-relaxed"
+                class="mt-1.5 min-w-0 wrap-anywhere text-xs leading-relaxed"
                 style="color: var(--text-secondary)"
               >
                 {options.description}
@@ -110,7 +110,7 @@
                     <span class="inline-flex h-[1lh] shrink-0 items-center" aria-hidden="true">
                       <span class="h-1.5 w-1.5 rounded-full" style:background-color={iconColor}></span>
                     </span>
-                    <span class="min-w-0 break-words">{line}</span>
+                    <span class="min-w-0 wrap-anywhere">{line}</span>
                   </li>
                 {/each}
               </ul>

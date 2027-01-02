@@ -8,6 +8,7 @@
     disabled?: boolean
     tip?: string
     tipAlign?: 'left' | 'right' | 'lg-right'
+    tipPos?: 'bottom'
     onclick: () => void
   }
 
@@ -20,6 +21,7 @@
     disabled = false,
     tip,
     tipAlign,
+    tipPos,
     onclick,
   }: Props = $props()
 
@@ -52,6 +54,7 @@
   {onclick}
   data-tip={tip}
   data-tip-align={tipAlign}
+  data-tip-pos={tipPos}
   class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
   style:background-color={pillBg}
   style:border={pillBorder}

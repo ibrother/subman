@@ -249,13 +249,13 @@
   <div class="min-w-0 space-y-4 sm:space-y-6 lg:col-span-3">
     <!-- In-Browser Local PQ Key Generator -->
     <div class="panel-card p-4 sm:p-5">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <Sparkles class="h-4 w-4 shrink-0" style="color: var(--accent-text)" />
             <h2 class="text-sm font-semibold sm:text-base">浏览器本地一键生成后量子密钥</h2>
           </div>
-          <p class="mt-1 text-xs" style="color: var(--text-muted)">
+          <p class="mt-1 text-xs leading-relaxed" style="color: var(--text-muted)">
             基于官方 <code>age-encryption (typage)</code> 在本机浏览器内存生成 ML-KEM-768 + X25519
             密钥对，<strong>私钥绝不发往服务端</strong>；适合手机端或无 CLI 环境。
           </p>
@@ -267,7 +267,7 @@
           ontouchstart={preloadAgePQ}
           onclick={() => void handleGenerateLocal()}
           disabled={generating}
-          class="btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-50 sm:w-auto"
+          class="btn-primary inline-flex w-full shrink-0 items-center justify-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-50 sm:w-auto"
         >
           <Sparkles class="h-3.5 w-3.5" />
           {generating ? '生成中...' : generated ? '重新生成密钥对' : '本地生成密钥对'}
@@ -552,7 +552,7 @@
             >
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span class="min-w-0 break-all text-sm font-medium">{k.label}</span>
+                  <span class="min-w-0 wrap-anywhere text-sm font-medium">{k.label}</span>
                   <span class="text-[11px] tabular-nums" style="color: var(--text-muted)">
                     绑定于 {formatDateTime(k.created_at)}
                   </span>

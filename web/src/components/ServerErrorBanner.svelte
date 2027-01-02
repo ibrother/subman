@@ -42,7 +42,7 @@
   <code
     bind:this={codeEl}
     id={codeId}
-    class="min-w-0 flex-1 break-all font-mono text-xs leading-[1.5] {expanded ? 'block' : 'line-clamp-2'}"
+    class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-[1.5] {expanded ? 'block' : 'line-clamp-2'}"
   >{message}</code>
   {#if overflows || expanded}
     <button

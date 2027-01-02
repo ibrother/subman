@@ -151,7 +151,7 @@
             {/if}
           </span>
         </span>
-        <p class="min-w-0 flex-1 break-words font-medium">{item.msg}</p>
+        <p class="min-w-0 flex-1 wrap-anywhere font-medium">{item.msg}</p>
         <button
           type="button"
           onclick={() => toastStore.dismiss(item.id)}

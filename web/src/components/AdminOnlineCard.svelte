@@ -72,7 +72,7 @@
 
 <div class="panel-card min-w-0 p-4 sm:p-5">
   <div class="mb-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-    <div class="min-w-0">
+    <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-2">
         <span class="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
           {#if streamState === 'live'}
@@ -95,7 +95,7 @@
           {badgeLabel}
         </span>
       </div>
-      <p class="mt-0.5 break-words text-[11px]" style="color: var(--text-muted)">
+      <p class="mt-0.5 wrap-anywhere text-[11px]" style="color: var(--text-muted)">
         来自 Xray <code>GetUsersStats</code>（需开启 <code>statsUserOnline: true</code>）
         {#if online?.timestamp}
           · 最近更新：{formatDateTime(online.timestamp)}
@@ -131,7 +131,7 @@
 
   {#if online?.errors && online.errors.length > 0}
     <div
-      class="mb-3 break-words rounded-lg px-3 py-2 text-xs"
+      class="mb-3 wrap-anywhere rounded-lg px-3 py-2 text-xs"
       style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
     >
       部分 Xray 服务端在线状态查询异常：{online.errors.join('；')}

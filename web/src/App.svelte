@@ -198,7 +198,7 @@
       >
         <AlertTriangle class="h-5 w-5" />
       </div>
-      <h2 class="mt-3 text-base font-semibold">
+      <h2 class="mt-3 text-base font-semibold text-balance">
         {chunkErr ? '页面资源已更新或网络中断' : '页面渲染遇到异常'}
       </h2>
       <p class="mt-2 text-xs leading-relaxed" style="color: var(--text-muted)">
@@ -286,7 +286,7 @@
         class="mx-auto h-8 w-8"
         style="color: {sessionStore.sessionExpired ? 'var(--warn)' : 'var(--danger)'}"
       />
-      <h1 class="mt-3 text-base font-semibold">
+      <h1 class="mt-3 text-base font-semibold text-balance">
         {sessionStore.sessionExpired ? '登录会话已过期' : '无法访问管理面板'}
       </h1>
       <p class="mt-2 text-xs leading-relaxed" style="color: var(--text-muted)">
@@ -623,10 +623,10 @@
             >
               404 · Not Found
             </p>
-            <h2 class="mt-3 text-lg font-bold tracking-tight">页面不存在</h2>
+            <h2 class="mt-3 text-lg font-bold tracking-tight text-balance">页面不存在</h2>
             <p class="mt-2 text-xs leading-relaxed" style="color: var(--text-muted)">
               未找到路径
-              <code class="panel-subtle break-all px-1.5 py-0.5 text-[11px]">
+              <code class="panel-subtle wrap-anywhere px-1.5 py-0.5 text-[11px]">
                 {routerStore.pathname}
               </code>
               ，请检查地址是否正确或返回面板首页。

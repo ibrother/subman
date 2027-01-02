@@ -211,13 +211,8 @@
   <!-- Credentials & Encrypted Subscription -->
   <div class="grid gap-4 md:grid-cols-2">
     <div class="panel-card min-w-0 p-4 sm:p-5">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div class="min-w-0">
-          <h3 class="text-sm font-semibold">Xray 专属 UUID</h3>
-          <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
-            通过 gRPC 自动同步至你已绑定的启用入站，重置后旧 UUID 立刻失效
-          </p>
-        </div>
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="min-w-0 text-sm font-semibold">Xray 专属 UUID</h3>
         <span
           class="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium leading-[1.15]"
           style="background-color: var(--ok-soft); border: 1px solid var(--ok-border); color: var(--ok)"
@@ -226,6 +221,9 @@
           运行中
         </span>
       </div>
+      <p class="mt-1 text-xs leading-relaxed" style="color: var(--text-muted)">
+        通过 gRPC 自动同步至你已绑定的启用入站，重置后旧 UUID 立刻失效
+      </p>
 
       <div class="panel-subtle mt-4 flex min-w-0 items-center justify-between gap-2 px-3 py-2">
         <code class="min-w-0 flex-1 truncate text-xs" style="color: var(--accent-text)">
@@ -234,15 +232,15 @@
         <CopyButton text={me.user.xray_uuid} class="shrink-0" />
       </div>
 
-      <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs tabular-nums" style="color: var(--text-muted)">
+      <div class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <span class="min-w-0 flex-1 text-xs leading-relaxed tabular-nums" style="color: var(--text-muted)">
           {cooldownSec > 0 ? `冷却中：${cooldownSec} 秒后可再次重置` : '怀疑泄露时可随时自助重置'}
         </span>
         <button
           type="button"
           disabled={resettingUUID || cooldownSec > 0}
           onclick={() => void handleResetUUID()}
-          class="btn-danger inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          class="btn-danger inline-flex shrink-0 items-center gap-1.5 self-start px-3 py-1.5 text-xs sm:self-auto"
         >
           <RefreshCw class="h-3.5 w-3.5 {resettingUUID ? 'motion-safe:animate-spin' : ''}" />
           重置 UUID
@@ -251,13 +249,8 @@
     </div>
 
     <div class="panel-card min-w-0 p-4 sm:p-5">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div class="min-w-0">
-          <h3 class="text-sm font-semibold">后量子加密节点订阅 URL</h3>
-          <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
-            仅输出 age ASCII Armor 密文节点列表，无任何明文流量响应头
-          </p>
-        </div>
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="min-w-0 text-sm font-semibold">后量子加密节点订阅 URL</h3>
         <span
           class="inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs font-medium leading-[1.15] tabular-nums"
           style={hasKeys
@@ -267,14 +260,17 @@
           {hasKeys ? `${me.public_keys.length} 台设备可解密` : '待绑定公钥'}
         </span>
       </div>
+      <p class="mt-1 text-xs leading-relaxed" style="color: var(--text-muted)">
+        仅输出 age ASCII Armor 密文节点列表，无任何明文流量响应头
+      </p>
 
       <div class="panel-subtle mt-4 flex min-w-0 items-center justify-between gap-2 px-3 py-2">
         <code class="min-w-0 flex-1 truncate text-xs">{me.sub_url}</code>
         <CopyButton text={me.sub_url} class="shrink-0" />
       </div>
 
-      <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs" style="color: var(--text-muted)">
+      <div class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <span class="min-w-0 flex-1 text-xs leading-relaxed" style="color: var(--text-muted)">
           {me.sub_cf_service_token_enabled
             ? '已启用 CF Access Service Token 边缘保护，下方 YAML 已自动填入请求头'
             : '由 256-bit 随机 Token 与后量子公钥保护，建议在 CF Access 配置 Service Token'}
@@ -283,7 +279,7 @@
           type="button"
           disabled={resettingToken}
           onclick={() => void handleResetSubToken()}
-          class="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          class="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start px-3 py-1.5 text-xs sm:self-auto"
         >
           <RefreshCw class="h-3.5 w-3.5 {resettingToken ? 'motion-safe:animate-spin' : ''}" />
           重置链接 Token
@@ -294,18 +290,18 @@
 
   <!-- Mihomo proxy-providers snippet -->
   <div class="panel-card min-w-0 p-4 sm:p-5">
-    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <div class="min-w-0">
+    <div class="mb-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div class="min-w-0 flex-1">
         <h3 class="text-sm font-semibold">Mihomo proxy-providers 配置片段</h3>
-        <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
+        <p class="mt-0.5 text-xs leading-relaxed" style="color: var(--text-muted)">
           复制到你的 Mihomo 配置中，并将
           <code style="color: var(--accent-text)">age-secret-key</code>
           替换为你本机保存的
-          <code style="color: var(--accent-text)">AGE-SECRET-KEY-PQ-1...</code>
+          <code class="wrap-anywhere" style="color: var(--accent-text)">AGE-SECRET-KEY-PQ-1...</code>
           私钥（所有已绑定设备均可解密）
         </p>
       </div>
-      <CopyButton text={me.provider_snippet} label="复制 YAML 片段" />
+      <CopyButton text={me.provider_snippet} label="复制 YAML 片段" class="shrink-0 self-start sm:self-auto" />
     </div>
     <CodeBlock code={me.provider_snippet} language="yaml" class="text-[11px] sm:text-xs" />
   </div>

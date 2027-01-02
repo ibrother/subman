@@ -1,0 +1,4 @@
+9f4525f5bb5ef817d9b1bbe22a0b390d51bbecba1cbae57e2c2c1decb5c9318a  subman-agent_0.7.4_linux_amd64.tar.gz
+c7955529979953700876bea4992cfe6fa9b78c5d8418bbf7a04d1dc367ff16dd  subman-agent_0.7.4_linux_arm64.tar.gz
+272ad9e55dfcacdadfe3193deb3dc67dede722a1d1c45565ae8e556ead1a1967  subman_0.7.4_linux_amd64.tar.gz
+a53ff0139415da37785216da29b43928af877320b527c6d3d4e30c93dbbadf8c  subman_0.7.4_linux_arm64.tar.gz

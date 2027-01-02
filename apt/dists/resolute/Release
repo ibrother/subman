@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: resolute
+Components: main
+Date: Sat, 02 Jan 2027 11:48:12 +0000
+Description: subman APT repository (resolute)
+Label: subman
+Origin: subman
+Suite: resolute
+MD5Sum:
+ bfe3475f7636f04007c356290922f889              192 Release
+ 6df50e8f6bee1c8b68bdb6c4418380fc             2762 main/binary-amd64/Packages
+ 2bb4205ef993d8023cc9abae8c4b850b              943 main/binary-amd64/Packages.gz
+ e9a5d4ae4426fe2f9a350c690db88cc3             2762 main/binary-arm64/Packages
+ 3d6076154d3a7c1514f5a0d14436eb08              937 main/binary-arm64/Packages.gz
+SHA1:
+ f6598f93a9f5cbbe1a0d4894720ea65ba0634f7c              192 Release
+ 4230501faf150db755252f6014644f78a2e6a592             2762 main/binary-amd64/Packages
+ c07786705631bff12e6405630440687b301725e1              943 main/binary-amd64/Packages.gz
+ 0788362c32507bba636c4d967b01750c92002095             2762 main/binary-arm64/Packages
+ aa23da48dca72e793c894ccaead2c5427fc4c26e              937 main/binary-arm64/Packages.gz
+SHA256:
+ a2953b4c3050c65d3348988e906f497997dedb6a9b05a35d88263b8e5802225c              192 Release
+ 1f3f231b5c93dc41c11c0715049ff11d6c72adba4b30bc09592e3ac4f9493538             2762 main/binary-amd64/Packages
+ 4082364bd9e4c0c151bc50723a865f762b1b29e3b2e141e3575efa763cb3ab9a              943 main/binary-amd64/Packages.gz
+ e9e0b3b66ad4da332740a2009a7622ef0b256e389dcc8b62da954f773aa86280             2762 main/binary-arm64/Packages
+ 6c6b4beda4537269aed0909f808f5e62a2f49cfed2c1e788d5a224cbd44710ed              937 main/binary-arm64/Packages.gz
+SHA512:
+ 263b0c3326c1a24344aab6cc2fcfddaf86d7d7c1b4f07ac9ef7f1d1c8433a4eea85687da2d63d6b2eaa0b47f10911c19f21269935a23205d11a4e1fb66f80884              192 Release
+ 57a0e56deef2b6cd4cb9d0f0d3ffdccc3482b594309042851b862f4a23d9109364c04467bad4b57f13e12b5b8b6249e0563bbeee3b7db4699afd3720ac4498dc             2762 main/binary-amd64/Packages
+ f07f5d9c5e6281674fd461ce31e12e6d5f578140864681b55e02e3c860c061fea29ac29b5c7e06d14ad8f88d7d70ab5f7ecbf6ff7610dee495886f984f4c918b              943 main/binary-amd64/Packages.gz
+ 40da46e91cfad8354fad206cfbb409e16929880c7347510d544e1573da90fa941bf230f9d9d29276d0c76ffd376fa05704f7351384da850834d74bf75c985008             2762 main/binary-arm64/Packages
+ 1839d25c22041afc0cacddf312b0c3a46f784bf057a78959be46a9f4e00c574479e4165d5d94cf29bf76876138363299ce14b9596ee5244a70b747069b387b25              937 main/binary-arm64/Packages.gz

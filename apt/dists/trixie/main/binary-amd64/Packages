@@ -1,0 +1,68 @@
+Package: subman
+Version: 0.7.4-1+deb13
+Architecture: amd64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 20260
+Filename: pool/trixie/main/s/subman/subman_0.7.4-1+deb13_amd64.deb
+Size: 8330320
+MD5sum: ad60e1ca5640bba5ed55e8234e19283e
+SHA1: ca089bdfed555879c6f228451094e6c7b59aecab
+SHA256: 76f0e049aca9acb2f08b431b549914cc6e7a9ede4f155b39f427cb0afcab3174
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman
+Version: 0.7.5-1+deb13
+Architecture: amd64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 20264
+Filename: pool/trixie/main/s/subman/subman_0.7.5-1+deb13_amd64.deb
+Size: 8330602
+MD5sum: 4c20a5db5f11a68828b72dedc6a4b292
+SHA1: 4d4b78895480d23d831cf63c77e3df797c837005
+SHA256: a69286ed94866598fd11ff5b5ccbc4b82955aa1653997c4a632664b75a002646
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman-agent
+Version: 0.7.4-1+deb13
+Architecture: amd64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 12693
+Filename: pool/trixie/main/s/subman/subman-agent_0.7.4-1+deb13_amd64.deb
+Size: 5231978
+MD5sum: 63088713fad2bc547890ba893f6dd8c2
+SHA1: 2f375d45e1133c99413f4991d6234cfe7c79a498
+SHA256: 56f7bef2768992678a54c08bf55ed56e167bda586e6f04d5dbd0001377068344
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Lightweight post-quantum encrypted remote Xray-core agent for subman.
+ Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+ with zero SQLite or user database persisted on edge VPS disks.
+
+Package: subman-agent
+Version: 0.7.5-1+deb13
+Architecture: amd64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 12693
+Filename: pool/trixie/main/s/subman/subman-agent_0.7.5-1+deb13_amd64.deb
+Size: 5231974
+MD5sum: f6c5e3e98375aa36ecddb9fc4b9ae01b
+SHA1: d523392cedfdcbc38bf37d07db5618a62aefdebe
+SHA256: aeea38f2e281094d6cd08739444114fbaa300569788387b2040de412352f977d
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Lightweight post-quantum encrypted remote Xray-core agent for subman.
+ Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+ with zero SQLite or user database persisted on edge VPS disks.
+

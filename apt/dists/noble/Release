@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: noble
+Components: main
+Date: Sat, 02 Jan 2027 11:48:11 +0000
+Description: subman APT repository (noble)
+Label: subman
+Origin: subman
+Suite: noble
+MD5Sum:
+ cb31724f7757e8517d59fcf0d0d26bfd              183 Release
+ ab313b24950c44f5eb11828f7bf5f357             2750 main/binary-amd64/Packages
+ 98a6d887effa6247aa1b12f2780bc7c6              941 main/binary-amd64/Packages.gz
+ d564b902e88a32a9f69c6302400f67d4             2750 main/binary-arm64/Packages
+ 0f10007c496be960ddd169550cd97d10              936 main/binary-arm64/Packages.gz
+SHA1:
+ e3a644d6061cb3086c61310fa1604a6943b325a6              183 Release
+ 1a77b91b533a975f6850d6434f61ad53fd2be036             2750 main/binary-amd64/Packages
+ 7b970cc9ef8ecebd9369b0f2c00e0223c148cb45              941 main/binary-amd64/Packages.gz
+ 6b95a86fca3c1cd99f4300da72133dc83918fee0             2750 main/binary-arm64/Packages
+ a13ac178dd6f3205ea36971c14b71473d3193faa              936 main/binary-arm64/Packages.gz
+SHA256:
+ 902167e62776119ea56aef347e8b1b7e942e74e5d8d7c5076caaf74c48c40c03              183 Release
+ 7a913af43f83296426b2dda0b7d39f1f1aaeb7a13f01880ce704a50ff444ba1c             2750 main/binary-amd64/Packages
+ 8eb7a93de29f5387a64510c8fa9dec8d60a3b33c89abb885899d9abed079bf71              941 main/binary-amd64/Packages.gz
+ 3dec83d7f504a31b3875a66e930590e8705c45f7bb5e88a1d0e3d61301919a39             2750 main/binary-arm64/Packages
+ 08dd39a97340716c49ec657bf8cb51aafd9595322224667b8e9b602fbd674f8d              936 main/binary-arm64/Packages.gz
+SHA512:
+ ac8ee1703a41757efb99b2ac454f1c78799c2abf308f1469b468b9e07c5b7b5d39361c3ad559a76eb49e640bc8627bd0732142a15df0437e45f905d9140a4c5f              183 Release
+ 0e986fc2769df0c82621fe5b8ea05efb867f713a55aab01521719015355a9c4ad6cade86dabf5d930499667536497d91f2bcb36a6c32bcc07868bd69cdf66393             2750 main/binary-amd64/Packages
+ 3481d8c7092a3ff700ddd59056eb1052dff17e2630ae701ddc0fc923310e5a1c99c1c864895a9e03fae190c6409797922f01202cfe24af0c0eb3e4d6b76ae336              941 main/binary-amd64/Packages.gz
+ dfd78202e2c4eb13d819226c4099f5e2dd93987efaa4c1827d3b18aa8d42c06ae9e9b772b71722d301fab50d597e73977fec865ce7251386235bbc07c83ac3ba             2750 main/binary-arm64/Packages
+ 606c8bffe53f8621a43f085f7d9f91c8eccfa1a4b17ab84b71517835d7b236b4d255f52ab1a6cee3742a4a08e9f0b2107dd0505f4d9e6e6ad614f174e4ccfa06              936 main/binary-arm64/Packages.gz

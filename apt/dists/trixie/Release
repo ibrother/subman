@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: trixie
+Components: main
+Date: Sat, 02 Jan 2027 11:48:10 +0000
+Description: subman APT repository (trixie)
+Label: subman
+Origin: subman
+Suite: trixie
+MD5Sum:
+ 752d56ad49697bf6dd774a50d58133b6              186 Release
+ fd145be953df7eddd834d41cf35d9637             2706 main/binary-amd64/Packages
+ 1f78af0238145d1b1b4e0b262ceda8f2              937 main/binary-amd64/Packages.gz
+ 974a6ffa3fd52aa89e2dffee25a5542e             2706 main/binary-arm64/Packages
+ 6f903b13bdf7fccdcd20ddf9c86127e7              928 main/binary-arm64/Packages.gz
+SHA1:
+ 754eb42a02473c2189b6eeaf9a4bfe1038064bd4              186 Release
+ ca4e35d249aff2548199f5d37560dfa27c5db529             2706 main/binary-amd64/Packages
+ 05df9d6efb8170de67ae885f6d40b6ddaa1664f8              937 main/binary-amd64/Packages.gz
+ c09cb5973c54f69d9739131bc6cb853b2ad8d5cb             2706 main/binary-arm64/Packages
+ 0575e4dbc7fb910a48755b6e3e8b07c7fb376c8a              928 main/binary-arm64/Packages.gz
+SHA256:
+ bf5c28162d4bf453eeb1cfd5fe84a5e83bdf02376b419afa7ba879eda57b3314              186 Release
+ c7d4deffe14a590c27f515b80c66b4b9715e772bac59ae7adf49a95b4dcbfcd2             2706 main/binary-amd64/Packages
+ 3ec4ca395f5bf6166870f7fba7b946479be78efadb184319c7d9f6dc352002c9              937 main/binary-amd64/Packages.gz
+ c7b5202dac8bf93fcc7ac21dd5f03240af39150ec302c0e8321553727b1f9074             2706 main/binary-arm64/Packages
+ 6746bf6d254d13b226af8239845e1a9267ebca93e7e3ab6730b2864b591457b4              928 main/binary-arm64/Packages.gz
+SHA512:
+ c269b636ae8362f05f31770d99c0fb9b3664d3d3a6022295a77ea9c3b90c4363bef92e434a1dd3163a8fb4f672022e96ae5bbfa909b162890c915ecaeba61972              186 Release
+ 819f342dc29ac4a98f1d1fc40464d5f9367e0bc62d32fa9a6f9c1660aebf9fba1d5c2cb2b1717b89c8f3f1c35355dc7c4cf9706915c4f0a55719f97b2a841cf3             2706 main/binary-amd64/Packages
+ 50e8626f997a4deb291448a5cd7713a42798a026c1298999fe1a82cf5609f357d4eea9c746b8ba77df0be7560f964e0f4db995e42c803335f5a4b034c8a26097              937 main/binary-amd64/Packages.gz
+ a1db0309ffc12b38959bc19e7765ad98a71c0dc3da1a0dbce1e08fbbaf7ee280e78826bd8b0f5975c4955f80fde0ed81b66ec42f42ff799168a3ab666ea57c98             2706 main/binary-arm64/Packages
+ b9bbc794593a47724e4a2c1b2477cec3dbc08f32154fede52be1fa60678777211eec46f372ef280cce0bd3f749130f8b96d1eb40e7985830e70c2cf790691f84              928 main/binary-arm64/Packages.gz

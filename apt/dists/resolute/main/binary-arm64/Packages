@@ -1,0 +1,68 @@
+Package: subman
+Version: 0.7.4-1+ubuntu26.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 19076
+Filename: pool/resolute/main/s/subman/subman_0.7.4-1+ubuntu26.04_arm64.deb
+Size: 7617792
+MD5sum: 2e47b79aeb281b8da12de47c6636e82b
+SHA1: 47838526635598a0a293666811e8834c0007dcc6
+SHA256: 60d18ee8eb437e8b1bfda00560dba0501a08087573d444d046aeb5ca4f1f6198
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman
+Version: 0.7.5-1+ubuntu26.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 19076
+Filename: pool/resolute/main/s/subman/subman_0.7.5-1+ubuntu26.04_arm64.deb
+Size: 7617786
+MD5sum: 30ed392c7919513c34cf2647514ad887
+SHA1: a2b9bfb46a4b9353725600a57574d40eb1f3669a
+SHA256: ac0b0ee16e5722869cc2f48fd00d58edcb18861ad57e205b5a933752ba7eae26
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Post-quantum age-encrypted Mihomo subscription manager for Xray-core.
+ Manages Xray-core users via gRPC and serves mlkem768-x25519 encrypted
+ Mihomo proxy-provider subscriptions behind Cloudflare Access.
+
+Package: subman-agent
+Version: 0.7.4-1+ubuntu26.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 11777
+Filename: pool/resolute/main/s/subman/subman-agent_0.7.4-1+ubuntu26.04_arm64.deb
+Size: 4741438
+MD5sum: 2bb5168079bc18ffd0f13117136ed016
+SHA1: 1bc77c74560b7b2b7d7b4d29dc54a5c17c21104b
+SHA256: b4587c805b4681e979e82b4e9564b108e3103fb7a49349f977a45ed985922f8d
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Lightweight post-quantum encrypted remote Xray-core agent for subman.
+ Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+ with zero SQLite or user database persisted on edge VPS disks.
+
+Package: subman-agent
+Version: 0.7.5-1+ubuntu26.04
+Architecture: arm64
+Maintainer: subman maintainers <noreply@github.com>
+Installed-Size: 11777
+Filename: pool/resolute/main/s/subman/subman-agent_0.7.5-1+ubuntu26.04_arm64.deb
+Size: 4741436
+MD5sum: a9833bd736855907ffe7a80bb4988af2
+SHA1: 4083caa3367b9e7243d6454897409cdef7738844
+SHA256: 1c14e78f91aceba0ceb0251b8b264bcfa551b8f5bd5ceb7eb63d60f4e4ded93e
+Section: net
+Priority: optional
+Homepage: https://github.com/ibrother/subman
+Description: Lightweight post-quantum encrypted remote Xray-core agent for subman.
+ Connects outbound over WebSocket (X25519 + ML-KEM-1024 + AES-256-GCM)
+ with zero SQLite or user database persisted on edge VPS disks.
+

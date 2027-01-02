@@ -831,10 +831,10 @@ func TestListServerRuntimeInfoDoesNotCacheDisabledState(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	mgr.versions.SetCachedLocalVersionForTest("v26.12.1", time.Now())
 
-	// Query runtime while server is disabled -> reports disabled note without caching it.
+	// Query runtime while server is disabled -> reports empty version info without caching it.
 	rtDisabled := mgr.ListServerRuntimeInfo(ctx, []db.Server{sv}, false)
-	if got := rtDisabled[sv.ID]; got.VersionNote != "节点已停用" || got.XrayVersion != "" {
-		t.Fatalf("disabled runtime = %+v, want VersionNote=节点已停用", got)
+	if got := rtDisabled[sv.ID]; got.VersionNote != "" || got.XrayVersion != "" || got.RuntimeError {
+		t.Fatalf("disabled runtime = %+v, want empty VersionNote and XrayVersion", got)
 	}
 	mgr.stateMu.Lock()
 	_, cachedWhileDisabled := mgr.runtimeState[sv.ID]
@@ -846,15 +846,86 @@ func TestListServerRuntimeInfoDoesNotCacheDisabledState(t *testing.T) {
 	// Re-enable server and query with forceRefresh=false -> must immediately probe fresh runtime.
 	sv.Enabled = true
 	rtEnabled := mgr.ListServerRuntimeInfo(ctx, []db.Server{sv}, false)
-	if got := rtEnabled[sv.ID]; got.XrayVersion != "v26.12.1" || got.VersionNote == "节点已停用" {
+	if got := rtEnabled[sv.ID]; got.XrayVersion != "v26.12.1" || got.RuntimeError {
 		t.Fatalf("re-enabled runtime must not serve stale disabled cache, got %+v", got)
 	}
 
-	// Disable again -> must immediately report disabled even though enabled runtime was cached.
+	// Disable again -> must immediately report empty runtime even though enabled runtime was cached.
 	sv.Enabled = false
 	rtDisabledAgain := mgr.ListServerRuntimeInfo(ctx, []db.Server{sv}, false)
-	if got := rtDisabledAgain[sv.ID]; got.VersionNote != "节点已停用" {
-		t.Fatalf("re-disabled runtime = %+v, want VersionNote=节点已停用", got)
+	if got := rtDisabledAgain[sv.ID]; got.VersionNote != "" || got.XrayVersion != "" || got.RuntimeError {
+		t.Fatalf("re-disabled runtime = %+v, want empty VersionNote and XrayVersion", got)
+	}
+}
+
+func TestListServerRuntimeInfoPendingAndRevokedAgents(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	mgr := NewManager(store, time.Minute, time.Minute, nil)
+	t.Cleanup(mgr.Close)
+
+	pendingSv := db.Server{
+		ID:         101,
+		Name:       "agent-pending",
+		Mode:       db.ServerModeAgent,
+		AgentState: db.AgentStatePending,
+		Enabled:    true,
+	}
+	revokedEnabledSv := db.Server{
+		ID:         102,
+		Name:       "agent-revoked-on",
+		Mode:       db.ServerModeAgent,
+		AgentState: db.AgentStateRevoked,
+		Enabled:    true,
+	}
+	revokedDisabledSv := db.Server{
+		ID:         103,
+		Name:       "agent-revoked-off",
+		Mode:       db.ServerModeAgent,
+		AgentState: db.AgentStateRevoked,
+		Enabled:    false,
+	}
+	offlineActiveSv := db.Server{
+		ID:         104,
+		Name:       "agent-active-offline",
+		Mode:       db.ServerModeAgent,
+		AgentState: db.AgentStateActive,
+		Enabled:    true,
+	}
+
+	// Seed a stale online cache entry to verify offline active agents bypass stale runtimeState.
+	mgr.stateMu.Lock()
+	mgr.runtimeState[offlineActiveSv.ID] = serverRuntimeCache{
+		info:      ServerRuntimeInfo{ServerID: offlineActiveSv.ID, XrayVersion: "v26.12.1", UptimeSec: 999},
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	mgr.stateMu.Unlock()
+
+	rt := mgr.ListServerRuntimeInfo(ctx, []db.Server{pendingSv, revokedEnabledSv, revokedDisabledSv, offlineActiveSv}, false)
+	if got := rt[pendingSv.ID]; got.VersionNote != "" || got.XrayVersion != "" || got.RuntimeError {
+		t.Fatalf("pending agent runtime = %+v, want empty non-error runtime", got)
+	}
+	if got := rt[revokedEnabledSv.ID]; got.VersionNote != "凭证已吊销" || !got.RuntimeError {
+		t.Fatalf("revoked enabled agent runtime = %+v, want VersionNote=凭证已吊销 RuntimeError=true", got)
+	}
+	if got := rt[revokedDisabledSv.ID]; got.VersionNote != "" || got.XrayVersion != "" || got.RuntimeError {
+		t.Fatalf("revoked disabled agent runtime = %+v, want empty non-error runtime", got)
+	}
+	if got := rt[offlineActiveSv.ID]; got.VersionNote != "远程 Agent 未在线" || got.XrayVersion != "" || !got.RuntimeError {
+		t.Fatalf("offline active agent runtime = %+v, want VersionNote=远程 Agent 未在线 RuntimeError=true (bypassing stale cache)", got)
+	}
+
+	mgr.stateMu.Lock()
+	defer mgr.stateMu.Unlock()
+	for _, id := range []int64{pendingSv.ID, revokedEnabledSv.ID, revokedDisabledSv.ID} {
+		if _, cached := mgr.runtimeState[id]; cached {
+			t.Fatalf("server %d must not be cached in runtimeState", id)
+		}
 	}
 }
 

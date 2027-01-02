@@ -11,6 +11,7 @@
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
   import Trash2 from '@lucide/svelte/icons/trash-2'
   import X from '@lucide/svelte/icons/x'
+  import { tick } from 'svelte'
   import { on } from 'svelte/events'
   import { SvelteSet } from 'svelte/reactivity'
   import {
@@ -30,11 +31,12 @@
   } from '../api/client'
   import { adminStore } from '../stores/admin.svelte'
   import { confirmStore } from '../stores/confirm.svelte'
-  import { sessionStore } from '../stores/session.svelte'
+  import { prefersReducedMotion, sessionStore } from '../stores/session.svelte'
   import { toastStore } from '../stores/toast.svelte'
   import AdminAuditSection from './AdminAuditSection.svelte'
   import AdminStatusPill from './AdminStatusPill.svelte'
   import ServerQuotaEditor from './ServerQuotaEditor.svelte'
+  import ServerStatusDot from './ServerStatusDot.svelte'
 
   interface Props {
     data: AdminOverviewResponse
@@ -202,6 +204,15 @@
     }
   })
 
+  async function scrollPairingIntoView(serverId: number) {
+    await tick()
+    const el = document.querySelector<HTMLElement>(`[data-pairing-server="${serverId}"]`)
+    el?.scrollIntoView({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'nearest',
+    })
+  }
+
   async function copyPairingText(text: string, field: string) {
     try {
       await navigator.clipboard.writeText(text)
@@ -314,6 +325,7 @@
           'ok',
         )
         showCreateServerForm = false
+        void scrollPairingIntoView(res.server.id)
       } else {
         const payload = {
           name: serverForm.name,
@@ -343,14 +355,24 @@
 
   async function handleResetAgentPairing(sv: ServerInfo) {
     if (!isSeedAdmin || busyServerIds.has(sv.id)) return
+    const isPending = sv.agent_state === 'pending'
+    const isRevoked = sv.agent_state === 'revoked'
     const ok = await confirmStore.ask({
-      title: `重新生成「${sv.name}」的 Agent 配对码？`,
-      description: '旧的 Agent 后量子长期密钥将被立即吊销并断开在线连接，同时生成新的 10 分钟一次性配对码。',
+      title: isPending
+        ? `重新生成「${sv.name}」的 Agent 配对码？`
+        : isRevoked
+          ? `为「${sv.name}」重新生成 Agent 配对码？`
+          : `重置「${sv.name}」的 Agent 配对凭证？`,
+      description: isPending
+        ? '当前尚未使用的旧配对码将被立即作废，并生成新的 10 分钟一次性配对码。'
+        : isRevoked
+          ? '将为该已吊销节点生成新的 10 分钟一次性配对码，完成配对后恢复加密隧道通信。'
+          : '旧的 Agent 后量子长期密钥将被立即吊销并断开在线连接，同时生成新的 10 分钟一次性配对码。',
       details: [
         '保留该服务器现有的流量配额、历史统计、Inbound 记录与节点模板绑定',
         '新配对码仅显示一次，用完即焚',
       ],
-      confirmLabel: '确认重置配对',
+      confirmLabel: isPending ? '确认重新生成' : isRevoked ? '确认生成配对码' : '确认重置配对',
       tone: 'warn',
     })
     if (!ok) return
@@ -358,9 +380,16 @@
     try {
       const res = await adminApi.resetAgentPairing(sv.id)
       adminStore.upsertServer(res.server)
+      showCreateServerForm = false
+      if (!savingServer) {
+        editingServer = null
+      }
+      quotaServerId = null
+      calibrateServerId = null
       activePairing = res
       pairingNowMs = Date.now()
       toastStore.show(`已为「${sv.name}」生成新的一次性配对码（10 分钟有效）`, 'ok')
+      void scrollPairingIntoView(res.server.id)
     } catch (err) {
       sessionStore.handleMutationError(err, '重置 Agent 配对失败', { checkForbidden: true })
     } finally {
@@ -375,7 +404,7 @@
       description: '将立即断开该 Agent 的加密 WebSocket 连接并清除服务端保存的长期密钥，防止失陷节点继续通信。',
       details: [
         '远程 VPS 上现有的 Xray 进程内存状态不会被删除',
-        '后续可通过「重置配对」为该服务器重新配对新 Agent',
+        '后续可通过「重新配对」为该服务器重新配对新 Agent',
       ],
       confirmLabel: '确认吊销凭证',
       tone: 'danger',
@@ -467,6 +496,7 @@
       )
       await adminApi.deleteServer(sv.id)
       adminStore.removeServer(sv.id)
+      if (activePairing?.server.id === sv.id) activePairing = null
       if (quotaServerId === sv.id) quotaServerId = null
       if (calibrateServerId === sv.id) calibrateServerId = null
       if (editingServer?.id === sv.id) {
@@ -628,23 +658,24 @@
       </div>
     {/if}
 
-    {#if activePairing && isSeedAdmin}
+    {#snippet pairingGuide(pairing: AgentPairingResponse)}
       <div
-        class="panel-subtle mb-5 space-y-3 p-4 text-xs"
-        style="border-color: var(--accent-border); background-color: var(--accent-soft)"
+        data-pairing-server={pairing.server.id}
+        class="space-y-3 border-b p-3.5 text-xs"
+        style="border-color: var(--border); background-color: var(--accent-soft)"
       >
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h4 class="font-semibold" style="color: var(--accent-text)">
-              一次性抗量子配对引导 — {activePairing.server.name}
+              一次性抗量子配对引导 — {pairing.server.name}
             </h4>
             <p class="mt-0.5 text-[11px]" style="color: var(--text-muted)">
               此配对码仅显示一次、用完即焚。{pairingRemainingSec !== null
                 ? pairingRemainingSec > 0
                   ? `剩余有效时间：${Math.floor(pairingRemainingSec / 60)} 分 ${pairingRemainingSec % 60} 秒`
-                  : '已过期，请点击「重置配对」重新生成'
+                  : '已过期，请点击「重新配对」重新生成'
                 : '有效期 10 分钟'}
-              · 已包含 Server 公钥指纹（ML-KEM-1024 + X25519 防 MITM）{activePairing.cf_token_included
+              · 已包含 Server 公钥指纹（ML-KEM-1024 + X25519 防 MITM）{pairing.cf_token_included
                 ? ' 与 CF Service Token'
                 : !sessionStore.me?.dev_auth_enabled
                   ? '（未内嵌 CF Secret，配对时将交互隐藏输入）'
@@ -684,7 +715,7 @@
             <span class="font-medium">步骤 2 · 按提示粘贴以下一次性 Pairing Bundle（输入自动隐藏，不留 bash_history / ps）：</span>
             <button
               type="button"
-              onclick={() => void copyPairingText(activePairing!.pairing_bundle, 'bundle')}
+              onclick={() => void copyPairingText(pairing.pairing_bundle, 'bundle')}
               class="btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
             >
               {#if copiedPairingField === 'bundle'}
@@ -697,16 +728,16 @@
           <textarea
             readonly
             rows={2}
-            value={activePairing.pairing_bundle}
+            value={pairing.pairing_bundle}
             aria-label="一次性 Pairing Bundle"
             class="panel-input w-full break-all p-2 font-mono text-[11px]"
           ></textarea>
           <p class="text-[10px]" style="color: var(--text-muted)">
-            Server 公钥指纹 Pin：<code>{activePairing.server_pub_pin}</code> · Agent ID：<code>{activePairing.server.agent_id}</code>
+            Server 公钥指纹 Pin：<code>{pairing.server_pub_pin}</code> · Agent ID：<code>{pairing.server.agent_id}</code>
           </p>
         </div>
       </div>
-    {/if}
+    {/snippet}
 
     {#if showCreateServerForm && !editingServer}
       <form
@@ -855,6 +886,11 @@
         {const isEditingQuota = $derived(quotaServerId === sv.id)}
         {const isCalibrating = $derived(calibrateServerId === sv.id)}
         {const isEditingServer = $derived(editingServer?.id === sv.id)}
+        {const isShowingPairing = $derived(isSeedAdmin && activePairing?.server.id === sv.id)}
+        {const showLiveRuntime = $derived(
+          sv.enabled &&
+            (sv.mode !== 'agent' || (sv.agent_state === 'active' && Boolean(sv.agent_online))),
+        )}
         <div class="panel-subtle">
           <!-- Server Header -->
           <div
@@ -863,35 +899,19 @@
           >
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
+                <ServerStatusDot server={sv} runtime={rt} />
                 <span class="text-sm font-semibold">{sv.name}</span>
                 {#if sv.mode === 'agent'}
                   <span
                     class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
                     style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
                   >
-                    Agent WS · PQ
-                  </span>
-                  <span
-                    class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    style={!sv.enabled
-                      ? 'background-color: var(--surface-subtle); color: var(--text-muted)'
-                      : sv.agent_state === 'revoked'
-                        ? 'background-color: var(--danger-soft); color: var(--danger)'
-                        : sv.agent_state === 'pending'
-                          ? 'background-color: var(--warn-soft); color: var(--warn)'
-                          : sv.agent_online
-                            ? 'background-color: var(--ok-soft); color: var(--ok)'
-                            : 'background-color: var(--danger-soft); color: var(--danger)'}
-                  >
-                    {!sv.enabled
-                      ? '已停用'
-                      : sv.agent_state === 'revoked'
-                        ? '已吊销'
-                        : sv.agent_state === 'pending'
-                          ? '待配对'
-                          : sv.agent_online
-                            ? `在线${sv.agent_rtt_ms ? ` · ${sv.agent_rtt_ms}ms` : ''}`
-                            : 'Agent 离线'}
+                    Agent WS · PQ{sv.enabled &&
+                    sv.agent_state === 'active' &&
+                    sv.agent_online &&
+                    sv.agent_rtt_ms
+                      ? ` · ${sv.agent_rtt_ms}ms`
+                      : ''}
                   </span>
                   {#if sv.agent_version}
                     <span
@@ -903,67 +923,65 @@
                   {/if}
                 {:else}
                   <code style="color: var(--accent-text)">{sv.grpc_addr}</code>
-                  <span
-                    class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    style={!sv.enabled
-                      ? 'background-color: var(--surface-subtle); color: var(--text-muted)'
-                      : sv.last_error
-                        ? 'background-color: var(--danger-soft); color: var(--danger)'
-                        : sv.last_seen_at
-                          ? 'background-color: var(--ok-soft); color: var(--ok)'
-                          : 'background-color: var(--warn-soft); color: var(--warn)'}
-                  >
-                    {!sv.enabled
-                      ? '已停用'
-                      : sv.last_error
-                        ? '异常'
-                        : sv.last_seen_at
-                          ? '正常'
-                          : '待探测'}
-                  </span>
                 {/if}
 
-                {#if curVer}
-                  <span
-                    class="rounded px-2 py-0.5 font-mono text-[10px] font-medium"
-                    style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
-                  >
-                    Xray {curVer}
-                  </span>
-                {:else if rt?.version_note}
-                  <span class="text-[10px]" style="color: var(--text-muted)">
-                    {rt.version_note}
-                  </span>
-                {/if}
+                {#if sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending')}
+                  {#if sv.mode === 'agent' && sv.agent_state === 'revoked'}
+                    <span class="text-[10px]" style="color: var(--danger)">
+                      凭证已吊销
+                    </span>
+                  {:else if curVer}
+                    <span
+                      class="rounded px-2 py-0.5 font-mono text-[10px] font-medium"
+                      style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
+                    >
+                      Xray {curVer}
+                    </span>
+                  {:else if rt?.version_note}
+                    <span class="text-[10px]" style="color: var(--text-muted)">
+                      {rt.version_note}
+                    </span>
+                  {/if}
 
-                {#if isUpToDate}
-                  <span
-                    class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    style="background-color: var(--ok-soft); color: var(--ok)"
-                  >
-                    已是最新
-                  </span>
-                {/if}
-                {#if hasUpdate}
-                  <a
-                    href={data.xray_latest_release.url ||
-                      'https://github.com/XTLS/Xray-core/releases/latest'}
-                    target="_blank"
-                    rel="noreferrer"
-                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-85"
-                    style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
-                  >
-                    可更新至 {latestVer}
-                    <ExternalLink class="h-2.5 w-2.5" />
-                  </a>
+                  {#if !(sv.mode === 'agent' && sv.agent_state === 'revoked')}
+                    {#if isUpToDate}
+                      <span
+                        class="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                        style="background-color: var(--ok-soft); color: var(--ok)"
+                      >
+                        已是最新
+                      </span>
+                    {/if}
+                    {#if hasUpdate}
+                      <a
+                        href={data.xray_latest_release.url ||
+                          'https://github.com/XTLS/Xray-core/releases/latest'}
+                        target="_blank"
+                        rel="noreferrer"
+                        class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-85"
+                        style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+                      >
+                        可更新至 {latestVer}
+                        <ExternalLink class="h-2.5 w-2.5" />
+                      </a>
+                    {/if}
+                  {/if}
                 {/if}
               </div>
               <p class="mt-1 text-[11px]" style="color: var(--text-muted)">
-                最近健康时间：{formatDateTime(sv.last_seen_at)}{rt && rt.uptime_sec > 0
-                  ? ` · 运行时长：${formatUptime(rt.uptime_sec)}`
-                  : ''}{rt && rt.alloc_bytes > 0
-                  ? ` · 内存：${formatMemoryBytes(rt.alloc_bytes)}`
-                  : ''}{sv.last_error ? ` · 错误：${sv.last_error}` : ''}
+                {#if sv.mode === 'agent' && sv.agent_state === 'pending' && !sv.last_seen_at}
+                  等待远程 Agent 完成首次配对{sv.enroll_expires_at
+                    ? ` · 配对码截止：${formatDateTime(sv.enroll_expires_at)}`
+                    : ''}
+                {:else}
+                  最近健康时间：{formatDateTime(sv.last_seen_at)}{showLiveRuntime && rt && rt.uptime_sec > 0
+                    ? ` · 运行时长：${formatUptime(rt.uptime_sec)}`
+                    : ''}{showLiveRuntime && rt && rt.alloc_bytes > 0
+                    ? ` · 内存：${formatMemoryBytes(rt.alloc_bytes)}`
+                    : ''}{sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending') && sv.last_error
+                    ? ` · 错误：${sv.last_error}`
+                    : ''}
+                {/if}
               </p>
             </div>
 
@@ -994,11 +1012,15 @@
                       disabled={serverBusy}
                       onclick={() => void handleResetAgentPairing(sv)}
                       class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                      data-tip="吊销旧密钥并生成新的 10 分钟一次性配对码（仅种子超管）"
+                      data-tip={sv.agent_state === 'pending'
+                        ? '作废当前未使用的配对码并生成新的 10 分钟一次性配对码（仅种子超管）'
+                        : sv.agent_state === 'revoked'
+                          ? '为已吊销节点生成新的 10 分钟一次性配对码（仅种子超管）'
+                          : '吊销旧密钥并生成新的 10 分钟一次性配对码（仅种子超管）'}
                       data-tip-align="right"
                     >
                       <KeyRound class="h-3 w-3" />
-                      {sv.agent_state === 'pending' ? '重新配对' : '重置配对'}
+                      {sv.agent_state === 'active' ? '重置配对' : '重新配对'}
                     </button>
                     {#if sv.agent_state === 'active' || sv.agent_state === 'pending'}
                       <button
@@ -1137,6 +1159,11 @@
                 ></div>
               </div>
             </div>
+          {/if}
+
+          <!-- Seed-Admin Inline Agent Pairing Guide -->
+          {#if isShowingPairing && activePairing}
+            {@render pairingGuide(activePairing)}
           {/if}
 
           <!-- Seed-Admin Inline Quota / Calibration Editor -->

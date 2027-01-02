@@ -270,7 +270,18 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 	var wg sync.WaitGroup
 	for i, sv := range servers {
 		if !sv.Enabled {
-			results[i] = ServerRuntimeInfo{ServerID: sv.ID, VersionNote: "节点已停用"}
+			results[i] = ServerRuntimeInfo{ServerID: sv.ID}
+			continue
+		}
+		if sv.Mode == db.ServerModeAgent && !m.agents.Status(sv.ID).Online {
+			switch sv.AgentState {
+			case db.AgentStatePending:
+				results[i] = ServerRuntimeInfo{ServerID: sv.ID}
+			case db.AgentStateRevoked:
+				results[i] = ServerRuntimeInfo{ServerID: sv.ID, RuntimeError: true, VersionNote: "凭证已吊销"}
+			default:
+				results[i] = ServerRuntimeInfo{ServerID: sv.ID, RuntimeError: true, VersionNote: "远程 Agent 未在线"}
+			}
 			continue
 		}
 		if !forceRefresh {
@@ -288,6 +299,7 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 			ttl := runtimeCacheTTL
 			if exec, err := m.executorFor(sv); err != nil {
 				ttl = runtimeErrCacheTTL
+				info.RuntimeError = true
 				info.VersionNote = "连接节点失败"
 			} else if rt, err := exec.GetRuntime(ctx); err == nil {
 				info.XrayVersion = rt.XrayVersion
@@ -300,6 +312,7 @@ func (m *Manager) ListServerRuntimeInfo(ctx context.Context, servers []db.Server
 				}
 			} else {
 				ttl = runtimeErrCacheTTL
+				info.RuntimeError = true
 				switch {
 				case errors.Is(err, ErrAgentOffline):
 					info.VersionNote = "远程 Agent 未在线"

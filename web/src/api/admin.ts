@@ -162,6 +162,7 @@ export interface ServerRuntimeInfo {
   server_id: number
   xray_version: string
   version_note?: string
+  runtime_error?: boolean
   uptime_sec: number
   alloc_bytes: number
   num_goroutine: number

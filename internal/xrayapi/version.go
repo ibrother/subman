@@ -27,6 +27,7 @@ type ServerRuntimeInfo struct {
 	ServerID     int64  `json:"server_id"`
 	XrayVersion  string `json:"xray_version"`
 	VersionNote  string `json:"version_note,omitempty"`
+	RuntimeError bool   `json:"runtime_error,omitzero"`
 	UptimeSec    uint32 `json:"uptime_sec"`
 	AllocBytes   uint64 `json:"alloc_bytes"`
 	NumGoroutine uint32 `json:"num_goroutine"`

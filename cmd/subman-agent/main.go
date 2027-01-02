@@ -84,11 +84,7 @@ func runEnroll(args []string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "Enrolling agent %s against %s (verifying ML-KEM-1024 + X25519 server pin)...\n", bundle.AgentID, bundle.URL)
-	id, err := agent.Enroll(context.Background(), bundle, cfID, cfSecret, *xrayGRPC, *xrayBin, version)
-	if err != nil {
-		return err
-	}
-	if err := agent.SaveIdentity(*identityPath, id); err != nil {
+	if _, err := agent.EnrollAndSave(context.Background(), *identityPath, bundle, cfID, cfSecret, *xrayGRPC, *xrayBin, version); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Enrollment succeeded! Credentials saved to %s (mode 0600).\n", *identityPath)

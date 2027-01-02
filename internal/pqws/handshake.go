@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	json "encoding/json/v2"
 	"fmt"
-	"math"
 	"sync"
 	"time"
 
@@ -175,15 +174,25 @@ type enrollAckMsg struct {
 	ServerMAC     []byte `json:"server_mac"`
 }
 
+type enrollDoneMsg struct {
+	Type      string `json:"type"`
+	ClientMAC []byte `json:"client_mac"`
+}
+
+type enrollCommittedMsg struct {
+	Type      string `json:"type"`
+	CommitMAC []byte `json:"commit_mac"`
+}
+
 type authHelloMsg struct {
 	Type         string `json:"type"`
 	V            uint8  `json:"v"`
 	AgentID      string `json:"agent_id"`
 	AgentVersion string `json:"agent_version,omitempty"`
-	TsUnix       int64  `json:"ts_unix"`
 	ClientNonce  []byte `json:"client_nonce"`
 	EphX25519Pub []byte `json:"eph_x25519_pub"`
 	EphMLKEMEK   []byte `json:"eph_mlkem_ek"`
+	HelloMAC     []byte `json:"hello_mac"`
 }
 
 type authChallengeMsg struct {
@@ -245,11 +254,13 @@ type ServerHandshakeHooks struct {
 	LookupPending    func(ctx context.Context, agentID string) (PendingEnrollment, error)
 	CommitEnrollment func(ctx context.Context, agentID, expectedTokenHash string, psk []byte, agentVersion string) (int64, error)
 	LookupActive     func(ctx context.Context, agentID string) (ActiveAgent, error)
+	// CheckNonce optionally rejects replayed authenticated client nonces in auth_hello.
+	CheckNonce func(nonce []byte, now time.Time) bool
 }
 
 // ServerAcceptResult describes the outcome of ServerAcceptOrEnroll.
 type ServerAcceptResult struct {
-	Enrolled bool        // true if this connection completed one-time enrollment and closed cleanly
+	Enrolled bool        // true if one-time enrollment committed in DB (even if writing the final ack failed)
 	ServerID int64       // database server ID
 	Conn     *SecureConn // non-nil when Enrolled == false (authenticated steady-state tunnel)
 }
@@ -270,6 +281,9 @@ func ServerAcceptOrEnroll(ctx context.Context, ws *websocket.Conn, hooks ServerH
 	case "enroll_hello":
 		svID, err := serverHandleEnroll(ctx, ws, raw, hooks)
 		if err != nil {
+			if svID > 0 {
+				return ServerAcceptResult{Enrolled: true, ServerID: svID}, err
+			}
 			return ServerAcceptResult{}, err
 		}
 		return ServerAcceptResult{Enrolled: true, ServerID: svID}, nil
@@ -433,12 +447,9 @@ func serverHandleEnroll(ctx context.Context, ws *websocket.Conn, helloRaw []byte
 	}
 	defer ZeroBytes(ackAuthKey)
 
-	// Atomically burn enroll_token_hash and commit encrypted agent_psk before acknowledging client.
-	svID, err := hooks.CommitEnrollment(ctx, hello.AgentID, pending.EnrollTokenHash, agentPSK, hello.AgentVersion)
-	if err != nil {
-		return 0, ErrHandshakeFailed
-	}
-
+	// 2-Phase Commit enrollment: send enroll_ack BEFORE burning the one-time token so
+	// packet loss on enroll_ack or client disk errors leave the token reusable until the
+	// client verifies ServerMAC, stages its 0600 identity file, and returns enroll_done.
 	s2cAEAD, err := newAES256GCM(s2cKey)
 	if err != nil {
 		return 0, err
@@ -454,12 +465,60 @@ func serverHandleEnroll(ctx context.Context, ws *websocket.Conn, helloRaw []byte
 	}); err != nil {
 		return 0, err
 	}
+
+	doneRaw, err := readHandshakeRaw(ctx, ws)
+	if err != nil {
+		return 0, ErrHandshakeFailed
+	}
+	var done enrollDoneMsg
+	if err := unmarshalStrict(doneRaw, &done); err != nil {
+		return 0, ErrHandshakeFailed
+	}
+	if done.Type != "enroll_done" || len(done.ClientMAC) != macSize {
+		return 0, ErrHandshakeFailed
+	}
+	wantClientDoneMAC := computeFinishedMAC(ackAuthKey, "enroll-client-done", t1)
+	if !hmac.Equal(done.ClientMAC, wantClientDoneMAC) {
+		return 0, ErrHandshakeFailed
+	}
+	if !nowFn().Before(pending.ExpiresAt) {
+		return 0, ErrHandshakeFailed
+	}
+
+	// Atomically burn enroll_token_hash and commit encrypted agent_psk once client confirms ready.
+	svID, err := hooks.CommitEnrollment(ctx, hello.AgentID, pending.EnrollTokenHash, agentPSK, hello.AgentVersion)
+	if err != nil {
+		return 0, ErrHandshakeFailed
+	}
+
+	commitMAC := computeFinishedMAC(ackAuthKey, "enroll-server-committed", t1)
+	if err := writeHandshakeJSON(ctx, ws, enrollCommittedMsg{
+		Type:      "enroll_committed",
+		CommitMAC: commitMAC,
+	}); err != nil {
+		// Return svID alongside the write error so the caller knows CommitEnrollment already committed.
+		return svID, err
+	}
 	return svID, nil
 }
 
 // ClientEnroll performs one-time post-quantum enrollment against the server, verifying
 // serverPubPin before sending the encrypted enrollToken, and returns the derived 256-bit agent PSK.
 func ClientEnroll(ctx context.Context, ws *websocket.Conn, agentID, agentVersion, serverPubPin string, enrollToken []byte) ([]byte, error) {
+	return ClientEnrollWithPrepare(ctx, ws, agentID, agentVersion, serverPubPin, enrollToken, nil)
+}
+
+// ClientEnrollWithPrepare executes 2-phase commit post-quantum enrollment.
+// When onPrepare is non-nil, it is invoked with the freshly derived 256-bit PSK AFTER
+// ServerMAC verification and BEFORE sending enroll_done so the caller can stage and fsync
+// its 0600 identity file before the server burns the one-time enroll token.
+func ClientEnrollWithPrepare(
+	ctx context.Context,
+	ws *websocket.Conn,
+	agentID, agentVersion, serverPubPin string,
+	enrollToken []byte,
+	onPrepare func(psk []byte) error,
+) ([]byte, error) {
 	if agentID == "" || serverPubPin == "" || len(enrollToken) != 32 {
 		return nil, ErrHandshakeFailed
 	}
@@ -632,7 +691,58 @@ func ClientEnroll(ctx context.Context, ws *websocket.Conn, agentID, agentVersion
 		return nil, ErrHandshakeFailed
 	}
 
-	return deriveKey(pskInput, t1[:], "agent-psk-v1", pskSize)
+	agentPSK, err := deriveKey(pskInput, t1[:], "agent-psk-v1", pskSize)
+	if err != nil {
+		return nil, err
+	}
+
+	if onPrepare != nil {
+		if err := onPrepare(agentPSK); err != nil {
+			ZeroBytes(agentPSK)
+			return nil, err
+		}
+	}
+
+	clientDoneMAC := computeFinishedMAC(ackAuthKey, "enroll-client-done", t1)
+	if err := writeHandshakeJSON(ctx, ws, enrollDoneMsg{
+		Type:      "enroll_done",
+		ClientMAC: clientDoneMAC,
+	}); err != nil {
+		ZeroBytes(agentPSK)
+		return nil, err
+	}
+
+	committedRaw, err := readHandshakeRaw(ctx, ws)
+	if err != nil {
+		ZeroBytes(agentPSK)
+		return nil, fmt.Errorf("%w: read enroll committed: %w", ErrHandshakeFailed, err)
+	}
+	var committed enrollCommittedMsg
+	if err := unmarshalStrict(committedRaw, &committed); err != nil {
+		ZeroBytes(agentPSK)
+		return nil, ErrHandshakeFailed
+	}
+	if committed.Type != "enroll_committed" || len(committed.CommitMAC) != macSize {
+		ZeroBytes(agentPSK)
+		return nil, ErrHandshakeFailed
+	}
+	wantCommitMAC := computeFinishedMAC(ackAuthKey, "enroll-server-committed", t1)
+	if !hmac.Equal(committed.CommitMAC, wantCommitMAC) {
+		ZeroBytes(agentPSK)
+		return nil, ErrHandshakeFailed
+	}
+
+	return agentPSK, nil
+}
+
+var dummyAuthPSK [pskSize]byte
+
+func computeAuthHelloMAC(psk []byte, v uint8, agentID, agentVersion string, clientNonce, ephX25519Pub, ephMLKEMEK []byte) []byte {
+	th := transcriptHash(domainAuthHello,
+		[]byte{v}, []byte(agentID), []byte(agentVersion),
+		clientNonce, ephX25519Pub, ephMLKEMEK,
+	)
+	return computeFinishedMAC(psk, "auth-hello-mac-v2", th)
 }
 
 func serverHandleAuth(ctx context.Context, ws *websocket.Conn, helloRaw []byte, hooks ServerHandshakeHooks) (int64, *SecureConn, error) {
@@ -645,7 +755,23 @@ func serverHandleAuth(ctx context.Context, ws *websocket.Conn, helloRaw []byte, 
 	}
 	if hello.V != ProtoVersion || hello.AgentID == "" || len(hello.AgentVersion) > 128 ||
 		len(hello.ClientNonce) != nonceSize ||
-		len(hello.EphX25519Pub) != x25519KeySize || len(hello.EphMLKEMEK) != mlkem1024EKSize {
+		len(hello.EphX25519Pub) != x25519KeySize || len(hello.EphMLKEMEK) != mlkem1024EKSize ||
+		len(hello.HelloMAC) != macSize {
+		return 0, nil, ErrHandshakeFailed
+	}
+
+	active, err := hooks.LookupActive(ctx, hello.AgentID)
+	if err != nil || len(active.PSK) != pskSize {
+		// Equalize MAC computation work so missing/revoked agent_id does not skip SHA3-HMAC.
+		_ = computeAuthHelloMAC(dummyAuthPSK[:], hello.V, hello.AgentID, hello.AgentVersion, hello.ClientNonce, hello.EphX25519Pub, hello.EphMLKEMEK)
+		return 0, nil, ErrHandshakeFailed
+	}
+	defer ZeroBytes(active.PSK)
+
+	// Verify HelloMAC BEFORE executing any asymmetric X25519/ML-KEM computation or sending a challenge.
+	// This prevents unauthenticated PQ CPU amplification and eliminates agent_id enumeration oracles.
+	wantHelloMAC := computeAuthHelloMAC(active.PSK, hello.V, hello.AgentID, hello.AgentVersion, hello.ClientNonce, hello.EphX25519Pub, hello.EphMLKEMEK)
+	if !hmac.Equal(hello.HelloMAC, wantHelloMAC) {
 		return 0, nil, ErrHandshakeFailed
 	}
 
@@ -653,16 +779,9 @@ func serverHandleAuth(ctx context.Context, ws *websocket.Conn, helloRaw []byte, 
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	skew := math.Abs(float64(nowFn().Unix() - hello.TsUnix))
-	if skew > MaxClockSkew.Seconds() {
+	if hooks.CheckNonce != nil && !hooks.CheckNonce(hello.ClientNonce, nowFn()) {
 		return 0, nil, ErrHandshakeFailed
 	}
-
-	active, err := hooks.LookupActive(ctx, hello.AgentID)
-	if err != nil || len(active.PSK) != pskSize {
-		return 0, nil, ErrHandshakeFailed
-	}
-	defer ZeroBytes(active.PSK)
 
 	cliEphXPub, err := ecdh.X25519().NewPublicKey(hello.EphX25519Pub)
 	if err != nil {
@@ -690,27 +809,25 @@ func serverHandleAuth(ctx context.Context, ws *websocket.Conn, helloRaw []byte, 
 	}
 	ctEphX := srvEphXPriv.PublicKey().Bytes()
 
-	var tsBuf [8]byte
-	binary.BigEndian.PutUint64(tsBuf[:], uint64(hello.TsUnix)) //nolint:gosec // checked within ±60s of current Unix time
 	t := transcriptHash(domainSessionTrans,
-		[]byte{ProtoVersion}, []byte(hello.AgentID), []byte(hello.AgentVersion), tsBuf[:],
-		hello.ClientNonce, hello.EphX25519Pub, hello.EphMLKEMEK,
+		[]byte{ProtoVersion}, []byte(hello.AgentID), []byte(hello.AgentVersion),
+		hello.ClientNonce, hello.EphX25519Pub, hello.EphMLKEMEK, hello.HelloMAC,
 		serverNonce, ctEphX, ctEphML,
 	)
 	ikm := concatBytes(ssEphX, ssEphML, active.PSK)
 	defer ZeroBytes(ikm)
 
-	authKey, err := deriveKey(ikm, t[:], "ws-auth-v1", aes256KeySize)
+	authKey, err := deriveKey(ikm, t[:], "ws-auth-v2", aes256KeySize)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer ZeroBytes(authKey)
-	c2sKey, err := deriveKey(ikm, t[:], "ws-c2s-v1", aes256KeySize)
+	c2sKey, err := deriveKey(ikm, t[:], "ws-c2s-v2", aes256KeySize)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer ZeroBytes(c2sKey)
-	s2cKey, err := deriveKey(ikm, t[:], "ws-s2c-v1", aes256KeySize)
+	s2cKey, err := deriveKey(ikm, t[:], "ws-s2c-v2", aes256KeySize)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -751,7 +868,8 @@ func serverHandleAuth(ctx context.Context, ws *websocket.Conn, helloRaw []byte, 
 	return active.ServerID, sc, nil
 }
 
-// ClientAuth executes the 1.5-RTT post-quantum hybrid authenticated session handshake.
+// ClientAuth executes the 1.5-RTT post-quantum hybrid authenticated session handshake
+// with pre-KEM HelloMAC authentication and zero wall-clock dependency.
 func ClientAuth(ctx context.Context, ws *websocket.Conn, agentID, agentVersion string, psk []byte) (*SecureConn, error) {
 	if agentID == "" || len(psk) != pskSize {
 		return nil, ErrHandshakeFailed
@@ -772,17 +890,17 @@ func ClientAuth(ctx context.Context, ws *websocket.Conn, agentID, agentVersion s
 	}
 	ephXPub := cliEphXPriv.PublicKey().Bytes()
 	ephMLEK := cliEphMLPriv.EncapsulationKey().Bytes()
-	tsUnix := time.Now().Unix()
+	helloMAC := computeAuthHelloMAC(psk, ProtoVersion, agentID, agentVersion, clientNonce, ephXPub, ephMLEK)
 
 	if err := writeHandshakeJSON(ctx, ws, authHelloMsg{
 		Type:         "auth_hello",
 		V:            ProtoVersion,
 		AgentID:      agentID,
 		AgentVersion: agentVersion,
-		TsUnix:       tsUnix,
 		ClientNonce:  clientNonce,
 		EphX25519Pub: ephXPub,
 		EphMLKEMEK:   ephMLEK,
+		HelloMAC:     helloMAC,
 	}); err != nil {
 		return nil, err
 	}
@@ -815,27 +933,25 @@ func ClientAuth(ctx context.Context, ws *websocket.Conn, agentID, agentVersion s
 	}
 	defer ZeroBytes(ssEphML)
 
-	var tsBuf [8]byte
-	binary.BigEndian.PutUint64(tsBuf[:], uint64(tsUnix)) //nolint:gosec // current positive unix timestamp
 	t := transcriptHash(domainSessionTrans,
-		[]byte{ProtoVersion}, []byte(agentID), []byte(agentVersion), tsBuf[:],
-		clientNonce, ephXPub, ephMLEK,
+		[]byte{ProtoVersion}, []byte(agentID), []byte(agentVersion),
+		clientNonce, ephXPub, ephMLEK, helloMAC,
 		chal.ServerNonce, chal.CtEphX25519, chal.CtEphMLKEM,
 	)
 	ikm := concatBytes(ssEphX, ssEphML, psk)
 	defer ZeroBytes(ikm)
 
-	authKey, err := deriveKey(ikm, t[:], "ws-auth-v1", aes256KeySize)
+	authKey, err := deriveKey(ikm, t[:], "ws-auth-v2", aes256KeySize)
 	if err != nil {
 		return nil, err
 	}
 	defer ZeroBytes(authKey)
-	c2sKey, err := deriveKey(ikm, t[:], "ws-c2s-v1", aes256KeySize)
+	c2sKey, err := deriveKey(ikm, t[:], "ws-c2s-v2", aes256KeySize)
 	if err != nil {
 		return nil, err
 	}
 	defer ZeroBytes(c2sKey)
-	s2cKey, err := deriveKey(ikm, t[:], "ws-s2c-v1", aes256KeySize)
+	s2cKey, err := deriveKey(ikm, t[:], "ws-s2c-v2", aes256KeySize)
 	if err != nil {
 		return nil, err
 	}

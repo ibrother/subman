@@ -39,6 +39,8 @@ type Server struct {
 	subVerifier   *auth.Verifier
 	agentVerifier *auth.Verifier
 	agentIdentity *pqws.ServerIdentity
+	agentLimiter  *agentHandshakeLimiter
+	agentNonces   *pqws.NonceCache
 	onlineHub     *onlineHub
 	events        *eventBus
 	subETagKey    []byte
@@ -121,6 +123,8 @@ func NewServer(cfg config.Config, store *db.Store, xrayMgr *xray.Manager, webFS 
 		subVerifier:   subVerifier,
 		agentVerifier: agentVerifier,
 		agentIdentity: agentIdentity,
+		agentLimiter:  newAgentHandshakeLimiter(agentLimiterWindow, agentLimiterMaxPerIP, agentMaxPerIPHandshake, agentMaxConcurrentHandshake),
+		agentNonces:   pqws.NewNonceCache(4096, 10*time.Minute),
 		onlineHub:     newOnlineHub(fetchOnline, onlinePollInterval),
 		events:        events,
 		subETagKey:    subETagKey,

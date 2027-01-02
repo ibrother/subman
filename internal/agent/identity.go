@@ -105,37 +105,74 @@ func LoadIdentity(path string) (IdentityFile, error) {
 	return id, nil
 }
 
-// SaveIdentity atomically writes the identity file with strict 0600 permissions inside a 0700 directory.
-func SaveIdentity(path string, id IdentityFile) error {
+// StagedIdentity represents a pre-synced 0600 temporary identity file ready for atomic Commit().
+type StagedIdentity struct {
+	tmpPath   string
+	finalPath string
+	done      bool
+}
+
+// Commit atomically renames the staged identity file into place.
+func (s *StagedIdentity) Commit() error {
+	if s == nil || s.done {
+		return nil
+	}
+	s.done = true
+	if err := os.Rename(s.tmpPath, s.finalPath); err != nil {
+		_ = os.Remove(s.tmpPath)
+		return fmt.Errorf("rename identity file: %w", err)
+	}
+	return nil
+}
+
+// Abort removes the uncommitted temporary identity file.
+func (s *StagedIdentity) Abort() {
+	if s == nil || s.done {
+		return
+	}
+	s.done = true
+	_ = os.Remove(s.tmpPath)
+}
+
+// StageIdentity validates the target directory, writes and fsyncs a 0600 temporary identity file,
+// and returns a StagedIdentity handle for 2-phase commit during post-quantum enrollment.
+func StageIdentity(path string, id IdentityFile) (*StagedIdentity, error) {
 	if err := id.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	clean := filepath.Clean(path)
+	if st, err := os.Lstat(clean); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("identity file %q must be a regular file (not a symlink)", clean)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat identity file %q: %w", clean, err)
+	}
 	dir := filepath.Dir(clean)
 	if st, err := os.Lstat(dir); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return fmt.Errorf("identity dir %q must be a real directory (not a symlink)", dir)
+			return nil, fmt.Errorf("identity dir %q must be a real directory (not a symlink)", dir)
 		}
 		//nolint:gosec // identity directory requires owner traverse bit (0700)
 		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("chmod identity dir %q: %w", dir, err)
+			return nil, fmt.Errorf("chmod identity dir %q: %w", dir, err)
 		}
 	} else if os.IsNotExist(err) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create identity dir %q: %w", dir, err)
+			return nil, fmt.Errorf("create identity dir %q: %w", dir, err)
 		}
 	} else {
-		return fmt.Errorf("stat identity dir %q: %w", dir, err)
+		return nil, fmt.Errorf("stat identity dir %q: %w", dir, err)
 	}
 	raw, err := json.Marshal(id)
 	if err != nil {
-		return fmt.Errorf("marshal identity: %w", err)
+		return nil, fmt.Errorf("marshal identity: %w", err)
 	}
 	defer pqws.ZeroBytes(raw)
 
 	tmp, err := os.CreateTemp(dir, ".identity-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create temp identity file: %w", err)
+		return nil, fmt.Errorf("create temp identity file: %w", err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := func() {
@@ -144,27 +181,32 @@ func SaveIdentity(path string, id IdentityFile) error {
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		cleanup()
-		return fmt.Errorf("chmod temp identity file: %w", err)
+		return nil, fmt.Errorf("chmod temp identity file: %w", err)
 	}
 	if err := matchDirOwnerIfRoot(dir, tmp); err != nil {
 		cleanup()
-		return fmt.Errorf("chown temp identity file: %w", err)
+		return nil, fmt.Errorf("chown temp identity file: %w", err)
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		cleanup()
-		return fmt.Errorf("write temp identity file: %w", err)
+		return nil, fmt.Errorf("write temp identity file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
-		return fmt.Errorf("sync temp identity file: %w", err)
+		return nil, fmt.Errorf("sync temp identity file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp identity file: %w", err)
+		return nil, fmt.Errorf("close temp identity file: %w", err)
 	}
-	if err := os.Rename(tmpPath, clean); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename identity file: %w", err)
+	return &StagedIdentity{tmpPath: tmpPath, finalPath: clean}, nil
+}
+
+// SaveIdentity atomically writes the identity file with strict 0600 permissions inside a 0700 directory.
+func SaveIdentity(path string, id IdentityFile) error {
+	staged, err := StageIdentity(path, id)
+	if err != nil {
+		return err
 	}
-	return nil
+	return staged.Commit()
 }

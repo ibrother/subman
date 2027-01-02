@@ -24,6 +24,7 @@ func (s *Store) GetOrCreateAgentServerIdentity(ctx context.Context) (*pqws.Serve
 	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE key = ?`, secretKeyAgentServerIdentity).Scan(&rawHex)
 	if err == nil {
 		if raw, decErr := hex.DecodeString(strings.TrimSpace(rawHex)); decErr == nil {
+			defer pqws.ZeroBytes(raw)
 			if id, parseErr := pqws.ParseServerIdentity(raw); parseErr == nil {
 				return id, nil
 			}
@@ -37,6 +38,7 @@ func (s *Store) GetOrCreateAgentServerIdentity(ctx context.Context) (*pqws.Serve
 		return nil, err
 	}
 	raw := gen.Serialize()
+	defer pqws.ZeroBytes(raw)
 	now := nowRFC3339()
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO app_secrets (key, value, created_at) VALUES (?, ?, ?)`,
@@ -52,6 +54,7 @@ func (s *Store) GetOrCreateAgentServerIdentity(ctx context.Context) (*pqws.Serve
 	if err != nil {
 		return nil, fmt.Errorf("decode agent server identity: %w", err)
 	}
+	defer pqws.ZeroBytes(persisted)
 	return pqws.ParseServerIdentity(persisted)
 }
 
@@ -81,6 +84,12 @@ func (s *Store) CreateAgentServer(ctx context.Context, name string, enabled bool
 	if err != nil {
 		return Server{}, nil, err
 	}
+	keepToken := false
+	defer func() {
+		if !keepToken {
+			pqws.ZeroBytes(enrollToken)
+		}
+	}()
 	tokenHash := pqws.HashEnrollToken(enrollToken)
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
@@ -108,6 +117,7 @@ func (s *Store) CreateAgentServer(ctx context.Context, name string, enabled bool
 	if err != nil {
 		return Server{}, nil, err
 	}
+	keepToken = true
 	return sv, enrollToken, nil
 }
 
@@ -121,6 +131,12 @@ func (s *Store) ResetAgentEnrollment(ctx context.Context, serverID int64, enroll
 	if err != nil {
 		return Server{}, nil, err
 	}
+	keepToken := false
+	defer func() {
+		if !keepToken {
+			pqws.ZeroBytes(enrollToken)
+		}
+	}()
 	tokenHash := pqws.HashEnrollToken(enrollToken)
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
@@ -169,6 +185,7 @@ func (s *Store) ResetAgentEnrollment(ctx context.Context, serverID int64, enroll
 	if err != nil {
 		return Server{}, nil, err
 	}
+	keepToken = true
 	return sv, enrollToken, nil
 }
 

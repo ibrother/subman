@@ -35,6 +35,20 @@ const (
 // Enroll performs one-time post-quantum enrollment using a PairingBundle and returns
 // a ready-to-save IdentityFile containing the freshly derived 256-bit agent PSK.
 func Enroll(ctx context.Context, bundle pqws.PairingBundle, cfClientID, cfClientSecret, xrayGRPCAddr, xrayBinPath, agentVersion string) (IdentityFile, error) {
+	return enroll(ctx, "", bundle, cfClientID, cfClientSecret, xrayGRPCAddr, xrayBinPath, agentVersion)
+}
+
+// EnrollAndSave executes 2-phase commit post-quantum enrollment: it stages and fsyncs the 0600
+// identity file BEFORE sending enroll_done so local disk/permission errors never burn the server's
+// one-time enroll token, then atomically renames the file into place after server commit confirmation.
+func EnrollAndSave(ctx context.Context, identityPath string, bundle pqws.PairingBundle, cfClientID, cfClientSecret, xrayGRPCAddr, xrayBinPath, agentVersion string) (IdentityFile, error) {
+	if strings.TrimSpace(identityPath) == "" {
+		return IdentityFile{}, errors.New("identity path is required")
+	}
+	return enroll(ctx, identityPath, bundle, cfClientID, cfClientSecret, xrayGRPCAddr, xrayBinPath, agentVersion)
+}
+
+func enroll(ctx context.Context, identityPath string, bundle pqws.PairingBundle, cfClientID, cfClientSecret, xrayGRPCAddr, xrayBinPath, agentVersion string) (IdentityFile, error) {
 	if err := bundle.Validate(); err != nil {
 		return IdentityFile{}, err
 	}
@@ -73,23 +87,43 @@ func Enroll(ctx context.Context, bundle pqws.PairingBundle, cfClientID, cfClient
 	}
 	defer func() { _ = ws.CloseNow() }()
 
-	psk, err := pqws.ClientEnroll(dialCtx, ws, bundle.AgentID, agentVersion, bundle.ServerPubPin, rawToken)
+	buildID := func(psk []byte) IdentityFile {
+		return IdentityFile{
+			URL:            bundle.URL,
+			AgentID:        bundle.AgentID,
+			ServerPubPin:   bundle.ServerPubPin,
+			AgentPSK:       base64.RawURLEncoding.EncodeToString(psk),
+			CFClientID:     cfClientID,
+			CFClientSecret: cfClientSecret,
+			XrayGRPCAddr:   strings.TrimSpace(xrayGRPCAddr),
+			XrayBinPath:    strings.TrimSpace(xrayBinPath),
+		}
+	}
+
+	var staged *StagedIdentity
+	var onPrepare func(psk []byte) error
+	if identityPath != "" {
+		onPrepare = func(psk []byte) error {
+			var stageErr error
+			staged, stageErr = StageIdentity(identityPath, buildID(psk))
+			return stageErr
+		}
+	}
+
+	psk, err := pqws.ClientEnrollWithPrepare(dialCtx, ws, bundle.AgentID, agentVersion, bundle.ServerPubPin, rawToken, onPrepare)
 	if err != nil {
+		staged.Abort()
 		return IdentityFile{}, fmt.Errorf("post-quantum enrollment failed: %w", err)
 	}
 	defer pqws.ZeroBytes(psk)
 
+	if staged != nil {
+		if err := staged.Commit(); err != nil {
+			return IdentityFile{}, err
+		}
+	}
 	_ = ws.Close(websocket.StatusNormalClosure, "enrolled")
-	return IdentityFile{
-		URL:            bundle.URL,
-		AgentID:        bundle.AgentID,
-		ServerPubPin:   bundle.ServerPubPin,
-		AgentPSK:       base64.RawURLEncoding.EncodeToString(psk),
-		CFClientID:     cfClientID,
-		CFClientSecret: cfClientSecret,
-		XrayGRPCAddr:   strings.TrimSpace(xrayGRPCAddr),
-		XrayBinPath:    strings.TrimSpace(xrayBinPath),
-	}, nil
+	return buildID(psk), nil
 }
 
 // Runner maintains a persistent post-quantum encrypted WebSocket tunnel to subman Server

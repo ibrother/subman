@@ -3,6 +3,9 @@ package pqws
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/mlkem"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -285,5 +288,288 @@ func TestFullPQEnrollmentAuthAndEncryptedRPC(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for event_xray_restarted")
+	}
+}
+
+func TestEnrollmentTwoPhaseCommitPreservesTokenOnPrepareFailure(t *testing.T) {
+	srvID, err := GenerateServerIdentity()
+	if err != nil {
+		t.Fatalf("generate server identity: %v", err)
+	}
+	enrollToken, _ := RandomBytes(32)
+	enrollHash := HashEnrollToken(enrollToken)
+
+	var (
+		mu          sync.Mutex
+		pendingHash = enrollHash
+		commits     int
+		storedPSK   []byte
+	)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		res, err := ServerAcceptOrEnroll(r.Context(), ws, ServerHandshakeHooks{
+			Identity: srvID,
+			LookupPending: func(_ context.Context, agentID string) (PendingEnrollment, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if agentID != "ag_2pc" || pendingHash == "" {
+					return PendingEnrollment{}, errors.New("not pending")
+				}
+				return PendingEnrollment{
+					ServerID:        9,
+					EnrollTokenHash: pendingHash,
+					ExpiresAt:       time.Now().Add(10 * time.Minute),
+				}, nil
+			},
+			CommitEnrollment: func(_ context.Context, agentID, expectedHash string, psk []byte, _ string) (int64, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if agentID != "ag_2pc" || pendingHash == "" || pendingHash != expectedHash {
+					return 0, errors.New("already consumed")
+				}
+				pendingHash = ""
+				commits++
+				storedPSK = append([]byte(nil), psk...)
+				return 9, nil
+			},
+		})
+		if err != nil {
+			_ = ws.Close(websocket.StatusPolicyViolation, "")
+			return
+		}
+		if res.Enrolled {
+			_ = ws.Close(websocket.StatusNormalClosure, "enrolled")
+		}
+	}))
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Simulate local disk write failure in onPrepare BEFORE enroll_done.
+	ws1, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial 1: %v", err)
+	}
+	diskErr := errors.New("read-only filesystem")
+	if _, err := ClientEnrollWithPrepare(ctx, ws1, "ag_2pc", "v0.7.0", srvID.Pin(), enrollToken, func(_ []byte) error {
+		return diskErr
+	}); !errors.Is(err, diskErr) {
+		t.Fatalf("expected diskErr, got %v", err)
+	}
+	_ = ws1.CloseNow()
+
+	// Server MUST NOT have burned the one-time token or committed DB.
+	mu.Lock()
+	if commits != 0 || pendingHash == "" {
+		mu.Unlock()
+		t.Fatalf("server burned enroll token despite client prepare failure: commits=%d pending=%q", commits, pendingHash)
+	}
+	mu.Unlock()
+
+	// 2. Retrying with the exact same enrollToken now succeeds cleanly.
+	ws2, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial 2: %v", err)
+	}
+	psk, err := ClientEnrollWithPrepare(ctx, ws2, "ag_2pc", "v0.7.0", srvID.Pin(), enrollToken, func(p []byte) error {
+		if len(p) != pskSize {
+			return errors.New("bad psk length")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("retry enroll failed: %v", err)
+	}
+	_ = ws2.Close(websocket.StatusNormalClosure, "done")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if commits != 1 || !bytes.Equal(psk, storedPSK) {
+		t.Fatalf("expected 1 commit with matching PSK, commits=%d", commits)
+	}
+}
+
+func TestAuthHelloMACZeroClockSkewNonceReplayAndStrictRPC(t *testing.T) {
+	psk, _ := RandomBytes(pskSize)
+	nonces := NewNonceCache(64, 10*time.Minute)
+
+	// Shift server clock by +365 days to verify zero wall-clock dependency.
+	skewedNow := func() time.Time { return time.Now().Add(365 * 24 * time.Hour) }
+
+	sessionErrCh := make(chan error, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		res, err := ServerAcceptOrEnroll(r.Context(), ws, ServerHandshakeHooks{
+			Now:        skewedNow,
+			CheckNonce: nonces.CheckAndRecord,
+			LookupActive: func(_ context.Context, agentID string) (ActiveAgent, error) {
+				if agentID != "ag_strict" {
+					return ActiveAgent{}, errors.New("not found")
+				}
+				return ActiveAgent{ServerID: 11, AgentID: agentID, PSK: append([]byte(nil), psk...)}, nil
+			},
+		})
+		if err != nil {
+			_ = ws.Close(websocket.StatusPolicyViolation, "")
+			return
+		}
+		sess := NewSession(context.Background(), res.Conn)
+		sess.Start()
+		<-sess.Done()
+		sessionErrCh <- sess.closeErr
+	}))
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Forged HelloMAC on an EXISTING agent_id MUST NOT receive an auth_challenge (no enumeration/DoS).
+	xPriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	mlPriv, _ := mlkem.GenerateKey1024()
+	nonce1, _ := RandomBytes(nonceSize)
+	badMAC, _ := RandomBytes(macSize)
+	forgedHello := authHelloMsg{
+		Type:         "auth_hello",
+		V:            ProtoVersion,
+		AgentID:      "ag_strict",
+		AgentVersion: "v0.7.0",
+		ClientNonce:  nonce1,
+		EphX25519Pub: xPriv.PublicKey().Bytes(),
+		EphMLKEMEK:   mlPriv.EncapsulationKey().Bytes(),
+		HelloMAC:     badMAC,
+	}
+	wsBad, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial forged: %v", err)
+	}
+	if err := writeHandshakeJSON(ctx, wsBad, forgedHello); err != nil {
+		t.Fatalf("write forged hello: %v", err)
+	}
+	if _, _, err := wsBad.Read(ctx); err == nil {
+		t.Fatalf("forged HelloMAC MUST close immediately without sending auth_challenge")
+	}
+	_ = wsBad.CloseNow()
+
+	// 2. Downgraded v1 auth_hello MUST be rejected immediately.
+	v1Hello := forgedHello
+	v1Hello.V = 1
+	wsV1, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial v1: %v", err)
+	}
+	if err := writeHandshakeJSON(ctx, wsV1, v1Hello); err != nil {
+		t.Fatalf("write v1 hello: %v", err)
+	}
+	if _, _, err := wsV1.Read(ctx); err == nil {
+		t.Fatalf("downgraded v1 handshake MUST be rejected")
+	}
+	_ = wsV1.CloseNow()
+
+	// 3. Replaying an authenticated auth_hello nonce MUST be rejected by NonceCache.
+	replayNonce, _ := RandomBytes(nonceSize)
+	validHello := authHelloMsg{
+		Type:         "auth_hello",
+		V:            ProtoVersion,
+		AgentID:      "ag_strict",
+		AgentVersion: "v0.7.0",
+		ClientNonce:  replayNonce,
+		EphX25519Pub: xPriv.PublicKey().Bytes(),
+		EphMLKEMEK:   mlPriv.EncapsulationKey().Bytes(),
+		HelloMAC:     computeAuthHelloMAC(psk, ProtoVersion, "ag_strict", "v0.7.0", replayNonce, xPriv.PublicKey().Bytes(), mlPriv.EncapsulationKey().Bytes()),
+	}
+	wsFirst, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial first valid hello: %v", err)
+	}
+	if err := writeHandshakeJSON(ctx, wsFirst, validHello); err != nil {
+		t.Fatalf("write first valid hello: %v", err)
+	}
+	// First attempt receives auth_challenge.
+	if _, raw, err := wsFirst.Read(ctx); err != nil || len(raw) == 0 {
+		t.Fatalf("expected auth_challenge on fresh authenticated hello, err=%v", err)
+	}
+	_ = wsFirst.CloseNow()
+
+	// Second attempt replaying the exact same auth_hello MUST be rejected before auth_challenge.
+	wsReplay, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial replay hello: %v", err)
+	}
+	if err := writeHandshakeJSON(ctx, wsReplay, validHello); err != nil {
+		t.Fatalf("write replay hello: %v", err)
+	}
+	if _, _, err := wsReplay.Read(ctx); err == nil {
+		t.Fatalf("replayed auth_hello nonce MUST be rejected without sending auth_challenge")
+	}
+	_ = wsReplay.CloseNow()
+
+	// 4. Valid ClientAuth succeeds even under +365d server clock skew, and unknown RPC frame kind fails closed.
+	wsOK, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ok: %v", err)
+	}
+	sc, err := ClientAuth(ctx, wsOK, "ag_strict", "v0.7.0", psk)
+	if err != nil {
+		t.Fatalf("ClientAuth under skewed clock failed: %v", err)
+	}
+	// Send an unknown RPC frame kind over the encrypted channel -> server Session MUST fail closed.
+	if err := sc.WriteFrame(ctx, []byte(`{"kind":"evil_unknown"}`)); err != nil {
+		t.Fatalf("write unknown frame: %v", err)
+	}
+	_, readErr := sc.ReadFrame(ctx)
+	if readErr == nil {
+		t.Fatalf("expected server to close session on unknown RPC frame kind")
+	}
+	if errors.Is(readErr, context.DeadlineExceeded) {
+		t.Fatalf("ReadFrame timed out instead of receiving immediate fail-closed close")
+	}
+	if gotStatus := websocket.CloseStatus(readErr); gotStatus != websocket.StatusPolicyViolation {
+		t.Fatalf("expected StatusPolicyViolation close on unknown RPC kind, got status=%v err=%v", gotStatus, readErr)
+	}
+	select {
+	case srvErr := <-sessionErrCh:
+		if !errors.Is(srvErr, ErrFrameTampered) {
+			t.Fatalf("expected server session closeErr ErrFrameTampered, got %v", srvErr)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for server session close error")
+	}
+	_ = sc.Close(websocket.StatusNormalClosure, "")
+}
+
+func TestNonceCacheExpiredRefreshNotEvictedEarly(t *testing.T) {
+	c := NewNonceCache(2, 10*time.Minute)
+	n1, _ := RandomBytes(nonceSize)
+	n2, _ := RandomBytes(nonceSize)
+	n3, _ := RandomBytes(nonceSize)
+
+	t0 := time.Unix(1_700_000_000, 0)
+	if !c.CheckAndRecord(n1, t0) {
+		t.Fatalf("n1 must be accepted initially")
+	}
+	if !c.CheckAndRecord(n2, t0.Add(5*time.Minute)) {
+		t.Fatalf("n2 must be accepted initially")
+	}
+	// At t0+11m, n1 is expired while n2 is still active; refreshing n1 MUST move it to the tail.
+	t1 := t0.Add(11 * time.Minute)
+	if !c.CheckAndRecord(n1, t1) {
+		t.Fatalf("expired n1 must be accepted on refresh")
+	}
+	// Inserting n3 at full capacity (2) MUST evict n2 (oldest), NOT freshly refreshed n1.
+	if !c.CheckAndRecord(n3, t1.Add(time.Second)) {
+		t.Fatalf("n3 must be accepted")
+	}
+	if c.CheckAndRecord(n1, t1.Add(2*time.Second)) {
+		t.Fatalf("freshly refreshed n1 was prematurely evicted and allowed immediate replay")
 	}
 }

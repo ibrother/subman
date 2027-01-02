@@ -128,13 +128,16 @@ func (s *Session) readLoop() {
 			return
 		}
 		var frame RPCFrame
-		if err := json.Unmarshal(plain, &frame); err != nil {
-			s.closeErr = fmt.Errorf("decode rpc frame: %w", err)
-			_ = s.conn.Close(websocket.StatusPolicyViolation, "bad frame")
+		if err := json.Unmarshal(plain, &frame, json.RejectUnknownMembers(true)); err != nil {
+			s.closeErr = ErrFrameTampered
 			return
 		}
 		switch frame.Kind {
 		case FrameKindResponse:
+			if frame.ID == 0 {
+				s.closeErr = ErrFrameTampered
+				return
+			}
 			s.mu.Lock()
 			ch, ok := s.pending[frame.ID]
 			if ok {
@@ -148,11 +151,21 @@ func (s *Session) readLoop() {
 				}
 			}
 		case FrameKindRequest:
+			if frame.ID == 0 || frame.Method == "" {
+				s.closeErr = ErrFrameTampered
+				return
+			}
 			s.dispatchRequest(frame)
 		case FrameKindEvent:
+			if frame.Method == "" {
+				s.closeErr = ErrFrameTampered
+				return
+			}
 			s.dispatchEvent(frame)
 		default:
-			// Ignore unknown frame kinds defensively.
+			// Strict fail-closed: unknown frame kinds terminate the session immediately.
+			s.closeErr = ErrFrameTampered
+			return
 		}
 	}
 }

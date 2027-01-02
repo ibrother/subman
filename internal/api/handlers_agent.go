@@ -18,18 +18,48 @@ import (
 
 const agentHandshakeTimeout = 15 * time.Second
 
+func headerContainsToken(values []string, target string) bool {
+	for _, raw := range values {
+		for tok := range strings.SplitSeq(raw, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isValidWebSocketUpgrade(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 || len(r.Header.Values("Origin")) > 0 {
+		return false
+	}
+	upgrades := r.Header.Values("Upgrade")
+	versions := r.Header.Values("Sec-WebSocket-Version")
+	keys := r.Header.Values("Sec-WebSocket-Key")
+	if len(upgrades) != 1 || !strings.EqualFold(strings.TrimSpace(upgrades[0]), "websocket") ||
+		!headerContainsToken(r.Header.Values("Connection"), "upgrade") ||
+		len(versions) != 1 || versions[0] != "13" ||
+		len(keys) != 1 {
+		return false
+	}
+	rawKey := keys[0]
+	if rawKey == "" {
+		return false
+	}
+	keyBytes, err := base64.StdEncoding.DecodeString(rawKey)
+	return err == nil && len(keyBytes) == 16
+}
+
 // handleAgentWS serves the post-quantum E2EE WebSocket endpoint for remote subman-agent nodes.
 // Security & stealth guarantees:
-//   - Non-GET / non-WebSocket probes return opaque empty 404 (never 405/Allow).
+//   - Non-GET / malformed WebSocket / browser-Origin probes return opaque empty 404 (never 400/405/426).
 //   - In production (non-dev mode), unconditionally requires a dedicated CF Access Service Token JWT
 //     in Cf-Access-Jwt-Assertion verified strictly against agent_cf_access_audience (never accepts
 //     human panel cookies, panel AUD, or loopback bypasses). Any failure returns opaque empty 404.
 //   - Inside the WebSocket, runs ML-KEM-1024 + X25519 + HKDF-SHA3-256 + AES-256-GCM mutual auth.
 func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
-	// Reject non-WS probes and browser cross-origin WebSocket upgrades (CLI agent sends no Origin).
-	if r.Method != http.MethodGet ||
-		!strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") ||
-		len(r.Header.Values("Origin")) > 0 {
+	// Reject non-WS probes, malformed RFC 6455 upgrades, and browser cross-origin upgrades (CLI agent sends no Origin).
+	if !isValidWebSocketUpgrade(r) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -58,6 +88,23 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Layer 1b: Strictly per-IP failed-handshake rate limiter + per-IP & global concurrent handshake cap
+	// (opaque 404 preserves stealth and isolates compromised/revoked peers from healthy agents).
+	clientIP := agentClientIP(r)
+	if !s.agentLimiter.Allow(clientIP, time.Now()) || !s.agentLimiter.AcquireHandshake(clientIP) {
+		s.logger.Warn("agent ws handshake rate-limited", "client_ip", clientIP)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	handshakeReleased := false
+	releaseHandshake := func() {
+		if !handshakeReleased {
+			handshakeReleased = true
+			s.agentLimiter.ReleaseHandshake(clientIP)
+		}
+	}
+	defer releaseHandshake()
+
 	// Clear http.Server ReadTimeout/WriteTimeout before hijacking the WebSocket connection;
 	// otherwise Go's net.Conn deadlines kill every live agent tunnel after 30s in production.
 	rc := http.NewResponseController(w)
@@ -68,31 +115,43 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true, // CLI agent does not send browser Origin; auth is CF Service Token + PQ E2EE
 	})
 	if err != nil {
+		s.agentLimiter.RecordFailure(clientIP, time.Now())
 		return
 	}
 
+	var checkNonce func([]byte, time.Time) bool
+	if s.agentNonces != nil {
+		checkNonce = s.agentNonces.CheckAndRecord
+	}
 	hsCtx, hsCancel := context.WithTimeout(r.Context(), agentHandshakeTimeout)
 	res, err := pqws.ServerAcceptOrEnroll(hsCtx, ws, pqws.ServerHandshakeHooks{
 		Identity:         s.agentIdentity,
 		LookupPending:    s.store.LookupPendingAgent,
 		CommitEnrollment: s.store.CommitAgentEnrollment,
 		LookupActive:     s.store.LookupActiveAgent,
+		CheckNonce:       checkNonce,
 	})
 	hsCancel()
-	if err != nil {
-		s.logger.Warn("agent pq handshake failed", "remote", r.RemoteAddr, "err", err)
-		_ = ws.Close(websocket.StatusPolicyViolation, "")
-		return
-	}
-
-	if res.Enrolled {
+	releaseHandshake()
+	if res.Enrolled && res.ServerID > 0 {
 		svName := fmt.Sprintf("server#%d", res.ServerID)
-		if sv, err := s.store.GetServer(context.Background(), res.ServerID); err == nil {
+		if sv, getErr := s.store.GetServer(context.Background(), res.ServerID); getErr == nil {
 			svName = sv.Name
 		}
 		_ = s.store.AddAuditLog(context.Background(), nil, "agent_enroll", svName, "pq enrollment completed")
 		s.events.publishAdmin("agent_enroll", svName)
+		if err != nil {
+			s.logger.Warn("agent pq enrollment committed but final ack write failed", "client_ip", clientIP, "server", svName, "err", err)
+			_ = ws.Close(websocket.StatusGoingAway, "")
+			return
+		}
 		_ = ws.Close(websocket.StatusNormalClosure, "enrolled")
+		return
+	}
+	if err != nil {
+		s.agentLimiter.RecordFailure(clientIP, time.Now())
+		s.logger.Warn("agent pq handshake failed", "client_ip", clientIP, "err", err)
+		_ = ws.Close(websocket.StatusPolicyViolation, "")
 		return
 	}
 

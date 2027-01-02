@@ -1,6 +1,7 @@
 package pqws
 
 import (
+	"container/list"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -16,20 +17,21 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"sync"
 	"time"
 )
 
 const (
 	// ProtoVersion is the wire protocol version for the PQ-encrypted WebSocket channel.
-	ProtoVersion uint8 = 1
+	// v2 removes wall-clock coupling, adds pre-KEM HelloMAC authentication (anti-DoS / anti-enumeration),
+	// and upgrades enrollment to a 2-phase commit handshake.
+	ProtoVersion uint8 = 2
 
 	// MaxHandshakeBytes caps any single plaintext handshake WebSocket frame (64 KiB).
 	MaxHandshakeBytes = 64 << 10
 	// MaxFramePayload caps any single decrypted application RPC frame (4 MiB).
 	MaxFramePayload = 4 << 20
 
-	// MaxClockSkew bounds the allowed timestamp skew on AuthHello to block stale replays.
-	MaxClockSkew = 60 * time.Second
 	// RekeyMaxAge forces a fresh ephemeral X25519 + ML-KEM-1024 handshake after 24 hours.
 	RekeyMaxAge = 24 * time.Hour
 	// RekeyMaxFrames forces a fresh ephemeral handshake after ~1M frames in either direction.
@@ -52,8 +54,9 @@ const (
 
 	domainServerPubPin = "subman-server-pub-v1"
 	domainEnrollToken  = "subman-enroll-token-v1"
-	domainEnrollTrans  = "subman-enroll-v1"
-	domainSessionTrans = "subman-ws-v1"
+	domainEnrollTrans  = "subman-enroll-v2"
+	domainAuthHello    = "subman-auth-hello-v2"
+	domainSessionTrans = "subman-ws-v2"
 )
 
 var (
@@ -87,10 +90,14 @@ func GenerateServerIdentity() (*ServerIdentity, error) {
 // Serialize encodes the server identity into a compact 97-byte binary blob
 // (version || x25519_priv_32 || mlkem1024_seed_64).
 func (id *ServerIdentity) Serialize() []byte {
+	xBytes := id.X25519.Bytes()
+	defer ZeroBytes(xBytes)
+	mlBytes := id.MLKEM.Bytes()
+	defer ZeroBytes(mlBytes)
 	out := make([]byte, 0, serverIdentityLen)
 	out = append(out, serverIdentityVersion)
-	out = append(out, id.X25519.Bytes()...)
-	out = append(out, id.MLKEM.Bytes()...)
+	out = append(out, xBytes...)
+	out = append(out, mlBytes...)
 	return out
 }
 
@@ -259,4 +266,78 @@ func concatBytes(slices ...[]byte) []byte {
 		out = append(out, s...)
 	}
 	return out
+}
+
+type nonceEntry struct {
+	key [nonceSize]byte
+	exp time.Time
+}
+
+// NonceCache is a bounded, concurrency-safe replay cache for authenticated client handshake nonces.
+// Only nonces that have already passed HelloMAC verification are inserted so unauthenticated traffic
+// can never pollute or evict legitimate entries.
+type NonceCache struct {
+	mu      sync.Mutex
+	maxSize int
+	ttl     time.Duration
+	entries map[[nonceSize]byte]*list.Element
+	order   *list.List
+}
+
+// NewNonceCache creates a bounded NonceCache (defaults: 4096 entries, 10m TTL).
+func NewNonceCache(maxSize int, ttl time.Duration) *NonceCache {
+	if maxSize <= 0 {
+		maxSize = 4096
+	}
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	return &NonceCache{
+		maxSize: maxSize,
+		ttl:     ttl,
+		entries: make(map[[nonceSize]byte]*list.Element, min(maxSize, 256)),
+		order:   list.New(),
+	}
+}
+
+// CheckAndRecord returns true if nonce is fresh and records it; returns false if nonce was already seen
+// within TTL or has an invalid length.
+func (c *NonceCache) CheckAndRecord(nonce []byte, now time.Time) bool {
+	if len(nonce) != nonceSize {
+		return false
+	}
+	var key [nonceSize]byte
+	copy(key[:], nonce)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if elem, ok := c.entries[key]; ok {
+		ent, valid := elem.Value.(*nonceEntry)
+		if valid && now.Before(ent.exp) {
+			return false
+		}
+		if valid {
+			// Expired entry is refreshed and moved to the tail so it is not prematurely evicted.
+			ent.exp = now.Add(c.ttl)
+			c.order.MoveToBack(elem)
+			return true
+		}
+		c.order.Remove(elem)
+		delete(c.entries, key)
+	}
+
+	if c.order.Len() >= c.maxSize {
+		if oldest := c.order.Front(); oldest != nil {
+			if ent, ok := oldest.Value.(*nonceEntry); ok {
+				delete(c.entries, ent.key)
+			}
+			c.order.Remove(oldest)
+		}
+	}
+	c.entries[key] = c.order.PushBack(&nonceEntry{
+		key: key,
+		exp: now.Add(c.ttl),
+	})
+	return true
 }

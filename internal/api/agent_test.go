@@ -20,6 +20,8 @@ import (
 	"subman/internal/pqws"
 	"subman/internal/xray"
 	"subman/internal/xrayapi"
+
+	"github.com/coder/websocket"
 )
 
 type stubXrayClient struct {
@@ -361,6 +363,8 @@ func TestAgentWSProductionFailClosedWithoutCFServiceToken(t *testing.T) {
 		req.RemoteAddr = tc.remoteAddr
 		req.Header.Set("Upgrade", "websocket")
 		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Sec-WebSocket-Version", "13")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 		if tc.proxyHdr != "" {
 			req.Header.Set(tc.proxyHdr, "203.0.113.9")
 		}
@@ -428,6 +432,8 @@ func TestAgentSecurityHardeningRegressions(t *testing.T) {
 	originReq := httptest.NewRequest(http.MethodGet, "/agent/ws", nil)
 	originReq.Header.Set("Upgrade", "websocket")
 	originReq.Header.Set("Connection", "Upgrade")
+	originReq.Header.Set("Sec-WebSocket-Version", "13")
+	originReq.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 	originReq.Header.Set("Origin", "https://evil.example")
 	originRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(originRec, originReq)
@@ -467,5 +473,191 @@ func TestAgentSecurityHardeningRegressions(t *testing.T) {
 		if _, err := agent.LoadIdentity(symPath); err == nil || !strings.Contains(err.Error(), "symlink") {
 			t.Fatalf("expected LoadIdentity to reject symlink, got err=%v", err)
 		}
+	}
+}
+
+func TestAgentWSRateLimiterAndTwoPhaseEnrollSave(t *testing.T) {
+	srv, st := setupTestAPI(t)
+	defer srv.Close()
+	// Configure tightened per-IP limiter BEFORE starting httptest.Server (race-free under -race).
+	srv.agentLimiter = newAgentHandshakeLimiter(time.Minute, 2, 2, 8)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+
+	// 1. Provision seed admin & create agent server.
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/me", nil)
+	req.Header.Set("X-Dev-User-Email", "boss@example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("provision admin: err=%v", err)
+	}
+	_ = resp.Body.Close()
+
+	crReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/admin/servers",
+		strings.NewReader(`{"name":"edge-2pc","mode":"agent","enabled":true}`))
+	crReq.Header.Set("X-Dev-User-Email", "boss@example.com")
+	crResp, err := http.DefaultClient.Do(crReq)
+	if err != nil || crResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create agent server: err=%v", err)
+	}
+	var pairResp struct {
+		Server        db.Server `json:"server"`
+		PairingBundle string    `json:"pairing_bundle"`
+	}
+	if err := json.UnmarshalRead(crResp.Body, &pairResp); err != nil {
+		t.Fatalf("decode pair response: %v", err)
+	}
+	_ = crResp.Body.Close()
+
+	bundle, err := pqws.DecodePairingBundle(pairResp.PairingBundle)
+	if err != nil {
+		t.Fatalf("decode bundle: %v", err)
+	}
+	bundle.URL = "ws" + strings.TrimPrefix(ts.URL, "http") + "/agent/ws"
+
+	// 2. EnrollAndSave against a symlink target MUST fail in prepare stage BEFORE burning server token.
+	tmpDir := t.TempDir()
+	realTarget := filepath.Join(tmpDir, "real.json")
+	_ = os.WriteFile(realTarget, []byte(`{}`), 0o600)
+	badSym := filepath.Join(tmpDir, "bad-link.json")
+	if err := os.Symlink(realTarget, badSym); err == nil {
+		if _, err := agent.EnrollAndSave(ctx, badSym, bundle, "", "", "127.0.0.1:10085", "", "v0.7.0"); err == nil {
+			t.Fatalf("expected EnrollAndSave to reject symlink identity target")
+		}
+		// Server must STILL be in pending state (token NOT burned).
+		sv, err := st.GetServer(ctx, pairResp.Server.ID)
+		if err != nil || sv.AgentState != db.AgentStatePending {
+			t.Fatalf("expected server to remain pending after local prepare failure, got state=%s err=%v", sv.AgentState, err)
+		}
+	}
+
+	// 3. Retry EnrollAndSave to a real path succeeds and writes 0600 file cleanly.
+	goodPath := filepath.Join(tmpDir, "identity.json")
+	id, err := agent.EnrollAndSave(ctx, goodPath, bundle, "", "", "127.0.0.1:10085", "", "v0.7.0")
+	if err != nil {
+		t.Fatalf("EnrollAndSave retry failed: %v", err)
+	}
+	loaded, err := agent.LoadIdentity(goodPath)
+	if err != nil || loaded.AgentPSK != id.AgentPSK {
+		t.Fatalf("LoadIdentity mismatch after EnrollAndSave: err=%v", err)
+	}
+
+	// 4. Exceeding per-IP failed handshake limit (2) MUST trigger stealth opaque 404 (never 429),
+	//    while a clean peer IP MUST remain unaffected (zero cross-IP DoS).
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/agent/ws"
+	wrongPSK, _ := pqws.RandomBytes(32)
+	for i := range 2 {
+		c, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"CF-Connecting-IP": {"198.51.100.10"}},
+		})
+		if err != nil {
+			t.Fatalf("failed handshake attempt %d dial error: %v", i+1, err)
+		}
+		if _, err := pqws.ClientAuth(ctx, c, id.AgentID, "v0.7.0", wrongPSK); err == nil {
+			t.Fatalf("wrong PSK must fail")
+		}
+		_ = c.CloseNow()
+	}
+
+	// Wait briefly for server handler goroutine to record the 2nd failure for 198.51.100.10.
+	var blockedStatus int
+	for range 30 {
+		c, httpResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"CF-Connecting-IP": {"198.51.100.10"}},
+		})
+		if httpResp != nil && httpResp.Body != nil {
+			_ = httpResp.Body.Close()
+		}
+		if err == nil {
+			_ = c.CloseNow()
+		} else if httpResp != nil {
+			blockedStatus = httpResp.StatusCode
+			if blockedStatus == http.StatusNotFound {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if blockedStatus != http.StatusNotFound {
+		t.Fatalf("expected opaque 404 after exceeding failed handshake budget, got status=%d", blockedStatus)
+	}
+
+	// Clean peer IP 203.0.113.55 MUST still authenticate cleanly.
+	cleanWS, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"CF-Connecting-IP": {"203.0.113.55"}},
+	})
+	if err != nil {
+		t.Fatalf("clean peer IP was wrongly blocked by another IP's failures: %v", err)
+	}
+	pskBytes, _ := id.RawPSK()
+	defer pqws.ZeroBytes(pskBytes)
+	cleanSC, err := pqws.ClientAuth(ctx, cleanWS, id.AgentID, "v0.7.0", pskBytes)
+	if err != nil {
+		t.Fatalf("clean peer IP auth failed: %v", err)
+	}
+	_ = cleanSC.Close(websocket.StatusNormalClosure, "done")
+
+	// 5. Per-IP concurrent handshake cap isolates slow-loris floods to the offending IP.
+	lim := newAgentHandshakeLimiter(time.Minute, 10, 2, 8)
+	if !lim.AcquireHandshake("198.51.100.1") {
+		t.Fatalf("expected 1st slot for IP1 to succeed")
+	}
+	if !lim.AcquireHandshake("198.51.100.1") {
+		t.Fatalf("expected 2nd slot for IP1 to succeed")
+	}
+	if lim.AcquireHandshake("198.51.100.1") {
+		t.Fatalf("3rd concurrent handshake for IP1 MUST be rejected by per-IP cap")
+	}
+	if !lim.AcquireHandshake("203.0.113.2") {
+		t.Fatalf("healthy IP2 MUST still acquire handshake slot when IP1 is capped")
+	}
+	lim.ReleaseHandshake("198.51.100.1")
+	lim.ReleaseHandshake("198.51.100.1")
+	lim.ReleaseHandshake("203.0.113.2")
+
+	// 6. Malformed RFC 6455 Upgrade probes (missing headers, duplicate Sec-WebSocket-Key, HTTP/1.0)
+	//    MUST all return opaque empty 404 (never 400/426).
+	malReq := httptest.NewRequest(http.MethodGet, "/agent/ws", nil)
+	malReq.Header.Set("Upgrade", "websocket")
+	malRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(malRec, malReq)
+	if malRec.Code != http.StatusNotFound || malRec.Body.Len() != 0 {
+		t.Fatalf("expected opaque empty 404 for malformed WS upgrade, got %d body=%q", malRec.Code, malRec.Body.String())
+	}
+
+	dupKeyReq := httptest.NewRequest(http.MethodGet, "/agent/ws", nil)
+	dupKeyReq.Header.Set("Upgrade", "websocket")
+	dupKeyReq.Header.Set("Connection", "Upgrade")
+	dupKeyReq.Header.Set("Sec-WebSocket-Version", "13")
+	dupKeyReq.Header.Add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	dupKeyReq.Header.Add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	dupKeyRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(dupKeyRec, dupKeyReq)
+	if dupKeyRec.Code != http.StatusNotFound || dupKeyRec.Body.Len() != 0 {
+		t.Fatalf("expected opaque empty 404 for duplicate Sec-WebSocket-Key, got %d body=%q", dupKeyRec.Code, dupKeyRec.Body.String())
+	}
+
+	http10Req := httptest.NewRequest(http.MethodGet, "/agent/ws", nil)
+	http10Req.ProtoMajor, http10Req.ProtoMinor = 1, 0
+	http10Req.Header.Set("Upgrade", "websocket")
+	http10Req.Header.Set("Connection", "Upgrade")
+	http10Req.Header.Set("Sec-WebSocket-Version", "13")
+	http10Req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	http10Rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(http10Rec, http10Req)
+	if http10Rec.Code != http.StatusNotFound || http10Rec.Body.Len() != 0 {
+		t.Fatalf("expected opaque empty 404 for HTTP/1.0 WS upgrade, got %d body=%q", http10Rec.Code, http10Rec.Body.String())
+	}
+
+	nbspVerReq := httptest.NewRequest(http.MethodGet, "/agent/ws", nil)
+	nbspVerReq.Header.Set("Upgrade", "websocket")
+	nbspVerReq.Header.Set("Connection", "Upgrade")
+	nbspVerReq.Header.Set("Sec-WebSocket-Version", "13\u00a0")
+	nbspVerReq.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	nbspVerRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(nbspVerRec, nbspVerReq)
+	if nbspVerRec.Code != http.StatusNotFound || nbspVerRec.Body.Len() != 0 {
+		t.Fatalf("expected opaque empty 404 for obs-text NBSP Sec-WebSocket-Version, got %d body=%q", nbspVerRec.Code, nbspVerRec.Body.String())
 	}
 }

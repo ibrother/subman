@@ -7,7 +7,7 @@
     dashedInactive?: boolean
     disabled?: boolean
     tip?: string
-    tipAlign?: 'left' | 'right'
+    tipAlign?: 'left' | 'right' | 'lg-right'
     onclick: () => void
   }
 

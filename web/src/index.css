@@ -554,9 +554,16 @@ dialog.subman-dialog::backdrop {
     right: 0;
     transform: translateY(4px);
   }
-  [data-tip][data-tip-align="left"]::before {
+  [data-tip][data-tip-align="left"]::before,
+  [data-tip][data-tip-align="lg-right"]::before {
     left: 0;
     transform: translateY(4px);
+  }
+  @media (min-width: 64rem) {
+    [data-tip][data-tip-align="lg-right"]::before {
+      left: auto;
+      right: 0;
+    }
   }
   [data-tip][data-tip-pos="bottom"]::before {
     bottom: auto;
@@ -581,6 +588,8 @@ dialog.subman-dialog::backdrop {
   [data-tip][data-tip-align="right"]:focus-visible::before,
   [data-tip][data-tip-align="left"]:hover::before,
   [data-tip][data-tip-align="left"]:focus-visible::before,
+  [data-tip][data-tip-align="lg-right"]:hover::before,
+  [data-tip][data-tip-align="lg-right"]:focus-visible::before,
   [data-tip][data-tip-pos="bottom"][data-tip-align="right"]:hover::before,
   [data-tip][data-tip-pos="bottom"][data-tip-align="right"]:focus-visible::before,
   [data-tip][data-tip-pos="bottom"][data-tip-align="left"]:hover::before,

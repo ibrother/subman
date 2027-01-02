@@ -617,19 +617,24 @@
                 'https://github.com/XTLS/Xray-core/releases/latest'}
               target="_blank"
               rel="noreferrer"
-              class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium transition hover:opacity-85"
+              class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium leading-none tabular-nums transition hover:opacity-85"
               style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
             >
-              Xray-core GitHub 最新：{data.xray_latest_release.version}
-              <ExternalLink class="h-3 w-3" />
+              <span>Xray-core GitHub 最新：{data.xray_latest_release.version}</span>
+              <ExternalLink class="h-3 w-3 shrink-0" />
             </a>
           {:else if data.xray_latest_release?.error}
-            <span
-              class="rounded-full px-2 py-0.5 text-[10px]"
-              style="background-color: var(--surface-subtle); color: var(--text-muted)"
+            <button
+              type="button"
+              onclick={() => toastStore.show(data.xray_latest_release.error!, 'warn')}
+              class="inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-medium leading-none transition hover:opacity-85"
+              style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
+              data-tip={data.xray_latest_release.error}
+              data-tip-align="left"
+              aria-label={`Xray-core 最新版获取失败：${data.xray_latest_release.error}`}
             >
-              GitHub 最新版暂不可查：{data.xray_latest_release.error}
-            </span>
+              Xray-core 最新版获取失败
+            </button>
           {/if}
         </div>
         <p class="mt-0.5 text-xs" style="color: var(--text-muted)">
@@ -906,10 +911,10 @@
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <ServerStatusDot server={sv} runtime={rt} />
-                  <span class="text-sm font-semibold">{sv.name}</span>
+                  <span class="min-w-0 break-all text-sm font-semibold">{sv.name}</span>
                   {#if sv.mode === 'agent'}
                     <span
-                      class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                      class="inline-flex items-center rounded px-1.5 py-1 text-[10px] font-semibold leading-none tabular-nums"
                       style="background-color: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text)"
                     >
                       Agent WS · PQ{sv.enabled &&
@@ -921,55 +926,61 @@
                     </span>
                     {#if sv.agent_version}
                       <span
-                        class="rounded px-2 py-0.5 font-mono text-[10px]"
+                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums"
                         style="background-color: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-muted)"
                       >
                         Agent {sv.agent_version}
                       </span>
                     {/if}
                   {:else}
-                    <code style="color: var(--accent-text)">{sv.grpc_addr}</code>
+                    <code class="break-all" style="color: var(--accent-text)">{sv.grpc_addr}</code>
                   {/if}
 
                   {#if sv.enabled && !(sv.mode === 'agent' && sv.agent_state === 'pending')}
                     {#if sv.mode === 'agent' && sv.agent_state === 'revoked'}
-                      <span class="text-[10px]" style="color: var(--danger)">
+                      <span
+                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none"
+                        style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
+                      >
                         凭证已吊销
                       </span>
-                    {:else if curVer}
+                    {:else if rt?.runtime_error}
                       <span
-                        class="rounded px-2 py-0.5 font-mono text-[10px] font-medium"
-                        style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
+                        class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none"
+                        style="background-color: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger)"
                       >
-                        Xray {curVer}
+                        {rt.version_note || '获取版本失败'}
                       </span>
-                    {:else if rt?.version_note}
-                      <span class="text-[10px]" style="color: var(--text-muted)">
-                        {rt.version_note}
-                      </span>
-                    {/if}
-
-                    {#if !(sv.mode === 'agent' && sv.agent_state === 'revoked')}
+                    {:else if curVer}
                       {#if isUpToDate}
                         <span
-                          class="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                          style="background-color: var(--ok-soft); color: var(--ok)"
+                          class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums"
+                          style="background-color: var(--ok-soft); border: 1px solid var(--ok-border); color: var(--ok)"
+                          data-tip="已是最新版本"
                         >
-                          已是最新
+                          Xray {curVer}
                         </span>
-                      {/if}
-                      {#if hasUpdate}
+                      {:else if hasUpdate}
                         <a
                           href={data.xray_latest_release.url ||
                             'https://github.com/XTLS/Xray-core/releases/latest'}
                           target="_blank"
                           rel="noreferrer"
-                          class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-85"
+                          class="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums transition hover:opacity-85"
                           style="background-color: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn)"
+                          data-tip={`可升级至 ${latestVer}`}
+                          aria-label={`Xray ${curVer}，可升级至 ${latestVer}`}
                         >
-                          可更新至 {latestVer}
-                          <ExternalLink class="h-2.5 w-2.5" />
+                          Xray {curVer}
+                          <ExternalLink class="h-2.5 w-2.5 shrink-0" />
                         </a>
+                      {:else}
+                        <span
+                          class="inline-flex items-center rounded px-2 py-1 text-[10px] font-medium leading-none tabular-nums"
+                          style="background-color: var(--surface-subtle); border: 1px solid var(--border)"
+                        >
+                          Xray {curVer}
+                        </span>
                       {/if}
                     {/if}
                   {/if}
@@ -989,26 +1000,25 @@
                 </p>
               </div>
 
-              <div class="flex flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
-              {const serverProtected = $derived(protectedInfra.serverIds.has(sv.id))}
-              <AdminStatusPill
-                checked={sv.enabled}
-                label={sv.enabled ? '节点启用' : '节点停用'}
-                tone="ok"
-                disabled={serverBusy || serverProtected}
-                tip={serverProtected
-                  ? '该服务器已关联种子超管或其他管理员，仅种子超管可启停'
-                  : sv.enabled
-                    ? sv.mode === 'agent'
-                      ? '点击停用此节点（断开 Agent 加密隧道并隐藏关联模板）'
-                      : '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）'
-                    : sv.mode === 'agent'
-                      ? '点击启用此节点（允许远程 Agent 接入并自动发现 Inbound）'
-                      : '点击启用此节点并立即自动发现 Inbound'}
-                tipAlign="right"
-                onclick={() => void handleToggleServerEnabled(sv)}
-              />
-              <div class="inline-flex flex-wrap items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5 lg:ml-auto lg:shrink-0 lg:justify-end">
+                {const serverProtected = $derived(protectedInfra.serverIds.has(sv.id))}
+                <AdminStatusPill
+                  checked={sv.enabled}
+                  label={sv.enabled ? '节点启用' : '节点停用'}
+                  tone="ok"
+                  disabled={serverBusy || serverProtected}
+                  tip={serverProtected
+                    ? '该服务器已关联种子超管或其他管理员，仅种子超管可启停'
+                    : sv.enabled
+                      ? sv.mode === 'agent'
+                        ? '点击停用此节点（断开 Agent 加密隧道并隐藏关联模板）'
+                        : '点击停用此节点（停止全部 gRPC 通信并隐藏关联模板）'
+                      : sv.mode === 'agent'
+                        ? '点击启用此节点（允许远程 Agent 接入并自动发现 Inbound）'
+                        : '点击启用此节点并立即自动发现 Inbound'}
+                  tipAlign="lg-right"
+                  onclick={() => void handleToggleServerEnabled(sv)}
+                />
                 {#if isSeedAdmin}
                   {#if sv.mode === 'agent'}
                     <button
@@ -1021,7 +1031,7 @@
                         : sv.agent_state === 'revoked'
                           ? '为已吊销节点生成新的 10 分钟一次性配对码（仅种子超管）'
                           : '吊销旧密钥并生成新的 10 分钟一次性配对码（仅种子超管）'}
-                      data-tip-align="right"
+                      data-tip-align="lg-right"
                     >
                       <KeyRound class="h-3 w-3" />
                       {sv.agent_state === 'active' ? '重置配对' : '重新配对'}
@@ -1035,7 +1045,7 @@
                         data-tip={sv.agent_state === 'pending'
                           ? '立即作废待使用的一次性配对码（仅种子超管）'
                           : '立即断开该 Agent 并作废其长期密钥（仅种子超管）'}
-                        data-tip-align="right"
+                        data-tip-align="lg-right"
                       >
                         <ShieldOff class="h-3 w-3" />
                         吊销
@@ -1049,7 +1059,7 @@
                     onclick={() => openQuotaEditor(sv)}
                     class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
                     data-tip="仅种子超管可配置月度套餐流量与重置周期"
-                    data-tip-align="right"
+                    data-tip-align="lg-right"
                   >
                     <Gauge class="h-3 w-3" />
                     配额
@@ -1062,7 +1072,7 @@
                       onclick={() => openCalibrateEditor(sv)}
                       class="btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
                       data-tip="按 DMIT 后台当前剩余/已用流量校准本周期统计（跨周期自动归零）"
-                      data-tip-align="right"
+                      data-tip-align="lg-right"
                     >
                       <SlidersHorizontal class="h-3 w-3" />
                       校准
@@ -1091,7 +1101,6 @@
                   </button>
                 {/if}
               </div>
-            </div>
             </div>
             {#if showServerError}
               <ServerErrorBanner serverId={sv.id} message={trimmedLastError} />
